@@ -9,8 +9,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests.support import private_project_test
+
 from corporate_report_compiler.compiler import validate_project
-from corporate_report_compiler.sources import (common_source, function_spans, project_functions, project_tables,
+from corporate_report_compiler.sources import (common_source, db_link_problems, function_spans, project_functions, project_tables,
                                                qualified, restore_function_sources, set_function_source,
                                                set_table_source, table_spans)
 from corporate_report_compiler.workspace import import_docx
@@ -36,6 +38,12 @@ class TableSpansTests(unittest.TestCase):
         code = "function f return char is x char; begin select a into x from meses where n = 1; return x; end;"
         self.assertEqual([span.table for span in table_spans(code)], ["MESES"])
 
+    def test_tables_inside_srw_do_sql_are_found_at_their_position(self) -> None:
+        code = "begin\nSRW.DO_SQL('select nom_mes into :mess from meses where x = ''A''');\nend;"
+        spans = table_spans(code)
+        self.assertEqual([span.table for span in spans], ["MESES"])
+        self.assertEqual(code[spans[0].start:spans[0].end], "meses")
+
     def test_qualified(self) -> None:
         self.assertEqual(qualified("pgpago", "bdatos", "dl_11g"), "BDATOS.PGPAGO@DL_11G")
         self.assertEqual(qualified("pgpago", "", "dl_11g"), "PGPAGO@DL_11G")
@@ -48,6 +56,33 @@ class TableSpansTests(unittest.TestCase):
           return helper(1); end;"""
         self.assertEqual([(span.function, span.text) for span in function_spans(code, {"F", "HELPER"})], [
             ("MES_ANTERIOR", "mes_anterior"), ("FECHA_TITULO", "Bdatos.fecha_titulo@DL_11G")])
+
+    def test_srw_is_never_an_external_function(self) -> None:
+        # FCR200_A: «Administrar items» convertía SRW.DO_SQL en SRW.DO_SQL@DL_11G.
+        code = "function F return char is begin SRW.REFERENCE(:mes); SRW.DO_SQL('select 1 into :x from t'); end;"
+        self.assertEqual(function_spans(code, {"F"}), [])
+        self.assertEqual([span.table for span in table_spans(code)], ["T"])
+
+
+class DbLinkProblemsTests(unittest.TestCase):
+    def test_objects_without_the_link_of_the_rest_of_the_report(self) -> None:
+        sources = [
+            ("q_q0.sql", "select saca_nombre(x) from bdatos.pgpago@DL_11G p, meses m, apex_collections c "
+                         "where nullif(a, b) is null and dbms_lob.getlength(z) > 0"),
+            ("fórmula f1", "function f1 return char is begin select nom into v from planctas@dl_11g; "
+                           "return bdatos.fecha@DL_11G(1); end;"),
+        ]
+        links, problems = db_link_problems(sources, {"F1"})
+        self.assertEqual(links, {"DL_11G"})
+        self.assertEqual([(p.kind, p.name, p.label) for p in problems],
+                         [("table", "MESES", "q_q0.sql"), ("function", "SACA_NOMBRE", "q_q0.sql")])
+        _links, allowed = db_link_problems(sources, {"F1"}, {"meses", "SACA_NOMBRE"})
+        self.assertEqual(allowed, [])
+
+    def test_no_link_anywhere_requires_nothing_and_srw_with_link_is_always_reported(self) -> None:
+        self.assertEqual(db_link_problems([("q.sql", "select f(x) from t")]), (set(), []))
+        _links, problems = db_link_problems([("fórmula m", "begin SRW.DO_SQL@DL_11G('select 1 from dual'); end;")])
+        self.assertEqual([(p.kind, p.name) for p in problems], [("srw", "SRW.DO_SQL")])
 
 
 class ProjectSourcesTests(unittest.TestCase):
@@ -64,6 +99,12 @@ class ProjectSourcesTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.temporary.cleanup()
 
+    @staticmethod
+    def declare_local(project: Path, names: list[str]) -> None:
+        raw = json.loads(project.read_text(encoding="utf-8"))
+        raw["local_objects"] = sorted(names)
+        project.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+
     def test_tables_of_queries_get_schema_and_db_link(self) -> None:
         tables = {table.table: table for table in project_tables(self.project)}
         self.assertIn("PRUEBAP_ALUMNO_CUOTA", tables)
@@ -75,6 +116,14 @@ class ProjectSourcesTests(unittest.TestCase):
         query = (self.generated / "q_q_cuotas.sql").read_text(encoding="utf-8")
         self.assertIn("from BDATOS.PRUEBAP_ALUMNO_CUOTA@DL_11G c", query)
         self.assertEqual(common_source(self.project), ("BDATOS", "DL_11G"))
+        # Solo una tabla con DB link: la otra iría al esquema local de APEX.
+        partial = validate_project(self.project)
+        self.assertFalse(partial.valid)
+        missing = [item for item in partial.diagnostics.items if item.code == "LAYOUT-DBLINK-001"]
+        self.assertEqual({item.message.split()[2] for item in missing}, {"PRUEBAP_ALUMNO"})
+        self.assertIn("@DL_11G", missing[0].message)
+        self.assertIn("local_objects", missing[0].suggestion)
+        self.declare_local(self.project, ["pruebap_alumno"])
         self.assertTrue(validate_project(self.project).valid)
 
         self.assertIn("No hay cambios", set_table_source(self.project, ["PRUEBAP_ALUMNO_CUOTA"],
@@ -113,6 +162,7 @@ class ProjectSourcesTests(unittest.TestCase):
         self.assertIn("Q_VACIA", raw["queries"])
         self.assertTrue(all(entry["item"].startswith("P80_") for entry in raw["parameters"]))   # se conservan
         self.assertTrue((self.project.parent.parent / "boleta.docx.bak").exists() or update.backup is not None)
+        self.declare_local(self.project, ["PRUEBAP_ALUMNO"])
         self.assertTrue(validate_project(self.project).valid)
 
         broken = Document(str(changed))
@@ -140,6 +190,7 @@ class ProjectSourcesTests(unittest.TestCase):
         change = set_table_source(self.project, ["MESES"], "", "DL_11G")
         self.assertIsNone(change.error)
         self.assertIn("from MESES@DL_11G;", (code_dir / "cf_dobleformula.sql").read_text(encoding="utf-8"))
+        self.declare_local(self.project, ["PRUEBAP_ALUMNO", "PRUEBAP_ALUMNO_CUOTA"])
         result = validate_project(self.project)
         self.assertTrue(result.valid, result.diagnostics.to_dict())
         body = next(unit["body"] for unit in result.definition["reports"]["units"] if unit["name"] == "cf_dobleformula")
@@ -162,6 +213,7 @@ class ProjectSourcesTests(unittest.TestCase):
         self.assertEqual(change.functions, ["MES_ANTERIOR"])
         self.assertIn("BDATOS.MES_ANTERIOR@DL_11G(:NRO_CUOTA)", source.read_text(encoding="utf-8"))
         self.assertEqual(project_functions(self.project)[0].forms, {"BDATOS.MES_ANTERIOR@DL_11G": 1})
+        self.declare_local(self.project, ["PRUEBAP_ALUMNO", "PRUEBAP_ALUMNO_CUOTA"])
         checked = validate_project(self.project)
         self.assertTrue(checked.valid)
         self.assertNotIn("DL_11G", " ".join(item.message for item in checked.diagnostics.items))
@@ -175,6 +227,7 @@ class ProjectSourcesTests(unittest.TestCase):
         self.assertIn("MES_ANTERIOR(:NRO_CUOTA)", source.read_text(encoding="utf-8"))
         self.assertIn("no es un nombre de esquema", set_function_source(self.project, None, "mal esquema").error)
 
+    @private_project_test
     def test_query_function_source_reaches_compiler_and_restores_from_rdf(self) -> None:
         original = next((Path(__file__).resolve().parents[1] / "proyectos").glob("PSR308W_1I*"))
         copied = self.root / "PSR308W_1I"
@@ -192,6 +245,10 @@ class ProjectSourcesTests(unittest.TestCase):
         self.assertIsNone(changed.error)
         expected = "BDATOS.SF_FSRYC_LIQUIDEZ_REM@DL_11G(:cod) LIQ_DISP"
         self.assertIn(expected, query.read_text(encoding="utf-8"))
+        checked = validate_project(project, strict=False)
+        unlinked = [item.message.split()[2] for item in checked.diagnostics.items if item.code.startswith("LAYOUT-DBLINK")]
+        self.assertNotIn(function, unlinked)
+        self.declare_local(project, unlinked)       # funciones que este proyecto usa del esquema local
         checked = validate_project(project, strict=False)
         self.assertTrue(checked.valid, checked.diagnostics.to_dict())
         self.assertIn(expected, checked.definition["queries"]["Q_DATOS"]["sql"])
@@ -270,6 +327,7 @@ class ProjectSourcesTests(unittest.TestCase):
         self.assertNotIn("@DL_11G", code)
         self.assertTrue(validate_project(self.project).valid)
 
+    @private_project_test
     def test_validation_warns_if_override_loses_package_prefix(self) -> None:
         original = next((Path(__file__).resolve().parents[1] / "proyectos").glob("PSR308Y*"))
         copied = self.root / "PSR308Y"
@@ -290,6 +348,7 @@ class ProjectSourcesTests(unittest.TestCase):
         self.assertNotIn("LAYOUT-REPORTS-016", [item.code for item in
                                                validate_project(project, strict=False).diagnostics.items])
 
+    @private_project_test
     def test_restore_refuses_ambiguous_call_counts_without_writing(self) -> None:
         original = next((Path(__file__).resolve().parents[1] / "proyectos").glob("PSR308Y*"))
         copied = self.root / "PSR308Y"
@@ -303,6 +362,7 @@ class ProjectSourcesTests(unittest.TestCase):
         self.assertIn("2 llamada(s) actuales y 1", change.error)
         self.assertEqual(override.read_text(encoding="utf-8"), code)
 
+    @private_project_test
     def test_restore_recovers_original_schema_without_replacing_formula_body(self) -> None:
         original = next((Path(__file__).resolve().parents[1] / "proyectos").glob("RPC004*"))
         copied = self.root / "RPC004"

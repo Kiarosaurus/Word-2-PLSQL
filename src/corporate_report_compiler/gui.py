@@ -179,6 +179,12 @@ def _reports_summary(result: CompilationResult) -> list[str]:
             f"{len(model['placeholders'])} marcador(es) de posición, {len(model['summaries'])} total(es) y "
             f"{sum(len(q.get('filters', [])) for q in result.definition['queries'].values())} Data Link(s)."
         )
+    triggers = (reports or {}).get("triggers") or []
+    converted = [item for item in triggers if item.get("status") == "convertido"]
+    if converted:
+        lines.append(f"Disparadores del RDF que ocultan datos: {len(converted)} convertido(s), "
+                     f"{len(triggers) - len(converted)} pendiente(s).")
+        lines += [f"  - {item['kind']} {item['name']} ({item['query']}): {item['rule']}" for item in converted]
     if pending:
         lines.append("FALTA INSERTAR O REVISAR:")
         lines += [f"  - [{item['code']}] {item['message']}" for item in pending]
@@ -188,6 +194,11 @@ def _reports_summary(result: CompilationResult) -> list[str]:
 
 
 def _format_result(result: CompilationResult, *, compiled: bool = False) -> str:
+    errors = [item for item in result.diagnostics.to_dict()["diagnostics"] if item["severity"] == "ERROR"]
+    if errors:
+        # Con errores (DB link, plantilla frente al .rdf...) la pantalla muestra solo los
+        # errores, todos en negrita: sin resúmenes, advertencias ni notas que los diluyan.
+        return "\n".join(_format_diagnostics(errors, result.project_path)).rstrip("\n")
     lines = (_page_items_summary(result.project_path) + _reports_summary(result)
              + _format_diagnostics(result.diagnostics.to_dict()["diagnostics"], result.project_path))
     if result.valid:
@@ -297,7 +308,7 @@ class CompilerApplication:
         root.rowconfigure(0, weight=1)
         root.columnconfigure(0, weight=1)
         frame.columnconfigure(1, weight=1)
-        frame.rowconfigure(4, weight=1)
+        frame.rowconfigure(5, weight=1)
 
         ttk.Label(frame, text="Proyecto (.report.json)").grid(row=0, column=0, sticky="w", pady=4)
         ttk.Entry(frame, textvariable=self.project).grid(row=0, column=1, sticky="ew", padx=8)
@@ -313,10 +324,14 @@ class CompilerApplication:
             variable=self.strict,
         ).grid(row=2, column=1, sticky="w", pady=6)
 
+        creation = ttk.Frame(frame)
+        creation.grid(row=3, column=0, columnspan=3, sticky="w", pady=(4, 4))
+        ttk.Button(creation, text="Nuevo proyecto desde DOCX…", command=self._new_from_docx).pack(side="left", padx=(0, 12))
+        ttk.Button(creation, text="Nuevo proyecto desde RDF…", command=self._new_from_rdf).pack(side="left", padx=(0, 12))
+        ttk.Button(creation, text="Actualizar Word…", command=self._update_docx).pack(side="left")
+
         actions = ttk.Frame(frame)
-        actions.grid(row=3, column=0, columnspan=3, sticky="w", pady=(4, 10))
-        ttk.Button(actions, text="Nuevo proyecto desde DOCX…", command=self._new_from_docx).pack(side="left", padx=(0, 16))
-        ttk.Button(actions, text="Actualizar Word…", command=self._update_docx).pack(side="left", padx=(0, 16))
+        actions.grid(row=4, column=0, columnspan=3, sticky="w", pady=(0, 10))
         ttk.Button(actions, text="Validar", command=self._validate).pack(side="left", padx=(0, 8))
         ttk.Button(actions, text="Compilar", command=self._compile).pack(side="left", padx=(0, 8))
         ttk.Button(actions, text="Items, tablas y funciones…", command=self._manage_project).pack(side="left", padx=(0, 16))
@@ -327,7 +342,7 @@ class CompilerApplication:
         ttk.Button(actions, text="Archivos temporales…", command=self._temporary).pack(side="left")
 
         text_frame = ttk.Frame(frame)
-        text_frame.grid(row=4, column=0, columnspan=3, sticky="nsew")
+        text_frame.grid(row=5, column=0, columnspan=3, sticky="nsew")
         text_frame.rowconfigure(0, weight=1)
         text_frame.columnconfigure(0, weight=1)
         self.result = tk.Text(text_frame, wrap="none", state="disabled", font=("Consolas", 9))
@@ -340,7 +355,7 @@ class CompilerApplication:
         self.result.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
 
         self._show(
-            "1. Si aún no tiene proyecto, pulse «Nuevo proyecto desde DOCX…»: el Word se copia a\n"
+            "1. Si aún no tiene proyecto, créelo desde su Word o directamente desde el RDF original.\n"
             f"   {default_projects_root()}\\<nombre>\\ y el proyecto se crea en su carpeta generado.\n"
             "2. Seleccione el .report.json (carpeta generado), pulse Validar y luego Compilar.\n"
             "3. Tras compilar, aquí verá exactamente qué subir a APEX y dónde."
@@ -412,6 +427,67 @@ class CompilerApplication:
             self._output_chosen_for = self.project.get().strip()
             self.output.set(value)
 
+    def _new_from_rdf(self) -> None:
+        """Crea el Word inicial y el proyecto completo a partir de Oracle Reports."""
+
+        from tkinter import filedialog
+
+        value = filedialog.askopenfilename(
+            title="Seleccione el reporte de Oracle Reports",
+            initialdir=str(default_projects_root()),
+            filetypes=(("Oracle Reports", "*.rdf *.RDF *.xml"), ("Todos", "*.*")),
+        )
+        if not value:
+            return
+        source = Path(value)
+        page = ask_page(
+            self.root,
+            "Número de página APEX",
+            "Número de la página APEX que tendrá los filtros.\n"
+            f"Déjelo vacío para generar items P{PAGE_PLACEHOLDER}_ y cambiarlo después.",
+        )
+        if page is None:
+            return
+        page = page.strip().upper() or PAGE_PLACEHOLDER
+        if page != PAGE_PLACEHOLDER and not re.fullmatch(r"0|[1-9][0-9]{0,5}", page):
+            self._show("El número de página debe ser numérico (por ejemplo 42) o XX.")
+            return
+        name = source.stem.removesuffix(".reports")
+        target = default_projects_root() / name
+        if target.exists():
+            self._show(
+                f"Ya existe el proyecto {target}.\n\n"
+                "Para preservar su Word y sus ajustes, ábralo y use «Actualizar Word…» cuando corresponda."
+            )
+            return
+
+        def action() -> None:
+            from .studio import create_from_rdf
+
+            payload = create_from_rdf(source, default_projects_root(), page=page)
+            lines = _format_diagnostics(payload.get("diagnostics", []))
+            if payload.get("project"):
+                project = Path(payload["project"])
+                self._set_project(project)
+                lines = _page_items_summary(project) + lines
+                lines += [
+                    "PROYECTO CREADO DESDE RDF",
+                    "=" * 25,
+                    f"Word inicial: {payload['word']}",
+                    f"Proyecto: {project}",
+                    "Los marcadores COLUMN, SUM, FIELD y GROUP se colocaron automáticamente con el Modelo de Datos.",
+                    "Revise el Word y pulse Validar; puede usar AUTO:NOMBRE cuando agregue campos nuevos.",
+                    "",
+                ]
+                findings = payload.get("findings") or []
+                if findings:
+                    lines += ["REVISIÓN MANUAL RECOMENDADA:"] + [f"  - {item}" for item in findings]
+            elif not lines:
+                lines.append("No se pudo crear el proyecto desde el RDF.")
+            self._show("\n".join(lines))
+
+        self._run(action)
+
     def _new_from_docx(self) -> None:
         from tkinter import filedialog
 
@@ -444,9 +520,9 @@ class CompilerApplication:
         if messagebox.askyesno(
             "Oracle Reports original",
             "¿Tiene el .rdf (o el .xml) del reporte original de Oracle Reports?\n\n"
-            "Si lo indica, en el Word basta escribir el nombre del campo o de su Origen "
-            "({{FIELD:F_96}}, {{COLUMN:INTERES2}}, {{SUM:F_108}}): la herramienta averigua la "
-            "consulta de cada dato y copia el SQL real de cada consulta.",
+            "Si lo indica, puede escribir {{AUTO:F_96}}: la herramienta decide FIELD, COLUMN o SUM "
+            "por el Modelo de Datos y la posición en el Word. Los marcadores explícitos siguen disponibles "
+            "cuando quiera forzar un uso y también se copia el SQL real de cada consulta.",
             parent=self.root,
         ):
             chosen = filedialog.askopenfilename(
@@ -471,8 +547,10 @@ class CompilerApplication:
                 discard_conversion(reports)
                 return
 
-        def action() -> None:
-            result = import_docx(Path(value), page=page, replace=bool(existing), reports=reports)
+        name = Path(value).stem
+
+        def load(docx: Path) -> None:
+            result = import_docx(docx, page=page, replace=bool(existing), reports=reports, name=name)
             lines = _format_diagnostics(result.diagnostics.to_dict()["diagnostics"])
             if result.written and result.paths is not None:
                 self._set_project(result.paths.project)
@@ -481,8 +559,11 @@ class CompilerApplication:
             elif not lines:
                 lines.append("No se pudo generar el proyecto.")
             self._show("\n".join(lines))
+            if not result.written:
+                self._propose_review(result.diagnostics, f"crear el proyecto «{name}»", load,
+                                     on_decline=lambda: discard_conversion(reports))
 
-        self._run(action)
+        self._run(lambda: load(Path(value)))
 
     def _update_docx(self) -> None:
         """Reemplaza solo el Word del proyecto; conserva Page Items, tablas y demás ajustes."""
@@ -508,17 +589,18 @@ class CompilerApplication:
         ):
             return
 
-        def action() -> None:
-            update = update_docx(path, Path(value))
+        def load(docx: Path) -> None:
+            update = update_docx(path, docx)
             if update.docx is None:
                 lines = ["NO SE ACTUALIZÓ EL WORD (el proyecto no cambió)", "=" * 46, ""]
                 self._show("\n".join(lines + _format_diagnostics(update.diagnostics.to_dict()["diagnostics"])))
+                self._propose_review(update.diagnostics, "actualizar el Word del proyecto", load)
                 return
             result = validate_project(path, strict=self.strict.get())
             self._show("\n".join(format_update(update)) + _format_result(result))
             self._remember_process(result)
 
-        self._run(action)
+        self._run(lambda: load(Path(value)))
 
     def _remember_process(self, result: CompilationResult) -> None:
         """Deja listo «Copiar código APEX» (y la carpeta) tanto al validar como al compilar."""
@@ -532,6 +614,90 @@ class CompilerApplication:
         folder_exists = self._last_process is not None and self._last_process.parent.is_dir()
         self.open_button.configure(state="normal" if folder_exists else "disabled")
 
+    def _propose_review(self, diagnostics, what: str, rerun, on_decline=None) -> None:
+        """Si el Word tiene marcadores con problemas, muestra las propuestas sin pasos extra.
+
+        Abre una copia del Word con las propuestas (verde: corrección propuesta; amarillo:
+        problema que corrige la persona; un comentario en cada marcador) y pregunta si se
+        aceptan. Al aceptar se crea <plantilla>.revision.docx junto al Word original (que
+        no se modifica) y se repite la acción con ese Word; el proyecto conserva su nombre.
+        """
+
+        import os
+        import time
+        from tkinter import messagebox
+        from .review import make_revision, revision_target, write_review
+        from .workspace import default_projects_root
+
+        issues = list(getattr(diagnostics, "marker_issues", []) or [])
+        if not issues:
+            return
+        source = Path(issues[0]["docx"])
+        folder = default_projects_root() / "_temporal" / "revision"
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            target = folder / f"{source.stem} (propuestas).docx"
+            try:
+                review = write_review(source, issues, target=target)
+            except PermissionError:                 # la copia anterior sigue abierta en Word
+                review = write_review(source, issues,
+                                      target=folder / f"{source.stem} (propuestas {time.strftime('%H%M%S')}).docx")
+        except OSError as exc:
+            messagebox.showerror("Revisión del Word", f"No se pudo preparar la revisión del Word: {exc}",
+                                 parent=self.root)
+            return
+        try:
+            os.startfile(str(review.path))          # type: ignore[attr-defined]
+        except (OSError, AttributeError):
+            pass
+        legend = ("Se abrió una copia de {name} para que la revise (no se modificó nada):\n"
+                  "   verde: corrección propuesta por el compilador\n"
+                  "   amarillo: problema que debe corregir usted\n"
+                  "Cada marcador tiene un comentario de Word con la explicación.").format(name=source.name)
+        if not review.fixed:
+            messagebox.showinfo(
+                "Revisión del Word",
+                f"El Word tiene {len(review.pending)} marcador(es) que el compilador no puede corregir solo.\n\n"
+                f"{legend}\n\nCorríjalos en {source} y vuelva a intentarlo.",
+                parent=self.root)
+            if on_decline:
+                on_decline()
+            return
+        changes = "\n".join(f"   {issue['written']}  →  {issue['fix']}" for issue in review.fixed)
+        pending = (f"\n\nQuedan {len(review.pending)} problema(s) en amarillo para corregir a mano."
+                   if review.pending else "")
+        revision = revision_target(source)
+        if not messagebox.askyesno(
+                "Propuestas de revisión",
+                f"El compilador tiene {len(review.fixed)} propuesta(s) de corrección para el Word.\n\n"
+                f"{legend}\n\nCorrecciones propuestas:\n{changes}{pending}\n\n"
+                f"¿Acepta las correcciones? Se creará {revision.name} en {revision.parent} "
+                f"y se volverá a {what} con ese Word.",
+                parent=self.root):
+            if on_decline:
+                on_decline()
+            return
+        try:
+            made = make_revision(source, issues)
+        except OSError as exc:
+            messagebox.showerror("Propuestas de revisión",
+                                 f"No se pudo crear {revision.name} (¿está abierto en Word?): {exc}", parent=self.root)
+            return
+        self._show(f"Se creó {made.path} con {len(made.fixed)} corrección(es). Volviendo a {what}…")
+        rerun(made.path)
+
+    def _replace_project_word(self, path: Path, docx: Path, then) -> None:
+        """La revisión del Word del proyecto pasa a ser su plantilla (la anterior queda como .bak)."""
+
+        update = update_docx(path, docx)
+        if update.docx is None:
+            lines = ["NO SE ACTUALIZÓ EL WORD (el proyecto no cambió)", "=" * 46, ""]
+            self._show("\n".join(lines + _format_diagnostics(update.diagnostics.to_dict()["diagnostics"])))
+            self._propose_review(update.diagnostics, "actualizar el Word del proyecto",
+                                 lambda again: self._replace_project_word(path, again, then))
+            return
+        then()
+
     def _validate(self) -> None:
         path = self._path_or_message()
         if path is None:
@@ -541,6 +707,8 @@ class CompilerApplication:
             result = validate_project(path, strict=self.strict.get())
             self._show(_format_result(result))
             self._remember_process(result)
+            self._propose_review(result.diagnostics, "validar el proyecto",
+                                 lambda docx: self._replace_project_word(path, docx, action))
 
         self._run(action)
 
@@ -564,6 +732,8 @@ class CompilerApplication:
             )
             self._show(_format_result(result, compiled=True))
             self._remember_process(result)
+            self._propose_review(result.diagnostics, "compilar el proyecto",
+                                 lambda docx: self._replace_project_word(path, docx, action))
 
         self._run(action)
 
@@ -695,7 +865,7 @@ class CompilerApplication:
 
         # Avanzado: un campo por item con su nombre nuevo.
         advanced = ttk.Frame(frame)
-        for column, title in enumerate(("Page Item actual", "Nuevo nombre", "Uso")):
+        for column, title in enumerate(("Page Item actual", "Nuevo nombre", "Uso", "Valor ya definido")):
             ttk.Label(advanced, text=title, font=("Segoe UI", 9, "bold")).grid(row=0, column=column, sticky="w",
                                                                               padx=(0, 12))
         names: dict[str, tk.StringVar] = {}
@@ -707,6 +877,9 @@ class CompilerApplication:
             ttk.Entry(advanced, textvariable=names[item.item], width=34, font=("Consolas", 9)).grid(
                 row=row, column=1, sticky="w", padx=(0, 12), pady=1)
             ttk.Label(advanced, text=item.use).grid(row=row, column=2, sticky="w")
+            ttk.Label(advanced, text=item.note or "—", wraplength=330,
+                      foreground="#9A5A00" if item.note else "gray55").grid(
+                row=row, column=3, sticky="w", padx=(12, 0))
 
         def switch(*_args) -> None:
             simple.pack_forget()

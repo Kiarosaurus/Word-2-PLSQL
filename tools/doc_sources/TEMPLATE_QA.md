@@ -134,3 +134,24 @@ Revisar al 100 % todas las páginas del PDF. Confirmar:
 - ninguna página en blanco adicional.
 
 Si falla un punto visual o estructural, corregir el generador, volver a generar ambos DOCX y repetir toda esta sección. Los PDF son evidencia interna de QA, quedan en `build\qa` y no forman parte de los artefactos finales.
+
+## Disposición lateral del modo layout
+
+El modo layout admite dos o tres columnas explícitas mediante COLUMNS, TABLE, AFTER y COLUMNS_END. Las restricciones de tabla única del modo simple no se aplican a esos grupos. Consulte la sección 13.6 del Manual de uso.
+
+- Comprobar que los anchos y separaciones caben entre márgenes y cada tabla cabe en su columna, incluida su sangría.
+- Probar C debajo de B con AFTER:A: con A larga y B corta debe quedar espacio debajo de B; con B más larga, C debe esperar a B. Sin AFTER, C debe continuar apenas termine B.
+- Probar tablas que ocupan varias páginas: las columnas comparten las hojas, sin páginas adicionales por dibujar una columna después de otra. El contenido posterior espera al final más tardío del conjunto.
+- Probar tres columnas, tablas estáticas, tablas de datos, cero filas, encabezados repetidos, grupos y totales. Confirmar el número total de páginas en encabezado y pie.
+- Rechazar identificadores duplicados, referencias adelantadas o no vecinas, referencias a una tabla que ya no es la última de su columna, grupos sin cerrar, tablas sin TABLE, anchos excesivos y combinaciones incompatibles con KEEP, REPORT_BOTTOM o GROUP_BOTTOM.
+- Ejecutar `tests/test_side_layout.py` localmente y `tests/test_side_layout_oracle.py` contra Oracle de pruebas con el body RPT_LAYOUT actualizado. La vista previa HTML no sustituye la comprobación del PDF real.
+- Repetir con columnas nativas de Word: anchos iguales y distintos, separaciones distintas y saltos explícitos. Comprobar las transiciones continuas desde y hacia contenido de ancho completo, con encabezados/pies vinculados y geometría constante.
+- Confirmar que TABLE sigue siendo obligatorio y AFTER explícito. Sin número de columna, TABLE debe seguir los saltos de Word; con número, rechazar contradicciones. Rechazar saltos dentro de tablas, junto a texto, excesivos, saltos de página, mezclas con COLUMNS, líneas separadoras y cambios de geometría o encabezado entre secciones. Comparar las posiciones del PDF con una plantilla equivalente que use COLUMNS.
+
+## Bordes del modo layout
+
+- Probar single/thick, dotted, dashed, dashSmallGap, dotDash, dotDotDash, double y triple en lados horizontales y verticales, tanto en tablas estáticas como de datos y de encabezado/pie.
+- Comprobar grosor en puntos y color RGB, bordes internos, herencia del estilo base, precedencia del borde de celda y eliminación explícita con nil/none. Double/triple deben conservar su ancho total y sus líneas separadas.
+- Confirmar que los estilos no admitidos producen LAYOUT-BORDER-001 y salen continuos; los colores inválidos deben avisar con LAYOUT-BORDER-002 y usar negro. El modo simple debe avisar con DOCX-STYLE-015.
+- Verificar que los bordes JSON antiguos de dos elementos siguen funcionando y que los puntos/guiones no afectan a una línea continua dibujada después.
+- Ejecutar `tests/test_border_styles.py` y, con los paquetes actualizados y conexión de pruebas, `tests/test_border_styles_oracle.py`. La vista previa aproxima patrones compuestos; la aceptación del PDF debe hacerse en Oracle.

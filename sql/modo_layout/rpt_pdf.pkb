@@ -218,11 +218,58 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
 
     PROCEDURE line(
         p_x1 IN NUMBER, p_y1 IN NUMBER, p_x2 IN NUMBER, p_y2 IN NUMBER,
-        p_width_pt IN NUMBER DEFAULT 0.5, p_rgb IN VARCHAR2 DEFAULT '000000'
+        p_width_pt IN NUMBER DEFAULT 0.5, p_rgb IN VARCHAR2 DEFAULT '000000',
+        p_style IN VARCHAR2 DEFAULT 'single'
     ) IS
+        l_style VARCHAR2(30) := LOWER(NVL(p_style, 'single'));
+        l_width NUMBER := NVL(p_width_pt, 0.5);
+        l_pattern VARCHAR2(400);
+        l_cap VARCHAR2(10) := '0 J ';
+        l_length NUMBER := SQRT(POWER(p_x2 - p_x1, 2) + POWER(p_y2 - p_y1, 2));
+
+        -- El grosor de double/triple es el ancho TOTAL, incluidos sus espacios.
+        -- Desplazamientos perpendiculares en puntos, válidos también para bordes verticales.
+        PROCEDURE stroke(p_offset IN NUMBER, p_width IN NUMBER) IS
+            l_dx NUMBER := -(p_y2 - p_y1) / l_length * p_offset / c_pt_per_mm;
+            l_dy NUMBER :=  (p_x2 - p_x1) / l_length * p_offset / c_pt_per_mm;
+        BEGIN
+            out('q ' || num(p_width) || ' w ' || rgb(p_rgb) || ' RG ' || l_cap || l_pattern
+                || pt(p_x1 + l_dx) || ' ' || y_pt(p_y1 + l_dy) || ' m '
+                || pt(p_x2 + l_dx) || ' ' || y_pt(p_y2 + l_dy) || ' l S Q');
+        END stroke;
     BEGIN
-        out('q ' || num(p_width_pt) || ' w ' || rgb(p_rgb) || ' RG '
-            || pt(p_x1) || ' ' || y_pt(p_y1) || ' m ' || pt(p_x2) || ' ' || y_pt(p_y2) || ' l S Q');
+        IF l_style IN ('none', 'nil') OR l_length = 0 THEN RETURN; END IF;
+        IF l_width <= 0 THEN
+            RAISE_APPLICATION_ERROR(-20703, 'RPT_PDF: grosor de linea no positivo.');
+        END IF;
+        -- Los patrones se expresan en puntos y escalan con el grosor del borde.
+        CASE l_style
+            WHEN 'single' THEN l_pattern := '[] 0 d ';
+            WHEN 'thick' THEN l_pattern := '[] 0 d '; -- el grosor procede de w:sz de Word
+            WHEN 'dotted' THEN
+                l_cap := '1 J ';
+                l_pattern := '[0 ' || num(3 * l_width) || '] 0 d ';
+            WHEN 'dashed' THEN l_pattern := '[' || num(4 * l_width) || ' ' || num(3 * l_width) || '] 0 d ';
+            WHEN 'dashsmallgap' THEN l_pattern := '[' || num(4 * l_width) || ' ' || num(l_width) || '] 0 d ';
+            WHEN 'dotdash' THEN l_pattern := '[' || num(4 * l_width) || ' ' || num(2 * l_width)
+                || ' ' || num(l_width) || ' ' || num(2 * l_width) || '] 0 d ';
+            WHEN 'dotdotdash' THEN l_pattern := '[' || num(4 * l_width) || ' ' || num(2 * l_width)
+                || ' ' || num(l_width) || ' ' || num(2 * l_width)
+                || ' ' || num(l_width) || ' ' || num(2 * l_width) || '] 0 d ';
+            WHEN 'double' THEN l_pattern := '[] 0 d ';
+            WHEN 'triple' THEN l_pattern := '[] 0 d ';
+            ELSE RAISE_APPLICATION_ERROR(-20703, 'RPT_PDF: estilo de linea no admitido.');
+        END CASE;
+        IF l_style = 'double' THEN
+            stroke(-l_width / 3, l_width / 3);
+            stroke(l_width / 3, l_width / 3);
+        ELSIF l_style = 'triple' THEN
+            stroke(-2 * l_width / 5, l_width / 5);
+            stroke(0, l_width / 5);
+            stroke(2 * l_width / 5, l_width / 5);
+        ELSE
+            stroke(0, l_width);
+        END IF;
     END line;
 
     PROCEDURE rect(

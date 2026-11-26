@@ -256,3 +256,19 @@ Quedan necesariamente a cargo del ambiente APEX:
 La arquitectura propuesta satisface el objetivo de reportes corporativos tabulares con una experiencia de autoría accesible para Informática, sin incorporar un motor de documentos al servidor ni pagar una licencia de impresión. Su sostenibilidad depende de respetar la frontera: Word define una plantilla restringida, SQL define datos, el compilador traduce y un paquete común controla ejecución y exportación.
 
 La solución es apropiada cuando se acepta uniformidad corporativa y una única tabla. Para documentos contractuales complejos, varias secciones, gráficos, imágenes o fidelidad exacta a Word, será necesario evaluar un motor de documentos especializado.
+
+## 15. Ampliación del modo layout con tablas laterales
+
+Las secciones anteriores describen el modo simple con APEX_DATA_EXPORT. El modo layout admite varias tablas en dos o tres columnas con RPT_PDF/RPT_LAYOUT. Requiere el body que admite tablas laterales y recompilar el reporte. Las plantillas existentes conservan su flujo; la aceptación del PDF real requiere Oracle. El Manual, secciones 13.6 y 13.7, detalla el uso y las pruebas.
+
+La etiqueta TABLE identifica cada tabla y su columna. AFTER permite que una tabla espere a la última tabla declarada de una columna inmediatamente vecina, además de esperar siempre a su predecesora de la propia columna. Por ejemplo, C puede permanecer debajo de B y esperar al final de A; si B termina antes que A, se deja el espacio correspondiente. El flujo normal continúa cuando termina todo el grupo. Cada columna puede extenderse sobre varias páginas, compartiendo las hojas del PDF.
+
+Puede definir anchos con COLUMNS/COLUMNS_END o con columnas nativas de Word y saltos de columna explícitos, manteniendo TABLE/AFTER. La alternativa visual admite secciones continuas con papel, márgenes y encabezados/pies constantes; TABLE puede omitir el número de columna si se deduce de los saltos. Se normaliza al mismo JSON lateral y usa el mismo motor PDF. La vista previa HTML representa la distribución con datos ficticios.
+
+La disposición es restringida: sin tablas flotantes, posiciones libres, grupos laterales anidados, referencias futuras, tablas más anchas que su columna, varias consultas de detalle por tabla, KEEP alrededor, REPORT_BOTTOM ni cierres externos GROUP_BOTTOM. No se deduce la columna del desbordamiento automático de Word ni se permiten cambios de página o encabezado entre secciones.
+
+## 16. Estilos de borde del modo layout
+
+El modo layout admite bordes punteados, guiones, guiones de separación corta, punto-raya, dos puntos y raya, dobles y triples, además de continuos con su grosor y color. Se aplican por lado de celda a tablas estáticas, de datos y de encabezado/pie. Los patrones escalan con el grosor en puntos; en líneas múltiples el grosor incluye trazos y espacios. No se añaden formas, bordes de página/párrafo ni diagonales. Los estilos decorativos no admitidos avisan y se aproximan a continuo; la vista previa aproxima los patrones compuestos.
+
+Se conservan los bordes JSON anteriores y las llamadas a RPT_PDF.LINE, cuyo nuevo parámetro p_style es opcional. La actualización requiere la especificación y body de RPT_PDF y el body de RPT_LAYOUT, en ese orden. El modo simple mantiene bordes continuos. Las pruebas locales verifican lectura, herencia, compilación y vista previa; las pruebas de patrones y geometría del PDF real requieren Oracle. Consulte el Manual, sección 13.8.

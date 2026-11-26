@@ -37,7 +37,7 @@ from . import __version__
 from .diagnostics import Diagnostics
 from .emitter import COMPILER_NAME, canonical_json, oracle_expression, write_text
 from .layout_reader import LayoutTemplate, read_layout_template
-from .reports_convert import ReportsPlan, plan_conversion
+from .reports_convert import ReportsPlan, plan_conversion, with_break_order
 from .reports_model import load_reports_model, reports_xml
 from .project import (
     ITEM_PATTERN,
@@ -52,8 +52,9 @@ from .project import (
 LAYOUT_SCHEMA = "corporate-layout-project/1.0"
 IDENT = re.compile(r"^[A-Z][A-Z0-9_$#]{0,29}$")
 PARAMETER_TYPES = {"VARCHAR2", "NUMBER", "DATE"}
+_MISSING = object()
 ALLOWED_KEYS = {"schema", "report_id", "template", "title", "file_name", "package", "parameters", "queries", "constants", "visibility", "show_empty_tables",
-                "reports_model", "reports_code", "disposition", "bottom_anchor"}
+                "reports_model", "reports_code", "disposition", "bottom_anchor", "local_objects"}
 # Cómo entrega APEX el PDF: attachment = se descarga con su nombre; inline = se abre en el navegador
 # (Chrome guarda entonces «wwv_flow.accept» en vez del nombre, porque la página vino de un submit).
 DISPOSITIONS = ("attachment", "inline")
@@ -171,16 +172,34 @@ def load_layout_project(path: Path, diagnostics: Diagnostics) -> tuple[LayoutPro
         if kind == "DATE" and not mask:
             diagnostics.error("LAYOUT-PROJECT-016", f"parameters[{index}] es DATE y requiere format_mask.")
         if name:
-            default = entry.get("default")
-            if default is not None and kind == "NUMBER":
-                if isinstance(default, bool) or not isinstance(default, (int, float)):
-                    diagnostics.error("LAYOUT-PROJECT-017", f"parameters[{index}].default debe ser numérico.")
-                    default = None
-            elif default is not None:
-                diagnostics.error("LAYOUT-PROJECT-017", f"parameters[{index}].default solo admite NUMBER.")
-                default = None
+            default = entry.get("default", _MISSING)
+            default_source = "project"
+            if default is None:
+                default = _MISSING
+            if default is _MISSING and model is not None and name in model.parameters:
+                initial = model.parameters[name].get("initial")
+                # &date y otras sustituciones pertenecen al runtime de Reports;
+                # convertirlas en texto fijo cambiaría su significado.
+                if initial is not None and str(initial).strip() and not str(initial).strip().startswith("&"):
+                    default = str(initial).strip()
+                    default_source = "rdf"
+            if default is not _MISSING and kind == "NUMBER":
+                if default_source == "rdf" and re.fullmatch(r"[+-]?\d+", str(default)):
+                    default = int(str(default))
+                elif default_source == "rdf" and re.fullmatch(r"[+-]?\d+\.\d+", str(default)):
+                    default = float(str(default))
+                elif isinstance(default, bool) or not isinstance(default, (int, float)):
+                    if default_source == "project":
+                        diagnostics.error("LAYOUT-PROJECT-017", f"parameters[{index}].default debe ser numérico.")
+                    default = _MISSING
+            elif default is not _MISSING and kind in {"VARCHAR2", "DATE"} and not isinstance(default, str):
+                if default_source == "project":
+                    diagnostics.error("LAYOUT-PROJECT-017", f"parameters[{index}].default debe ser texto para {kind}.")
+                default = _MISSING
             parameters.append({"name": name, "item": item, "type": kind, "format_mask": mask,
-                               "required": bool(entry.get("required", False)), **({"default": default} if default is not None else {})})
+                               "required": bool(entry.get("required", False)),
+                               **({"default": default, "default_source": default_source}
+                                  if default is not _MISSING else {})})
     parameter_names = {entry["name"] for entry in parameters}
 
     queries: dict[str, dict[str, Any]] = {}
@@ -214,6 +233,12 @@ def load_layout_project(path: Path, diagnostics: Diagnostics) -> tuple[LayoutPro
                                 "(un Data Link o una referencia a otro grupo). Reemplácela por un parámetro "
                                 "o únala con un JOIN en esta consulta.") if origin else None,
                 )
+        if model is not None and name in model.queries and model.break_order.get(name):
+            # Grupos de ruptura del RDF: Reports los ordena por sus columnas antes del ORDER BY.
+            columns = [str(column or "").upper() for column in model.queries[name]["columns"]]
+            positions = [(columns.index(column) + 1, desc) for column, desc in model.break_order[name]
+                         if column in columns]
+            sql = with_break_order(sql, positions)
         queries[name] = {"file": str(file), "path": query_path, "sql": sql, "binds": list(binds)}
         if model is not None and name in model.queries:
             # Reports nombra columnas que el SQL no nombra igual (NRO_SOL1, expresiones sin alias):
@@ -243,7 +268,8 @@ def load_layout_project(path: Path, diagnostics: Diagnostics) -> tuple[LayoutPro
         template = read_layout_template(template_path, template_diagnostics, model)
         for item in template_diagnostics.items:
             (diagnostics.error if item.severity == "ERROR" else diagnostics.warning)(
-                item.code, item.message, location=item.location)
+                item.code, item.message, location=item.location, suggestion=item.suggestion)
+        diagnostics.marker_issues.extend(template_diagnostics.marker_issues)
     visibility: dict[str, dict[str, Any]] = {}
     raw_visibility = raw.get("visibility") or {}
     if not isinstance(raw_visibility, dict):
@@ -273,7 +299,7 @@ def load_layout_project(path: Path, diagnostics: Diagnostics) -> tuple[LayoutPro
             if not tables:
                 diagnostics.error("LAYOUT-PROJECT-052", f"visibility.{raw_query} no tiene tabla de datos.")
             for block in tables:
-                block["vis"] = normalized
+                block["vis"] = [rule for rule in block.get("vis", []) if rule not in normalized] + normalized
                 if visibility[query]["hide_empty_groups"]:
                     block["vg"] = True
     show_empty_tables = raw.get("show_empty_tables") or []
@@ -294,34 +320,56 @@ def load_layout_project(path: Path, diagnostics: Diagnostics) -> tuple[LayoutPro
         used.update(rule["s"] for rules in model.row_visibility.values() for rule in rules)
         reports_plan = plan_conversion(model, used)
         _check_reports_plan(reports_plan, template, queries, parameter_names | set(constants), diagnostics)
+    _check_db_links(raw, queries, model, reports_plan, diagnostics)
+    if model is not None and reports_plan is not None and template is not None:
+        reports_plan.triggers = _report_triggers(model, template, set(queries), diagnostics)
     if template is not None:
         anchor = raw.get("bottom_anchor")
-        if anchor is not None:
+        body = template.layout["body"]
+
+        def paragraph_text(block: dict[str, Any]) -> str:
+            return "".join(run["t"] for line in block.get("ln", []) for run in line).strip()
+
+        marked = [i for i, block in enumerate(body) if block.get("rb")]
+        start = None
+        if len(marked) > 1:
+            diagnostics.error("LAYOUT-PROJECT-063", "{{REPORT_BOTTOM}} debe aparecer una sola vez en el cuerpo.")
+        elif marked:
+            start = marked[0]                     # marca explícita en el Word
+        elif anchor is not None:
             if not isinstance(anchor, str) or not anchor.strip():
                 diagnostics.error("LAYOUT-PROJECT-060", "'bottom_anchor' debe ser el texto de un párrafo del cuerpo.")
             else:
-                body = template.layout["body"]
-                def paragraph_text(block: dict[str, Any]) -> str:
-                    return "".join(run["t"] for line in block.get("ln", []) for run in line).strip()
                 matches = [i for i, block in enumerate(body)
                            if block.get("k") == "P" and paragraph_text(block) == anchor.strip()]
                 if len(matches) != 1:
                     diagnostics.error("LAYOUT-PROJECT-061", f"bottom_anchor {anchor!r} debe identificar un único párrafo.")
                 else:
                     start = matches[0]
-                    before = body[:start]
-                    anchored = body[start:]
-                    while before and before[-1].get("k") == "P" and not paragraph_text(before[-1]):
-                        before.pop()
-                    while anchored and anchored[-1].get("k") == "P" and not paragraph_text(anchored[-1]):
-                        anchored.pop()
-                    if any(block.get("k") not in {"P", "G"} for block in anchored):
-                        diagnostics.error("LAYOUT-PROJECT-062", "El bloque inferior solo admite párrafos y tablas estáticas.")
-                    else:
-                        # El motor anterior ignora 'bottom': conserva el bloque en el cuerpo
-                        # para que siga visible hasta que se instale RPT_LAYOUT actualizado.
-                        template.layout["body"] = before + [{**block, "bottom_only": True} for block in anchored]
-                        template.layout["bottom"] = anchored
+        if start is not None:
+            before = body[:start]
+            anchored = body[start:]
+            while before and before[-1].get("k") == "P" and not paragraph_text(before[-1]):
+                before.pop()
+            while anchored and anchored[-1].get("k") == "P" and not paragraph_text(anchored[-1]):
+                anchored.pop()
+            for index, block in enumerate(before):
+                if index + block.get("kg", 1) > start:
+                    diagnostics.error("LAYOUT-KEEP-005",
+                                      "Un bloque {{KEEP}} ... {{KEEP_END}} no puede continuar después de {{REPORT_BOTTOM}}.",
+                                      suggestion="Cierre el bloque con {{KEEP_END}} antes de {{REPORT_BOTTOM}}.")
+                elif "kg" in block:
+                    # Los párrafos vacíos quitados al final del cuerpo ya no cuentan.
+                    block["kg"] = min(block["kg"], len(before) - index)
+            if any("side" in block for block in anchored):
+                diagnostics.error("LAYOUT-SIDE-001", "Un grupo de columnas laterales no puede formar parte del bloque REPORT_BOTTOM/bottom_anchor.")
+            elif any(block.get("k") not in {"P", "G"} for block in anchored):
+                diagnostics.error("LAYOUT-PROJECT-062", "El bloque inferior solo admite párrafos y tablas estáticas.")
+            else:
+                # El motor anterior ignora 'bottom': conserva el bloque en el cuerpo
+                # para que siga visible hasta que se instale RPT_LAYOUT actualizado.
+                template.layout["body"] = before + [{**block, "bottom_only": True} for block in anchored]
+                template.layout["bottom"] = anchored
         if template.data_tables and not queries:
             diagnostics.error("LAYOUT-PROJECT-020", "Una plantilla con tabla de datos necesita una consulta.")
         needed = reports_plan.queries if reports_plan is not None else set()
@@ -339,6 +387,150 @@ def load_layout_project(path: Path, diagnostics: Diagnostics) -> tuple[LayoutPro
         return None, template
     return LayoutProject(path, report_id, template_path, title, file_name, package, parameters, queries, constants,
                          visibility, reports_plan, disposition), template
+
+
+_ZERO_TEST = re.compile(r"(?:NVL\s*\(\s*:([A-Z][A-Z0-9_$#]*)\s*,\s*0\s*\)|:([A-Z][A-Z0-9_$#]*))\s*=\s*0", re.I)
+_FALSE_IF = re.compile(r"\bIF\s+(.+?)\s+THEN\s+RETURN\s*\(?\s*FALSE\s*\)?\s*;", re.I | re.S)
+
+
+def _zero_names(code: str) -> list[str] | None:
+    """[A, B] si el disparador es «if :A = 0 and :B = 0 then return (FALSE)»; si no, None."""
+
+    match = _FALSE_IF.search(code or "")
+    if match is None:
+        return None
+    names = [(item.group(1) or item.group(2)).upper() for item in _ZERO_TEST.finditer(match.group(1))]
+    rest = re.sub(r"\bAND\b|[\s()]", "", _ZERO_TEST.sub("", match.group(1)), flags=re.I)
+    return names if names and not rest else None
+
+
+def _report_triggers(model: Any, template: Any, used_queries: set[str], diagnostics: Diagnostics) -> list[dict]:
+    """Cada disparador del RDF que puede ocultar filas o grupos: convertido o pendiente.
+
+    Un disparador que nunca devuelve FALSE (por ejemplo, solo cambia colores) no oculta nada
+    y no se informa. Los pendientes son avisos LAYOUT-REPORTS-020 con su código PL/SQL, para
+    declararlos en el Word ({{SHOW_IF}}, {{HIDE_EMPTY}}) o en el SQL.
+    """
+
+    tables = [block for block in template.layout.get("body", []) if block.get("k") == "D"]
+    by_query = {block["q"]: block for block in tables}
+    group_query = {group: next((column.query for name in names
+                                if (column := model.columns.get(name)) is not None), None)
+                   for group, names in model.groups.items()}
+
+    def descendants(query: str) -> set[str]:
+        found, pending = set(), [query]
+        while pending:
+            parent = pending.pop()
+            for link in model.links:
+                owner = model.columns.get((link.get("parentColumn") or "").upper())
+                child = (link.get("childQuery") or "").upper()
+                if owner is not None and owner.query == parent and child and child not in found:
+                    found.add(child)
+                    pending.append(child)
+        return found
+
+    result: list[dict] = []
+    sources = [("marco", group, code) for group, code in model.frame_triggers.items()]
+    sources += [("filtro de grupo", group, code) for group, code in model.group_filters.items()]
+    for kind, group, code in sorted(sources):
+        if not re.search(r"\bFALSE\b", code or "", re.I):
+            continue                                      # nunca oculta: no hay nada que trasladar
+        query = group_query.get(group)
+        if query is None or (query not in used_queries and not (descendants(query) & used_queries)):
+            continue                                      # consulta que el reporte no imprime
+        name = model.frame_names.get(group, group) if kind == "marco" else group
+        rule = None
+        block = by_query.get(query)
+        if kind == "filtro de grupo" and any(item.get("group") == group
+                                             for item in model.row_visibility.get(query, [])):
+            rule = "oculta las filas (filtro trunc(...) > 0)"
+        elif kind == "marco" and any(item.get("frame") == name for item in model.group_visibility.get(query, [])):
+            rule = "oculta el grupo según su total"
+        elif block is not None and block.get("vis") and model.group_order.get(query, [None])[-1] == group:
+            rule = "oculta las filas: " + " o ".join("/".join(columns) for columns in block["vis"]) + " <> 0"
+        else:
+            names = _zero_names(code)
+            children = descendants(query)
+            sums = [rule["ss"] for child in children for rule in by_query.get(child, {}).get("gt", []) if "ss" in rule]
+            if names and sums:
+                rule = ("oculta el grupo si las sumas de " + " / ".join(sorted({c for cols in sums for c in cols}))
+                        + " son 0 ({{SHOW_IF}} en la fila de grupo)")
+            elif names and any(by_query.get(child, {}).get("vg") or any(row.get("hx") for row in
+                                                                         by_query.get(child, {}).get("hd", []))
+                             for child in children):
+                rule = "oculta los grupos sin filas visibles (hide_empty_groups / {{HIDE_EMPTY}})"
+            elif names and block is not None and (block.get("vg") or block.get("gt")):
+                rule = "oculta el grupo (" + ", ".join(names) + " = 0)"
+        entry = {"kind": kind, "name": name, "group": group, "query": query,
+                 "status": "convertido" if rule else "pendiente", **({"rule": rule} if rule else {})}
+        result.append(entry)
+        if rule is None:
+            shown = re.sub(r"\s+", " ", code).strip()
+            diagnostics.warning(
+                "LAYOUT-REPORTS-020",
+                f"El {kind} {name} ({query}) tiene un disparador que oculta datos y no se convirtió: "
+                f"{shown[:400]}{' …' if len(shown) > 400 else ''}",
+                location=f"RDF: {name}",
+                suggestion=("Declare la condición en el Word: {{SHOW_IF:CONSULTA.COLUMNA}} en la fila de detalle "
+                            "o en la fila {{GROUP:...}} del grupo, y {{HIDE_EMPTY}} si el grupo vacío no debe "
+                            "imprimirse; o fíltrela en el SQL. Si ya lo hizo, ignore este aviso."),
+            )
+    return result
+
+
+def _check_db_links(raw: dict[str, Any], queries: dict[str, Any], model: Any, plan: ReportsPlan | None,
+                    diagnostics: Diagnostics) -> None:
+    """Tablas y funciones del package sin el DB link que usa el resto del reporte.
+
+    Revisa el código tal como entra al package: el SQL de cada consulta y cada función
+    de Reports convertida. Si ninguna usa DB link, no se exige nada.
+    """
+
+    from .sources import db_link_problems
+
+    local = raw.get("local_objects") or []
+    if not isinstance(local, list) or any(not isinstance(name, str) or not name.strip() for name in local):
+        diagnostics.error("LAYOUT-PROJECT-070", "'local_objects' debe ser una lista de nombres de tablas o funciones.")
+        local = []
+    sources = [(str(query["file"]), query["sql"]) for _name, query in sorted(queries.items())]
+    units = list(plan.units) if plan is not None else []
+    internal = {unit.name.upper() for unit in units}
+    if model is not None:
+        internal |= {name.upper() for name in model.program_units}
+    for unit in units:
+        sources.append((f"fórmula {unit.name}", unit.body))
+        original = model.program_units.get(unit.name, "") if model is not None else ""
+        if unit.stub and original:
+            sources.append((f"fórmula {unit.name}", original))   # sin convertir: revisar el código de Reports
+    links, problems = db_link_problems(sources, internal, {name.strip() for name in local})
+    problems = [problem for problem in problems if problem.kind != "srw"]
+    if model is not None:
+        # SRW.xxx@LINK rompe la conversión, y entonces la fórmula ni siquiera llega al
+        # package (nadie la necesita): se revisan todas las funciones del reporte.
+        _links, every = db_link_problems([(f"fórmula {name}", code) for name, code in sorted(model.program_units.items())],
+                                         internal)
+        problems = [problem for problem in every if problem.kind == "srw"] + problems
+    shown = " o ".join(f"@{link}" for link in sorted(links))
+    for problem in problems:
+        if problem.kind == "srw":
+            diagnostics.error(
+                "LAYOUT-DBLINK-003",
+                f"{problem.text}: {problem.name} es del paquete SRW de Oracle Reports y no lleva DB link; "
+                "con él, el compilador no lo convierte y lo que asigna queda vacío.",
+                location=problem.label,
+                suggestion=f"Quite el @... de {problem.name} en generado/codigo_reports y vuelva a compilar.",
+            )
+            continue
+        what = "La tabla" if problem.kind == "table" else "La función"
+        diagnostics.error(
+            "LAYOUT-DBLINK-001" if problem.kind == "table" else "LAYOUT-DBLINK-002",
+            f"{what} {problem.name} se usa sin DB link («{problem.text}»), pero el reporte usa {shown}. "
+            "En APEX se buscaría en el esquema local.",
+            location=problem.label,
+            suggestion=(f"En «Administrar items y tablas» asígnele {shown}. Si es un objeto local a propósito, "
+                        f"agregue \"{problem.name}\" a 'local_objects' en el .report.json."),
+        )
 
 
 def _check_reports_plan(plan: ReportsPlan, template: LayoutTemplate, queries: dict[str, Any], known: set[str],
@@ -413,6 +605,7 @@ def _reports_definition(plan: ReportsPlan, package: str) -> dict[str, Any]:
         "units": [{"name": unit.name, "spec": unit.spec, "body": unit.body} for unit in plan.units],
         "pending": plan.pending,
         "externals": sorted(plan.externals),
+        **({"triggers": plan.triggers} if plan.triggers else {}),
     }
 
 
@@ -422,6 +615,30 @@ def _literal(value: str | None) -> str:
 
 def _param_name(name: str) -> str:
     return name.lower() if name.startswith("P_") else f"p_{name.lower()}"
+
+
+def _scalar_literal(value: str) -> str:
+    """Literal VARCHAR2 corto y legible para firmas y comentarios PL/SQL."""
+
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _parameter_default_expression(parameter: dict[str, Any]) -> str:
+    """Literal PL/SQL seguro para el DEFAULT de un argumento del package."""
+
+    value = parameter["default"]
+    if parameter["type"] == "NUMBER":
+        return str(value)
+    if parameter["type"] == "DATE":
+        return f"TO_DATE({_scalar_literal(str(value))}, {_scalar_literal(parameter['format_mask'])})"
+    return _scalar_literal(str(value))
+
+
+def _parameter_default_label(parameter: dict[str, Any]) -> str:
+    """Texto breve del valor para el comentario editable de apex_process.sql."""
+
+    value = parameter["default"]
+    return str(value) if parameter["type"] == "NUMBER" else _scalar_literal(str(value))
 
 
 def _layout_sql_json(value: Any, depth: int = 0) -> str:
@@ -449,7 +666,9 @@ def build_package(definition: dict[str, Any]) -> str:
     package = report["package"].lower()
     parameters = definition["parameters"]
     signature = ",\n".join(
-        f"        {_param_name(p['name'])} IN {p['type']}" for p in parameters
+        f"        {_param_name(p['name'])} IN {p['type']}"
+        + (f" DEFAULT {_parameter_default_expression(p)}" if "default" in p else "")
+        for p in parameters
     )
     signature = (signature + ",\n" if signature else "") + "        p_app_user IN VARCHAR2 DEFAULT USER"
     reports = definition.get("reports")
@@ -457,6 +676,8 @@ def build_package(definition: dict[str, Any]) -> str:
     lines = [
         f"-- Generado por {COMPILER_NAME} {__version__} desde {definition['source']['file_name']}.",
         "-- No lo edite a mano: cambie la plantilla Word, las consultas o el proyecto y recompile.",
+        *(["-- Disposición COLUMNS/AFTER: instale sql/modo_layout/rpt_layout.pkb actualizado antes de ejecutar."]
+          if any("side" in block for block in definition.get("layout", {}).get("body", [])) else []),
         f"CREATE OR REPLACE PACKAGE {package} AUTHID CURRENT_USER AS",
         "    FUNCTION build(",
         signature,
@@ -485,7 +706,8 @@ def build_package(definition: dict[str, Any]) -> str:
         ]
     lines += [
         "    -- Layout compilado desde la plantilla Word.",
-        "    -- Estilo editable: cada borde usa [grosor_mm, color_RGB_hex].",
+        "    -- Estilo editable: cada borde usa [grosor_pt, color_RGB_hex, estilo_opcional].",
+        "    -- Sin estilo = single; dotted, dashed, dashSmallGap, dotDash, dotDotDash, double o triple.",
         "    -- En body, busque la consulta (por ejemplo Q_8); bd.cs contiene la fila",
         "    -- repetida y b.b es su borde inferior. D9D9D9 = gris claro.",
         "    FUNCTION layout RETURN CLOB IS",
@@ -542,8 +764,8 @@ def build_package(definition: dict[str, Any]) -> str:
     for p in parameters:
         function = {"VARCHAR2": "bind_text", "NUMBER": "bind_number", "DATE": "bind_date"}[p["type"]]
         value = _param_name(p['name'])
-        if "default" in p:
-            value = f"NVL({value}, {p['default']})"
+        if "default" in p and p.get("default_source") != "rdf":
+            value = f"NVL({value}, {_parameter_default_expression(p)})"
         binds.append(f"rpt_layout.{function}('{p['name']}', {value})")
     bind_list = ",\n                ".join(binds)
     lines += [
@@ -565,7 +787,7 @@ def build_package(definition: dict[str, Any]) -> str:
 
 def build_layout_process(definition: dict[str, Any]) -> str:
     report = definition["report"]
-    arguments = []
+    raw_arguments: list[tuple[str, str | None]] = []
     for p in definition["parameters"]:
         item = f":{p['item']}"
         if p["type"] == "NUMBER":
@@ -574,7 +796,13 @@ def build_layout_process(definition: dict[str, Any]) -> str:
             value = f"to_date({item}, {_literal(p['format_mask'])})"
         else:
             value = item
-        arguments.append(f"        {_param_name(p['name'])} => {value},")
+        argument = f"        {_param_name(p['name'])} => {value},"
+        comment = (f"-- comentable. Valor default: {_parameter_default_label(p)}"
+                   if "default" in p else None)
+        raw_arguments.append((argument, comment))
+    width = max((len(argument) for argument, _comment in raw_arguments), default=0) + 4
+    arguments = [argument.ljust(width) + comment if comment else argument
+                 for argument, comment in raw_arguments]
     arguments.append("        p_app_user => :APP_USER")
     file_name = report["file_name"]
     return "\n".join([

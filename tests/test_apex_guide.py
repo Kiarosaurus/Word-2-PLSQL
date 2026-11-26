@@ -51,6 +51,21 @@ class ApexGuideTests(unittest.TestCase):
         broken.write_text("{}", encoding="utf-8")
         self.assertEqual(build_apex_guide(validate_project(broken)), "")
 
+    def test_gui_text_with_errors_shows_only_the_bold_errors(self) -> None:
+        from corporate_report_compiler.gui import bold_lines
+
+        broken = self.root / "x.report.json"
+        broken.write_text("{}", encoding="utf-8")
+        result = validate_project(broken)
+        text = _format_result(result)
+        lines = text.splitlines()
+        self.assertTrue(lines[0].startswith("ERROR "))
+        self.assertNotIn("No válido", text)
+        self.assertNotIn("Copiar código APEX", text)
+        self.assertNotIn("WARNING", text)
+        # Todo lo que no es separador entre errores va en negrita.
+        self.assertEqual(set(bold_lines(text)), {n for n, line in enumerate(lines, 1) if line.strip()})
+
     def test_gui_text_shows_guide_after_validating_and_compiling(self) -> None:
         validated = _format_result(validate_project(EXAMPLE))
         self.assertIn("QUÉ SUBIR A APEX", validated)                   # también al validar

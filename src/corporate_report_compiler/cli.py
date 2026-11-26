@@ -39,6 +39,12 @@ def _add_validation_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--json", action="store_true", help="Imprime diagnósticos como JSON.")
     parser.add_argument("--debug", action="store_true", help="Muestra traceback ante un fallo interno.")
+    parser.add_argument("--revision", action="store_true",
+                        help="Si el Word tiene marcadores con problemas, crea <plantilla>.revision.docx "
+                             "(amarillo: pendiente; verde: corregido en la copia) con un comentario en cada uno.")
+    parser.add_argument("--corregir", action="store_true",
+                        help="Crea <plantilla>.revision.docx con las correcciones inequívocas, lo usa como "
+                             "plantilla del proyecto (la anterior queda como .bak) y vuelve a validar o compilar.")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -79,6 +85,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     new.add_argument("--json", action="store_true", help="Imprime diagnósticos como JSON.")
     new.add_argument("--debug", action="store_true", help="Muestra traceback ante un fallo interno.")
+    new.add_argument("--revision", action="store_true",
+                     help="Si el Word tiene marcadores con problemas, crea <plantilla>.revision.docx con colores y comentarios.")
+    new.add_argument("--corregir", action="store_true",
+                     help="Crea <plantilla>.revision.docx con las correcciones inequívocas y vuelve a crear el proyecto "
+                          "con ese Word (mismo nombre de proyecto; el Word original no cambia).")
 
     temporary = commands.add_parser(
         "temporales", help="Lista los archivos temporales de la herramienta (rwconverter, .bak, compilaciones)."
@@ -163,13 +174,28 @@ def _new_project(arguments: argparse.Namespace) -> int:
     if page != PAGE_PLACEHOLDER and not re.fullmatch(r"0|[1-9][0-9]{0,5}", page):
         print("El número de página debe ser numérico (por ejemplo 42) o XX.", file=sys.stderr)
         return 2
-    result = import_docx(
-        arguments.docx,
-        projects_root=arguments.projects_dir,
-        page=page,
-        replace=arguments.replace,
-        reports=arguments.reports,
-    )
+    def run(docx: Path):
+        return import_docx(
+            docx,
+            projects_root=arguments.projects_dir,
+            page=page,
+            replace=arguments.replace,
+            reports=arguments.reports,
+            name=arguments.docx.stem,          # el proyecto conserva su nombre con un Word .revision
+        )
+
+    result = run(arguments.docx)
+    issues = result.diagnostics.marker_issues
+    if arguments.corregir and issues and not result.written:
+        revision = _revision(issues)
+        if revision is not None:
+            result = run(revision)
+            issues = result.diagnostics.marker_issues
+    if arguments.revision and issues:
+        from .review import write_review
+        review = write_review(Path(issues[0]["docx"]), issues)
+        print(f"Copia de revisión: {review.path} ({len(review.pending)} pendiente(s) en amarillo, "
+              f"{len(review.fixed)} corregido(s) en verde)", file=sys.stderr)
     if arguments.json:
         payload = result.diagnostics.to_dict()
         payload["files"] = [str(path) for path in result.written]
@@ -179,11 +205,23 @@ def _new_project(arguments: argparse.Namespace) -> int:
         for item in result.diagnostics.to_dict()["diagnostics"]:
             location = f" — {item['location']}" if "location" in item else ""
             print(f"{item['severity']} {item['code']}{location}\n{item['message']}", file=sys.stderr)
+            if "suggestion" in item:
+                print(f"Solución: {item['suggestion']}", file=sys.stderr)
         if result.written:
             print(format_import(result, page))
     if not result.written:
         return 3 if any(item.code.startswith("IO-") for item in result.diagnostics.items) else 1
     return 0
+
+
+def _revision(issues: list[dict]) -> Path | None:
+    """Crea <plantilla>.revision.docx con las correcciones inequívocas (el Word original no cambia)."""
+
+    from .review import make_revision
+    made = make_revision(Path(issues[0]["docx"]), issues)
+    for issue in made.fixed:
+        print(f"Corregido en {made.path.name}: {issue['written']} -> {issue['fix']}", file=sys.stderr)
+    return made.path if made.fixed else None
 
 
 def _configure_streams() -> None:
@@ -223,21 +261,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _new_project(arguments)
         if arguments.command == "temporales":
             return _temporary(arguments)
-        if arguments.command == "validate":
-            result = validate_project(arguments.project, strict=arguments.strict)
-        else:
-            output, process_directory = arguments.output, None
-            if output is None:
-                layout = workspace_outputs(arguments.project.resolve())
-                if layout is None:
-                    parser.error("--output es obligatorio fuera de proyectos/<nombre>/generado/.")
-                output, process_directory = layout
-            result = compile_project(
-                arguments.project,
-                output,
-                strict=arguments.strict,
-                process_directory=process_directory,
-            )
+        result = _run_project(arguments, parser)
+        if arguments.corregir and result.diagnostics.marker_issues:
+            revision = _revision(result.diagnostics.marker_issues)
+            if revision is not None:
+                # La revisión pasa a ser la plantilla del proyecto (la anterior queda como .bak).
+                from .workspace import update_docx
+                update = update_docx(arguments.project.resolve(), revision)
+                if update.docx is not None:
+                    result = _run_project(arguments, parser)
+        if arguments.revision and result.diagnostics.marker_issues:
+            from .review import write_review
+            docx = Path(result.diagnostics.marker_issues[0]["docx"])
+            review = write_review(docx, result.diagnostics.marker_issues)
+            print(f"Copia de revisión: {review.path} ({len(review.pending)} pendiente(s) en amarillo, "
+                  f"{len(review.fixed)} corregido(s) en verde)", file=sys.stderr)
     except Exception as exc:  # pragma: no cover - última barrera de la CLI
         if arguments.debug:
             traceback.print_exc()
@@ -250,6 +288,25 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         _print_human(result, command=arguments.command)
     return _exit_code(result)
+
+
+def _run_project(arguments: argparse.Namespace, parser: argparse.ArgumentParser) -> CompilationResult:
+    if arguments.command == "validate":
+        result = validate_project(arguments.project, strict=arguments.strict)
+    else:
+        output, process_directory = arguments.output, None
+        if output is None:
+            layout = workspace_outputs(arguments.project.resolve())
+            if layout is None:
+                parser.error("--output es obligatorio fuera de proyectos/<nombre>/generado/.")
+            output, process_directory = layout
+        result = compile_project(
+            arguments.project,
+            output,
+            strict=arguments.strict,
+            process_directory=process_directory,
+        )
+    return result
 
 
 if __name__ == "__main__":

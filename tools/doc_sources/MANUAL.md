@@ -152,10 +152,11 @@ apex-report-compiler-gui
 | Botón | Resultado |
 |---|---|
 | Nuevo proyecto desde DOCX… | Copia el Word a proyectos\<nombre>\ y crea **automáticamente** en generado\ el <nombre>.report.json y el <nombre>.sql, con un filtro opcional por columna. Cada filtro se enlaza a un Page Item PXX_<ALIAS> (o P42_<ALIAS> si indica el número de página) y cada {{FIELD:NOMBRE}} a PXX_<NOMBRE>. Si la carpeta ya existe, pide confirmación y guarda copias .bak (sección 2.2). |
+| Nuevo proyecto desde RDF… | Lee directamente el `.rdf` o `.xml`, crea un Word inicial con orientación, consultas, grupos y totales inferidos, coloca los marcadores `COLUMN`, `SUM`, `FIELD` y `GROUP`, copia el SQL real y deja seleccionado el nuevo proyecto. El Word usa el estilo compacto de los reportes operativos: Arial, encabezado institucional, tablas grises y A4 vertical u horizontal según el RDF. No reemplaza proyectos existentes. |
 | Actualizar Word… | Reemplaza **solo** la plantilla Word del proyecto seleccionado (la anterior queda como .bak) y conserva todo lo ajustado: Page Items, título, constantes, los q_*.sql con el esquema/DB link de sus tablas y las fórmulas corregidas. Si el Word nuevo usa datos que el proyecto no tenía, agrega la consulta (con su SQL de Oracle Reports y el mismo esquema/DB link que ya usan esas tablas), los Page Items de la misma página y las constantes; si tiene errores, no cambia nada. Úselo en vez de «Nuevo proyecto desde DOCX» cuando el proyecto ya existe. |
-| Validar | Revisa DOCX, SQL y proyecto sin escribir archivos y, si es válido, muestra los mismos pasos de APEX que Compilar y activa «Copiar código APEX». |
+| Validar | Revisa DOCX, SQL y proyecto sin escribir archivos y, si es válido, muestra los mismos pasos de APEX que Compilar y activa «Copiar código APEX». Si hay errores (por ejemplo de DB link o entre la plantilla y el .rdf), Validar y Compilar muestran **solo** los errores, en negrita, cada uno con su ubicación y su solución. |
 | Compilar | Genera **automáticamente** apex_process.sql en proyectos\<nombre>\ y template.json y validation.json en generado\, y muestra qué subir a APEX y dónde: el package, la tabla de Page Items con su tipo sugerido, el botón, el proceso y la ruta exacta de apex_process.sql. |
-| Administrar items, tablas y funciones… | Ventana con tres pestañas. **Page Items**: muestra los items del proyecto y su uso; modo «Todos en una página» (escriba el número, por ejemplo 40, y todos los P30_… o PXX_… pasan a P40_…, con vista previa; los de la página 0 no cambian) o modo «Avanzado: uno por uno» (un campo por item). **Tablas (FROM)**: lista cada tabla de los FROM/JOIN de las consultas y de las fórmulas de Oracle Reports, cómo está escrita y dónde se usa. Escriba arriba el esquema y el DB link (por ejemplo BDATOS y DL_11G) y pulse «Aplicar» en cada tabla que lo necesite, o «Aplicar a todas»; «Quitar» la deja sin esquema ni DB link. **Funciones**: lista las funciones externas de las consultas y las fórmulas, su forma actual y dónde se usan. Puede aplicar esquema y DB link a una selección o a todas, o restaurar la llamada original del RDF. Las consultas se corrigen en generado\q_*.sql y las fórmulas en generado\codigo_reports\<fórmula>.sql; el RDF no cambia. Después pulse Compilar y vuelva a ejecutar el package en la base. |
+| Administrar items, tablas y funciones… | Ventana con tres pestañas. **Page Items**: muestra los items del proyecto y su uso; modo «Todos en una página» (escriba el número, por ejemplo 40, y todos los P30_… o PXX_… pasan a P40_…, con vista previa; los de la página 0 no cambian) o modo «Avanzado: uno por uno» (un campo por item). En avanzado también indica los valores iniciales del RDF y los predeterminados del proyecto. **Tablas (FROM)**: lista cada tabla de los FROM/JOIN de las consultas y de las fórmulas de Oracle Reports, cómo está escrita y dónde se usa. Escriba arriba el esquema y el DB link (por ejemplo BDATOS y DL_11G) y pulse «Aplicar» en cada tabla que lo necesite, o «Aplicar a todas»; «Quitar» la deja sin esquema ni DB link. **Funciones**: lista las funciones externas de las consultas y las fórmulas, su forma actual y dónde se usan. Puede aplicar esquema y DB link a una selección o a todas, o restaurar la llamada original del RDF. Las consultas se corrigen en generado\q_*.sql y las fórmulas en generado\codigo_reports\<fórmula>.sql; el RDF no cambia. Después pulse Compilar y vuelva a ejecutar el package en la base. |
 
 | Copiar código APEX | Copia al portapapeles el bloque PL/SQL del proceso (el contenido de apex_process.sql), tras Validar o Compilar, y abre la ventana «Dónde pegar el código APEX»: qué debe estar instalado antes, los Page Items, dónde se pega el proceso, cómo probar y qué hacer si falla. Desde esa ventana, el botón «Instrucciones APEX detalladas» abre la guía completa según el modo (simple o layout): dónde se ejecuta cada SQL (SQL Scripts, SQL Developer con F5, SQL*Plus/SQLcl; nunca SQL Commands), qué se instala una sola vez y qué en cada compilación, la Page Global (página 0), cada Page Item con su tipo, el botón, el proceso y las pruebas. |
 | Abrir carpeta de salida | Abre proyectos\<nombre>\, donde está apex_process.sql. |
@@ -164,9 +165,13 @@ En **Funciones** se muestran llamadas externas tanto de `generado/q_*.sql` como 
 
 Una llamada sin prefijo como `SACA_NOMBRE@DL_11G` pasa a `SACA_NOMBRE` al eliminar el DB link; Oracle la buscará localmente y puede exigir que exista allí o tenga un sinónimo. La restauración desde RDF también quita el DB link si este no estaba en el original. «Aplicar a todas» con Esquema y DB link vacíos no borra orígenes: use un botón «Eliminar» o «Quitar cambios (RDF)» sobre las funciones seleccionadas.
 
+**Control de DB link al compilar.** Si alguna tabla o función del package usa un DB link, el compilador exige que todas las demás tablas y funciones externas también lo tengan. Revisa el SQL de cada consulta y el código convertido de cada fórmula (también las tablas dentro de `SRW.DO_SQL`). Cada objeto sin DB link da `LAYOUT-DBLINK-001` (tabla) o `LAYOUT-DBLINK-002` (función), con su nombre, el DB link esperado y el archivo o la fórmula donde aparece. Corríjalo en esta ventana. Si el objeto existe a propósito en el esquema local de APEX (o tiene un sinónimo local), declárelo en el `.report.json`: `"local_objects": ["APEX_COLLECTIONS", "SACA_NOMBRE"]`. Los objetos de Oracle y APEX (`APEX_*`, `DBMS_*`, `UTL_*`, `SYS`, `ALL_*`, `USER_*`…) nunca se exigen. `SRW.DO_SQL`, `SRW.REFERENCE` y el resto del paquete SRW de Reports no llevan DB link: la ventana ya no se lo agrega, y si aparece escrito a mano da `LAYOUT-DBLINK-003`.
+
 Los filtros PL/SQL simples de grupo del RDF con forma `TRUNC(:FORMULA) > 0` y los marcos repetitivos condicionados a un total de grupo `:CS_TOTAL > 0` se trasladan al layout del PDF. En PSR308W_1I esto excluye préstamos sin saldo de Q_LINEA y Q_4 y oculta la planilla completa cuando su saldo agrupado no es positivo. Los resúmenes `CS_` que vuelven a recorrer esas consultas aplican también el filtro por préstamo: `CF_TOTAL_LINEA2`, que suma `CS_SAL_CAP_ACT_1` y `CS_SAL_CAP_ACT11`, ya no incorpora préstamos excluidos. El inspector de la vista previa muestra esas reglas; los datos ficticios no ejecutan fórmulas PL/SQL, por lo que la decisión final de visibilidad se comprueba al instalar `rpt_layout` y el package regenerado en Oracle.
 
 Al cargar el Word, validar y compilar, el resultado empieza siempre con el bloque «PÁGINA APEX Y PAGE ITEMS»: recuerda la página APEX elegida (o XX si aún no tiene número) y lista los Page Items que deben existir en APEX, con su tipo y el bind o filtro al que alimentan.
+
+En proyectos importados desde RDF, un `initialValue` literal convierte el argumento correspondiente del package en opcional. `apex_process.sql` mantiene el Page Item activo y añade `-- comentable. Valor default: ...` junto a la línea. Si Informática decide comentarla, la llamada nombrada omite ese argumento y el package usa el valor del RDF; los demás argumentos no cambian. No se convierten sustituciones dinámicas de Reports como `&date` en valores fijos.
 
 Ejemplo de lo que genera automáticamente en `generado\entidades.sql` para `entidades.docx` con página 42 (extracto comentado; los comentarios `--` son válidos en SQL):
 
@@ -636,15 +641,38 @@ Diagnóstico | Revisar APEX Debug | el mensaje del package indica el bind, colum
 | PROJECT-005 | Una ruta del .report.json sale de proyectos\<nombre>\ | Mantener la plantilla en ../<nombre>.docx y el SQL en generado\ |
 | «SyntaxError … JSON» al descargar | Reload on Submit en Only for Success | Cambiarlo a Always en la página |
 | TOKEN-005 | {{FIELD:APP_USER}} u otro nombre reservado | Escribir {{APP_USER}} sin FIELD: |
-| TOKEN-006 / LAYOUT-TOKEN-008 | Marcador sin completar ({{FIELD:}}, {{COLUMN:}}, {{SUM:}}), típico de una plantilla generada con la IA | Escribir el nombre: ALIAS o NOMBRE en modo simple, CONSULTA.COLUMNA en modo layout |
+| TOKEN-006 / LAYOUT-TOKEN-008 | Marcador sin completar ({{AUTO:}}, {{FIELD:}}, {{COLUMN:}}, {{SUM:}}), típico de una plantilla generada con la IA | Escribir el nombre; con RDF puede usar `{{AUTO:NOMBRE}}` |
 | LAYOUT-TOKEN-009 | Un nombre de {{COLUMN:}} o {{SUM:}} no existe en el Modelo de Datos de Reports | Corregir el nombre; el mensaje sugiere el más parecido |
+| LAYOUT-TOKEN-010 | `{{AUTO:NOMBRE}}` no tiene RDF/XML o su posición admite más de un uso | Cargar el RDF; si continúa ambiguo, reemplazar AUTO por FIELD, COLUMN o SUM |
 | Títulos después de una fila de grupo | La tabla puede tener el orden grupo → títulos de columna → fila de detalle | Los títulos se imprimen al comenzar cada grupo y se repiten si el detalle pasa a otra página |
 | LAYOUT-REPORTS-011 | Código de Reports que no se pudo convertir (SRW, nombres inexistentes, condición de Data Link) | Corregir el archivo que indica el mensaje y recompilar |
 | LAYOUT-REPORTS-012 | Una fórmula, total o Data Link usa una consulta que no está en 'queries' | Volver a cargar el Word con el .rdf (la crea sola) o agregarla |
 | LAYOUT-REPORTS-013 | El código de Reports usa un parámetro no declarado | Declararlo en 'parameters' o en 'constants' |
 | LAYOUT-REPORTS-014 | Las fórmulas llaman a funciones de la base de datos | Verificar que existan en el parsing schema |
 | LAYOUT-REPORTS-016 | Una función que tenía prefijo de paquete o esquema en el RDF aparece sin él en `codigo_reports` | Revisar el override: al quitar solo el DB link debe conservarse el prefijo; elegir explícitamente Esquema o Paquete para quitar también el prefijo |
+| LAYOUT-DBLINK-001 / 002 | Una tabla o función se usa sin DB link mientras el resto del reporte usa uno | Asignarle el DB link en «Administrar items, tablas y funciones», o declararla en `local_objects` si es local a propósito |
+| LAYOUT-DBLINK-003 | `SRW.DO_SQL@LINK` u otra llamada SRW con DB link | Quitar el `@...` en `generado/codigo_reports`; SRW es de Oracle Reports y el compilador lo convierte |
+| LAYOUT-SHOWIF-001 | `{{SHOW_IF}}` o `{{HIDE_EMPTY}}` fuera de una tabla de datos, o `{{HIDE_EMPTY}}` en una fila que no es `{{GROUP:...}}` | Moverla a la fila de detalle (SHOW_IF) o a la fila `{{GROUP:...}}` del grupo |
+| LAYOUT-SHOWIF-002 | `{{SHOW_IF}}` sin columnas, con un nombre inválido o con una columna de otra consulta | Usar `CONSULTA.COLUMNA` de la consulta que recorre la tabla, separadas por comas |
+| LAYOUT-SHOWIF-003 | `{{SHOW_EMPTY}}` sin RDF, en un grupo que no es el padre directo del detalle, o junto a `{{HIDE_EMPTY}}`/`{{SHOW_IF}}` | Colocarlo en la fila `{{GROUP:...}}` de la consulta padre directa |
+| LAYOUT-REPORTS-020 | Un disparador del RDF (marco o filtro de grupo) que oculta datos no se convirtió | Trasladar la condición con `{{SHOW_IF}}`/`{{HIDE_EMPTY}}` o al SQL; el aviso muestra su código PL/SQL |
 | REPORTS-001 | No se encontró rwconverter.exe | Definir la variable RWCONVERTER o convertir el .rdf a .xml en Reports Builder |
+
+### Revisar los marcadores en Word
+
+Cada error de un marcador muestra el texto **tal como está escrito en el Word** (para buscarlo con Ctrl+B), en qué lo convirtió el compilador si lo reescribió (por ejemplo `{{SUM:CS_saldo1}}` → `{{SUM:DEMOSTRACION.CS_SALDO2D}}`), el motivo y el texto del párrafo donde está.
+
+Si al crear el proyecto, actualizar el Word, validar o compilar hay marcadores con problemas, **el compilador lo propone solo, sin botones extra**:
+
+1. Se abre una copia del Word con las propuestas (en la carpeta temporal de la herramienta; su Word **no se modifica**). Cada marcador con problema queda resaltado y tiene un comentario de Word con el motivo y la solución:
+   - **Verde:** corrección propuesta, inequívoca. Por ejemplo `{{SUM:X}}` en la fila de detalle → `{{COLUMN:X}}`, o el total/fórmula de Reports de otra consulta escrito con SUM → `{{FIELD:X}}`.
+   - **Amarillo:** problema con más de una interpretación posible: lo corrige usted.
+2. Al mismo tiempo, el programa pregunta si acepta las correcciones verdes. Si acepta, crea `<plantilla>.revision.docx` **junto a su Word original** y repite la acción con ese Word. El proyecto conserva su nombre (por ejemplo, sigue siendo `FCR119_A`); en un proyecto existente, la revisión pasa a ser su plantilla y la anterior queda como `.bak`.
+3. Si solo hay problemas amarillos, se abre la copia para que los ubique y los corrija en su Word.
+
+En la línea de comandos: `--revision` crea la copia con las propuestas y `--corregir` crea la `.revision.docx` y repite la acción con ella (en `new`, `validate` y `compile`).
+
+Los nombres de Oracle Reports con tildes o eñes (`DEMOSTRACIÓN`, `CF_CONCLUSIÓN`) se convierten a nombres internos sin tildes (`DEMOSTRACION`): el SQL, los archivos `q_<consulta>.sql` y el package los usan así. En el Word sirven las dos formas.
 
 ## 12. Mantenimiento recomendado
 
@@ -679,17 +707,26 @@ Usuario final | Descargar | el package ejecuta las consultas y dibuja el PDF
 | Tabla de datos | Una fila con {{COLUMN:CONSULTA.COLUMNA}}; las filas anteriores son cabecera y las posteriores, totales | Una fila por registro; la cabecera se repite en cada página |
 | Varias consultas en una tabla | Una fila {{COLUMN:...}} por consulta, una debajo de otra (como los marcos de Oracle Reports) | Cada sección se imprime con sus propias filas, títulos y totales |
 | Totales | {{SUM:CONSULTA.COLUMNA}} debajo de la fila que se repite, o encima (por ejemplo junto al título) | Suma de la columna en la tabla; arriba se calcula antes de dibujar las filas |
+| Promedio y conteo | {{AVG:CONSULTA.COLUMNA}} y {{COUNT:CONSULTA.COLUMNA}} en los mismos lugares que {{SUM:}}: fila de totales, fila de grupo o fila de cierre (`GROUP_END`) | AVG: promedio de los valores no nulos; COUNT: cantidad de valores no nulos (sirve también para texto, por ejemplo cursos). Tienen el mismo ámbito que SUM: la tabla, el grupo que se abre o el grupo que se cierra. Admiten formato: `{{AVG:NOTAS.NOTA\|990.00}}`. Sin valores, AVG queda vacío y COUNT es 0 |
 | Fila de grupo | Fila anterior al detalle, con {{FIELD:CONSULTA.COLUMNA}} de la misma consulta (y, si se quiere, {{SUM:...}}); puede llevar después filas estáticas de títulos | Se imprime cada vez que cambia ese dato, seguida de sus títulos y del detalle (grupos de ruptura de Reports) |
-| Fila estática de grupo | Fila anterior al detalle con `{{GROUP:CONSULTA.COLUMNA}}` y el texto o borde que quiera repetir; la marca no se imprime | Se imprime al cambiar ese grupo, en el lugar que ocupa la fila en Word. Por ejemplo, una fila combinada con `{{GROUP:Q_1.CTA2}}====...` antes de la cuenta principal repite el separador por cada CTA2 |
+| Fila estática de grupo | Fila anterior al detalle con `{{GROUP:CONSULTA.COLUMNA}}` y el texto o borde que quiera repetir; la marca no se imprime | Se imprime al cambiar ese grupo, en el lugar que ocupa la fila en Word. Si el proyecto incluye el Modelo de Datos de Oracle Reports, puede usar el nombre original del campo: `{{GROUP:F_cta22}}====...` se resuelve como el grupo de `Q_1.CTA2`. |
+| Fila de ancho completo antes del grupo | Una o varias filas contiguas de una sola celda que abarque toda la tabla, colocadas inmediatamente antes del primer encabezado de grupo | Se repiten con ese grupo y al continuar el detalle en otra página, independientemente del texto o los símbolos. Para otro nivel de grupo o una fila de ancho parcial, use `{{GROUP:CONSULTA.COLUMNA}}`. |
 | Cierre de grupo | Primera fila posterior al detalle con `{{GROUP_END:CONSULTA.COLUMNA}}`, seguida de totales y firmas en la misma tabla | Estas filas se imprimen al terminar cada grupo; el siguiente grupo comienza en una página nueva. Al importar el RDF, el SQL se ordena por las columnas de ese grupo antes del orden del detalle. La marca no se imprime. |
+| Cierres de grupos anidados | Una fila por nivel: `{{GROUP_END_N1:CAMPO_INTERNO}}`, luego `{{GROUP_END_N2:CAMPO_EXTERNO}}`, `{{GROUP_END_N3:...}}`, etc. También puede usar el nombre original del campo del RDF sin indicar la consulta. | N1 cierra el grupo más interno; cada número mayor cierra un grupo más externo. Solo se imprime el cierre cuyo grupo termina en esa fila. Si el último nivel repite la clave del nivel anterior porque ya no existe otro grupo padre, se interpreta como cierre del reporte y se imprime una sola vez al final. No mezcle `GROUP_END` y `GROUP_END_N...` en el mismo cierre anidado. |
+| Cierre sin salto de página | `{{GROUP_END_NO_BREAK:CAMPO}}` en lugar de `{{GROUP_END:CAMPO}}` | Con un solo `GROUP_END`, cada grupo empieza en una hoja nueva (comprobantes con firmas). `GROUP_END_NO_BREAK` cierra el grupo y el siguiente continúa en la misma hoja. Los cierres anidados `GROUP_END_N1/N2...` nunca saltan de página. |
+| Mostrar solo si hay valores | `{{SHOW_IF:CONSULTA.COL1, CONSULTA.COL2}}` en la fila de detalle o en una fila `{{GROUP:...}}` (columnas de la consulta de la tabla; con el RDF también nombres de campo) | En el detalle: la fila se imprime si alguna de esas columnas es distinta de 0 (y no nula). En un grupo: el grupo se imprime si la SUMA de alguna de esas columnas dentro del grupo es distinta de 0, como el disparador `if :CS_A = 0 and :CS_B = 0 then return (FALSE)` de Reports; si no, desaparecen su encabezado, sus subgrupos, sus filas y sus cierres. Varias marcas SHOW_IF en la misma fila deben cumplirse todas. |
+| Ocultar grupos vacíos | `{{HIDE_EMPTY}}` en una fila `{{GROUP:...}}` | Si al grupo no le queda ninguna fila visible (por SHOW_IF o por las reglas del RDF), no se imprime: ni su encabezado, ni sus subgrupos, ni sus cierres. Se decide grupo por grupo: sin la marca, el grupo se imprime aunque esté vacío. `hide_empty_groups` del `.report.json` hace lo mismo para todos los grupos de la tabla. |
+| Mostrar padres sin hijos | `{{SHOW_EMPTY}}` en la fila `{{GROUP:...}}` de la consulta padre directa del detalle (Data Links; requiere el RDF) | Las filas padre que no tienen filas en la consulta del detalle también se imprimen: su encabezado y su cierre, con totales en 0 |
+| Tabla separada al pie de cada grupo | Marque la fila de totales del detalle con `{{GROUP_END:CONSULTA.COLUMNA}}` y coloque `{{GROUP_BOTTOM:CONSULTA.COLUMNA}}` en la tabla estática siguiente. Con el Modelo de Datos de Oracle Reports puede usar el nombre original, por ejemplo `{{GROUP_BOTTOM:F_tip_com}}` o `{{GROUP_BOTTOM:CS_imp_car}}`. | El compilador infiere el grupo del campo o resumen de Reports. «Totales» y el contenido anterior a `GROUP_BOTTOM` siguen al detalle; solo el contenido desde la marca se coloca lo más abajo posible. En una fila de una sola celda puede poner la marca en su propia línea para separar las líneas de arriba y abajo. Si el bloque inferior no cabe completo, pasa a la página siguiente. Las marcas no se imprimen en el PDF. |
 | Campo de una consulta | {{FIELD:CONSULTA.COLUMNA}} en cualquier párrafo o celda | Primera fila de la consulta (grupo maestro) |
 | Parámetro o constante | {{FIELD:NOMBRE}} | Valor del parámetro o de constants |
 | Número de página | {{PAGE}} y {{PAGES}}, solo en el encabezado o pie de Word | 1 DE 3 |
 | Formato | Barra vertical y máscara al final del marcador (ver el ejemplo comentado) | TO_CHAR con esa máscara, por ejemplo FM999G999G990D00 |
 | Maquetación | Tablas sin {{COLUMN:...}}, con bordes por celda: visibles, blancos o sin borde; rellenos; celdas combinadas en horizontal o vertical | Se dibujan tal cual; las filas de una celda vertical permanecen juntas |
+| Sangría y espaciado | Formato > Párrafo en Word: sangría «Antes del texto», «Después del texto», «Primera línea» o «Francesa», y espaciado «Anterior»/«Posterior»; en las filas, «Alto de fila» (mínimo o exacto) | Se respetan en celdas y párrafos, también si vienen del estilo. Una sangría negativa entra en el margen de la celda, como en Word. Con alto exacto, la fila igual crece si el texto no cabe |
 | Encabezado y pie | Párrafos y tablas en el encabezado/pie de Word | Se repiten en cada página |
 
-La primera versión del Word puede generarse con el prompt `docs\PROMPT_IA_PLANTILLA.txt` a partir de capturas del reporte original. La IA deja vacíos `{{FIELD:}}`, `{{COLUMN:}}` y `{{SUM:}}`: Informática los completa en Word con CONSULTA.COLUMNA; la validación lista cada marcador pendiente con su tabla, fila y columna (LAYOUT-TOKEN-008).
+La primera versión del Word puede generarse con el prompt `docs\PROMPT_IA_PLANTILLA.txt` a partir de capturas del reporte original. La IA escribe nombres técnicos detectados o propuestos en FIELD, COLUMN y SUM y colorea el texto completo del marcador según su confianza: verde alta, amarillo media y rojo baja o nula. Los recortes, solapamientos y asociaciones dudosas reducen la confianza. Si no puede leer el nombre, igualmente propone uno en rojo. Informática revisa los nombres, especialmente los amarillos y rojos; con el .rdf puede usar el campo del diseño o su Origen, y sin él debe completar CONSULTA.COLUMNA. El color no valida que el nombre exista. El prompt también permite elegir tablas en columnas explícitas cuando las capturas muestran bloques al costado (sección 13.6).
 
 Se mantienen las restricciones de seguridad del modo simple (sin imágenes, macros, campos de Word ni contenido externo). Se admiten celdas combinadas horizontal y verticalmente en tablas de maquetación. En tablas de datos, la combinación vertical puede ocupar filas estáticas de cabecera o de totales de una misma consulta, o títulos consecutivos del mismo grupo que se imprimen juntos. No puede cruzar una fila de detalle ni grupos distintos. Las filas que comparten una celda se mantienen juntas al paginar. No se admiten tablas anidadas. El texto se ajusta automáticamente al ancho de cada celda después de sustituir los marcadores; la fila crece para contenerlo, incluso si Word tenía una altura exacta. Las fuentes se imprimen como Helvetica; negrita, cursiva, subrayado y tachado sí se imprimen (cualquier tipo de subrayado sale como línea simple).
 
@@ -752,15 +789,17 @@ El ejemplo ficticio `proyectos\demo\estado_cuenta` (estado de cuenta de un alumn
 
 ### 13.4 Importar el Modelo de Datos de Oracle Reports
 
-Si existe el `.rdf` del reporte original, no hace falta decidir ni recordar a qué consulta pertenece cada dato: el compilador lo lee del Modelo de Datos. En el Word basta escribir, después de los dos puntos, el **nombre del campo** que se ve en el diseño de Reports o su **Origen** (paleta de propiedades):
+Si existe el `.rdf` del reporte original, no hace falta decidir ni recordar a qué consulta pertenece cada dato: el compilador lo lee del Modelo de Datos. Use `AUTO` con el **nombre del campo** que se ve en el diseño de Reports o su **Origen** (paleta de propiedades):
 
 ```
-{{FIELD:F_96}}          <- campo del diseño (su Origen es CF_SALDO_DIFERENCIA)
-{{COLUMN:F_115}}        <- o {{COLUMN:INTERES2}}, el Origen: es lo mismo
-{{SUM:F_108}}           <- total (CS_INTERES9 = suma de INTERES2)
+{{AUTO:F_96}}           <- fuera de una tabla de detalle se convierte en FIELD
+{{AUTO:F_115}}          <- en la fila repetitiva se convierte en COLUMN
+{{AUTO:F_108}}          <- bajo el detalle, un resumen CS_ se convierte en SUM
 ```
 
-Al cargar el Word con «Nuevo proyecto desde DOCX», responda **Sí** a «¿Tiene el .rdf…?» y elija el `.rdf` (o el `.xml` convertido). Desde la línea de comandos:
+El compilador usa juntos el RDF y la posición del marcador en Word. Si una tabla admite más de una interpretación, muestra `LAYOUT-TOKEN-010` y no adivina: escriba `FIELD`, `COLUMN` o `SUM` para forzar el uso. Los marcadores explícitos siguen siendo válidos y siempre tienen prioridad.
+
+Puede pulsar **Nuevo proyecto desde RDF…** para que también se genere el Word inicial, o cargar un Word propio con «Nuevo proyecto desde DOCX», responder **Sí** a «¿Tiene el .rdf…?» y elegir el `.rdf` (o el `.xml` convertido). Desde la línea de comandos:
 
 ```
 apex-report-compiler new --docx C:\Migracion\PFR201.docx --page 75 --reports C:\Migracion\PFR201_3.RDF
@@ -768,9 +807,9 @@ apex-report-compiler new --docx C:\Migracion\PFR201.docx --page 75 --reports C:\
 
 ```flujo
 # Figura 7. Importación desde Oracle Reports
-Informática | Escribir en el Word los nombres de Reports | {{FIELD:F_96}}, {{COLUMN:INTERES2}}, {{SUM:F_108}}, sin consulta
+Informática | Escribir en el Word los nombres de Reports | {{AUTO:F_96}}, {{AUTO:INTERES2}}, {{AUTO:F_108}}, sin consulta ni tipo manual
 Compilador | Convertir el .rdf con rwconverter | lee consultas, grupos, columnas, fórmulas, totales, campos y parámetros
-Compilador | Resolver cada marcador | campo → Origen → consulta; máscara de formato de Reports si no se escribió otra
+Compilador | Resolver cada marcador | posición + RDF → FIELD, COLUMN o SUM; campo → Origen → consulta; máscara de Reports si no se escribió otra
 ? Compilador | ¿Todos los nombres existen en Reports? | No: LAYOUT-TOKEN-009 con sugerencias del nombre más parecido
 Compilador | Crear un q_<consulta>.sql por consulta necesaria | con el SQL real de Reports, sin cambios
 Compilador | Convertir el código de Reports | fórmulas, funciones auxiliares, marcadores de posición, totales y Data Links
@@ -794,6 +833,10 @@ Qué hace la importación:
 | Funciones auxiliares (program units) que llaman las fórmulas | Se copian igual al package |
 | Marcador de posición (CP_) | Toma el valor que le asignan las fórmulas (`:CP_X := ...` o `INTO :CP_X`) |
 | Data Link | El motor filtra cada fila de la consulta hija con la columna de la fila actual del grupo padre; el SQL no se toca |
+| Tabla de detalle de una consulta hija (por ejemplo Q1 bajo Q01 bajo P) | La tabla recorre toda la consulta hija. Cada Data Link de igualdad indica la fila padre de cada fila: esa fila pasa a ser la actual de su grupo, de modo que `{{FIELD:Q01.CTA_CON}}`, sus fórmulas, marcadores y totales cambian con cada grupo. Una fila sin fila padre no se imprime, como en Reports |
+| Total con «Restablecer en» un grupo padre o en el reporte | Se suma solo lo que pertenece a la fila actual de ese grupo; con REPORT, todas las filas que tienen fila padre |
+| `SRW.DO_SQL('select ... into :X from ...')` con `SRW.REFERENCE` | Se convierte en un SELECT INTO estático (sin el COMMIT). Sus tablas aparecen en la pestaña Tablas (FROM) para asignarles esquema y DB link |
+| Fórmula y marcador de posición con el mismo nombre en el .rdf | El marcador conserva el nombre; la fórmula se registra como `NOMBRE$F` y sigue asignando los marcadores que llena con `INTO :X` |
 | Consulta usada solo por fórmulas, totales o Data Links | También se crea su q_<consulta>.sql |
 | Parámetro de usuario usado en el SQL o en una fórmula | Se declara en parameters con el Page Item P<página>_<NOMBRE> |
 
@@ -815,7 +858,7 @@ Lo que **no** se convierte solo y la GUI lista como pendiente (en Validar y en C
 
 | Pendiente | Qué hacer |
 |---|---|
-| Fórmula que usa el paquete SRW, o un nombre que no existe en el Modelo de Datos (LAYOUT-REPORTS-011) | Corregir `generado\codigo_reports\<función>.sql`, que trae el código original. Se escribe con la sintaxis de Reports (`:NOMBRE`) y se convierte al compilar. Mientras tanto la fórmula devuelve NULL. Volver a cargar el Word no pisa ese archivo |
+| Fórmula que usa el paquete SRW (salvo `SRW.DO_SQL` con un SELECT INTO y `SRW.REFERENCE`), o un nombre que no existe en el Modelo de Datos (LAYOUT-REPORTS-011) | Corregir `generado\codigo_reports\<función>.sql`, que trae el código original. Se escribe con la sintaxis de Reports (`:NOMBRE`) y se convierte al compilar. Mientras tanto la fórmula devuelve NULL. Volver a cargar el Word no pisa ese archivo |
 | Data Link con una condición distinta de =, <>, <, <=, >, >= (LAYOUT-REPORTS-011) | Agregar la condición a mano en el q_<consulta>.sql de la consulta hija |
 | Marcador de posición que ninguna fórmula asigna (LAYOUT-REPORTS-011) | Queda vacío; revisar si en Reports lo asignaba un disparador |
 | Funciones de la base de datos que llaman las fórmulas (LAYOUT-REPORTS-014) | Comprobar que existan en el parsing schema de APEX (o sinónimo y EXECUTE) |
@@ -830,3 +873,288 @@ Reglas:
 La conversión del `.rdf` usa `rwconverter.exe`, que viene con Reports Builder. Se busca en `D:\oracle\Middleware\FR_Home\bin` y `C:\oracle\Middleware\FR_Home\bin`; si está en otra ruta, defina la variable de entorno `RWCONVERTER`. El XML convertido queda en `generado\<nombre>.reports.xml` y el proyecto lo referencia con la clave `reports_model`, de modo que no se vuelve a convertir al compilar.
 
 En el modo layout, la clave opcional `disposition` del `.report.json` define cómo entrega APEX el PDF: `"attachment"` (predeterminado) lo descarga con el nombre de `file_name`; `"inline"` lo abre en el navegador, pero entonces Chrome propone guardarlo como `wwv_flow.accept` porque la página viene de un Submit. Después de cambiarla, pulse Compilar y vuelva a copiar el proceso en APEX.
+### Marcas explícitas de encabezado en tablas de datos
+
+`{{GROUP_HEADER:CONSULTA.COLUMNA}}` marca una fila que se imprime al comenzar cada grupo y no se repite al continuar ese grupo en otra página.
+
+`{{PAGE_HEADER:CONSULTA}}` marca una fila que se repite en cada página donde continúa la tabla. Las filas contiguas siguientes hasta el detalle se incluyen en ese encabezado.
+
+`{{TABLE_HEADER:CONSULTA}}` marca una fila que solo se imprime al inicio de la tabla completa.
+
+`{{GROUP_REPEAT:CAMPO}}` declara una fila de grupo igual que `{{GROUP:CAMPO}}` (acepta el nombre del campo del RDF o CONSULTA.COLUMNA, y traduce la clave por los Data Links) y además la repite al continuar ese grupo en otra página, como un marco «Imprimir objeto en: Todas las páginas» de Reports. Sin la marca, con el RDF cargado, se deduce del marco `allPage`; `{{GROUP_HEADER:...}}` lo impide.
+
+`{{REPORT_BOTTOM}}` al comienzo de un párrafo del cuerpo envía ese párrafo y todo lo que sigue (firmas, notas) a la última hoja, pegado al pie. Equivale a la clave `bottom_anchor` del proyecto, pero queda declarado en el Word.
+
+`{{KEEP}}` y `{{KEEP_END}}` encierran un bloque del cuerpo (párrafos y tablas estáticas) que debe imprimirse completo en una misma hoja. Si el bloque no cabe en lo que queda de la página, pasa entero a la siguiente; si es más alto que una hoja completa, se imprime normalmente y se parte donde haga falta. Escriba cada marca en un párrafo propio (ese párrafo no se imprime ni ocupa espacio) o al comienzo/final de un párrafo con texto. Reglas: no se admiten dentro de tablas, ni anidados, ni con una tabla de datos `{{COLUMN:...}}` dentro, y el bloque debe cerrarse antes de `{{REPORT_BOTTOM}}`. Requiere el `rpt_layout.pkb` actualizado; con uno anterior, el bloque se imprime sin mantenerse junto.
+
+`{{WRAP}}` en una celda hace que su texto continúe en varias líneas. El corte automático solo se aplica a campos de texto: un monto o una fecha nunca se corta (si no cabe, ensanche la celda o reduzca la letra). Con el RDF cargado, una celda cuyos campos tienen elasticidad vertical fija (la predeterminada de Reports) corta el texto en una línea, igual que Reports; en Word, «No ajustar texto» en la celda fuerza siempre el corte.
+
+Orden del detalle: cuando una tabla imprime una consulta hija de Data Links, sus filas se ordenan como los marcos anidados de Reports, es decir, por el orden del SQL de cada consulta padre y, dentro de cada fila padre, por el orden de la consulta hija.
+
+Estas tres marcas se pueden colocar en una celda de la fila, no se imprimen en el PDF y tienen prioridad sobre la clasificación automática de filas. Si no se usa ninguna, se conserva la inferencia existente.
+
+### 13.5 Guía de marcadores con ejemplos
+
+Esta sección reúne todos los marcadores del modo layout, ordenados por para qué sirven. En los ejemplos, cada línea es una fila de una tabla de Word y `|` separa las celdas. Las **directivas** (GROUP, GROUP_END, SHOW_IF, HIDE_EMPTY, SHOW_EMPTY, KEEP, WRAP, REPORT_BOTTOM…) no se imprimen: solo le dicen al compilador qué hacer con la fila, la celda o el párrafo donde están.
+
+Con el RDF/XML cargado, en lugar de `CONSULTA.COLUMNA` puede escribir el nombre del campo de Oracle Reports (`{{FIELD:F_NOMBRE}}`, `{{GROUP:F_AULA}}`); el compilador lo traduce y la revisión del Word muestra en qué lo convirtió.
+
+Todos los ejemplos usan un mismo reporte: notas por aula y alumno. En los más simples hay una sola consulta `NOTAS` (aula, alumno, curso, nota); en el de consultas enlazadas, tres consultas como en un Modelo de Datos de Reports: `Q_AULAS` ⊃ `Q_ALUMNOS` ⊃ `Q_NOTAS`.
+
+#### 13.5.1 Mostrar valores
+
+| Marcador | Uso | Ejemplo | Imprime |
+|---|---|---|---|
+| `{{FIELD:CONSULTA.COLUMNA}}` | Un valor suelto: la primera fila de la consulta, o la fila del grupo actual dentro de una tabla de datos | `Aula: {{FIELD:NOTAS.AULA}}` | Aula: 3B |
+| `{{FIELD:PARAMETRO}}` | Un parámetro del package o una constante del proyecto | `Año {{FIELD:ANO}}` | Año 2026 |
+| `{{COLUMN:CONSULTA.COLUMNA}}` | La fila de detalle: un valor por registro | `{{COLUMN:NOTAS.CURSO}} \| {{COLUMN:NOTAS.NOTA}}` | Matemática \| 15 |
+| `{{LABEL:CONSULTA.COLUMNA\|texto}}` | Un rótulo que solo aparece si la columna tiene valor | `{{LABEL:NOTAS.OBS\|Observación:}} {{FIELD:NOTAS.OBS}}` | Observación: … (o nada) |
+| `{{AUTO:NOMBRE}}` | Con el RDF cargado: el compilador decide si es FIELD, COLUMN o SUM según dónde está | `{{AUTO:F_SALDO}}` | — |
+| `\|máscara` | Formato de número o fecha (TO_CHAR) al final de cualquier valor | `{{COLUMN:NOTAS.NOTA\|990.00}}`, `{{FIELD:Q.FECHA\|DD/MM/YYYY}}` | 15.00, 19/11/2026 |
+| `{{PAGE}}` y `{{PAGES}}` | Número de página; solo en el encabezado o pie de Word | `Página {{PAGE}} de {{PAGES}}` | Página 1 de 3 |
+| `{{GENERATED_AT}}` | Fecha y hora de generación (acepta máscara) | `{{GENERATED_AT\|DD/MM/YYYY HH24:MI}}` | 19/11/2026 12:00 |
+| `{{APP_USER}}` y `{{REPORT_TITLE}}` | Usuario de APEX y título del proyecto | `Emitido por {{APP_USER}}` | Emitido por KBALCAZAR |
+
+#### 13.5.2 Totales, promedios y conteos
+
+`{{SUM:...}}`, `{{AVG:...}}` y `{{COUNT:...}}` usan una columna de la consulta de la tabla y se calculan según la fila donde están:
+
+| Dónde está la marca | Qué filas cuenta |
+|---|---|
+| Fila de totales (debajo del detalle, sin GROUP_END) | Toda la tabla |
+| Fila encima del detalle (título) | Toda la tabla; se calcula antes de dibujar las filas |
+| Fila `{{GROUP:...}}` | Solo el grupo que empieza |
+| Fila `{{GROUP_END...}}` | Solo el grupo que termina |
+
+- `SUM`: suma.
+- `AVG`: promedio de los valores no nulos; sin valores queda vacío.
+- `COUNT`: cantidad de valores no nulos; sirve también para texto (cursos, nombres).
+
+```
+{{COLUMN:NOTAS.CURSO}}  | {{COLUMN:NOTAS.NOTA|990.00}}
+Total                   | {{SUM:NOTAS.NOTA}}  | {{AVG:NOTAS.NOTA|990.00}} | {{COUNT:NOTAS.CURSO}} cursos
+```
+
+En la fila de detalle no se admiten (cada fila tiene un solo valor): use `{{COLUMN:...}}`.
+
+#### 13.5.3 Grupos
+
+Una tabla de datos recorre una consulta. Las filas anteriores al detalle con `{{GROUP:...}}` son encabezados de grupo: se imprimen una vez cada vez que cambia su valor. Escriba los grupos de afuera hacia adentro; cada grupo interior incluye a los de afuera (el alumno se agrupa por aula **y** alumno).
+
+| Marcador | Dónde | Efecto |
+|---|---|---|
+| `{{GROUP:CONSULTA.COLUMNA}}` | Fila antes del detalle | Encabezado que se imprime al cambiar esa columna |
+| `{{GROUP_REPEAT:CONSULTA.COLUMNA}}` | En lugar de GROUP | Igual, y además se repite arriba de cada página donde continúa el grupo |
+| `{{GROUP_HEADER:CONSULTA.COLUMNA}}` | En lugar de GROUP | Solo al comenzar el grupo (nunca se repite al cambiar de página) |
+| `{{PAGE_HEADER:CONSULTA}}` | Fila de títulos de columna | Se repite en cada página donde continúa la tabla |
+| `{{TABLE_HEADER:CONSULTA}}` | Fila de títulos | Solo una vez, al inicio de la tabla |
+| `{{GROUP_END:CONSULTA.COLUMNA}}` | Primera fila después del detalle | Cierre (subtotales, firmas) al terminar cada grupo. **Cada grupo empieza en una hoja nueva** (pensado para comprobantes) |
+| `{{GROUP_END_NO_BREAK:CONSULTA.COLUMNA}}` | En lugar de GROUP_END | El mismo cierre, sin salto de página |
+| `{{GROUP_END_N1:...}}`, `{{GROUP_END_N2:...}}`… | Una fila por nivel, de adentro hacia afuera | Cierres anidados; nunca saltan de página |
+| `{{GROUP_BOTTOM:CONSULTA.COLUMNA}}` | Tabla estática después de la tabla de datos (con GROUP_END) | Esa tabla se imprime al pie de la hoja de cada grupo (firmas de cada comprobante) |
+
+Ejemplo: notas por aula y alumno, con el promedio de cada alumno.
+
+```
+Curso                                            | Nota
+{{GROUP:NOTAS.AULA}}Aula {{FIELD:NOTAS.AULA}}
+{{GROUP:NOTAS.ALUMNO}}{{FIELD:NOTAS.ALUMNO}}
+{{COLUMN:NOTAS.CURSO}}                           | {{COLUMN:NOTAS.NOTA|990}}
+{{GROUP_END_N1:NOTAS.ALUMNO}}Promedio            | {{AVG:NOTAS.NOTA|990.00}}  | {{COUNT:NOTAS.CURSO}} cursos
+{{GROUP_END_N2:NOTAS.AULA}}Promedio del aula     | {{AVG:NOTAS.NOTA|990.00}}
+```
+
+La primera fila (sin marca, antes de los grupos) es la cabecera de la tabla y se repite en cada página. `{{PAGE_HEADER:...}}` se extiende a las filas siguientes hasta el detalle: no lo coloque antes de filas `{{GROUP:...}}`.
+
+Imprime: título de columnas (en cada página); «Aula 3B»; el nombre del alumno; sus cursos; «Promedio 14.50 | 4 cursos»; el siguiente alumno…; al terminar el aula, «Promedio del aula». La consulta debe traer las filas ordenadas por aula y alumno (`ORDER BY aula, alumno, curso`): un grupo se abre cada vez que cambia el valor.
+
+#### 13.5.4 Consultas enlazadas (Data Links de Oracle Reports)
+
+Cuando el RDF tiene marcos anidados de varias consultas (Q0 ⊃ Q1 ⊃ Q2), escriba **una sola tabla** sobre la consulta más interna (la del detalle) y use filas `{{GROUP:...}}` para cada consulta padre. Con el RDF cargado, el compilador traduce cada campo del padre a la columna equivalente del detalle por los Data Links, y en las filas de grupo `{{FIELD:...}}` muestra los datos (y fórmulas) de la fila padre correspondiente.
+
+Ejemplo: `Q_AULAS` (aula, tutor) ⊃ `Q_ALUMNOS` (aula, alumno, nombre) ⊃ `Q_NOTAS` (aula, alumno, curso, nota), unidas por aula y alumno.
+
+```
+{{GROUP:Q_AULAS.AULA}}Aula {{FIELD:Q_AULAS.AULA}}       | Tutor: {{FIELD:Q_AULAS.TUTOR}}
+{{GROUP:Q_ALUMNOS.ALUMNO}}{{FIELD:Q_ALUMNOS.NOMBRE}}
+{{COLUMN:Q_NOTAS.CURSO}}                                | {{COLUMN:Q_NOTAS.NOTA|990}}
+{{GROUP_END_NO_BREAK:Q_ALUMNOS.ALUMNO}}Promedio         | {{AVG:Q_NOTAS.NOTA|990.00}}
+```
+
+La tabla recorre `Q_NOTAS`; cada aula y cada alumno salen una vez, con sus notas debajo y el promedio al final de cada alumno, todo intercalado como en el reporte original. Si escribe una fila `{{COLUMN:...}}` por consulta, en cambio, cada consulta se imprime como una sección completa, una debajo de otra (todas las aulas, luego todos los alumnos, luego todas las notas), no intercaladas.
+
+#### 13.5.5 Qué se muestra y qué se oculta
+
+Primero, el SQL: la tabla solo imprime lo que la consulta del detalle devuelve. Un grupo sin filas en el SQL no existe, y filtrar en el `WHERE` es la forma más simple de ocultar datos. Las marcas siguientes sirven cuando el SQL **sí** trae las filas pero algunas no deben imprimirse (como los disparadores de formato de Reports).
+
+| Marcador | Dónde | Efecto |
+|---|---|---|
+| `{{SHOW_IF:Q.A, Q.B}}` | Fila de detalle | La fila se imprime si **alguna** de esas columnas es distinta de 0 y no nula. Sus valores igual cuentan en los totales |
+| `{{SHOW_IF:Q.A, Q.B}}` | Fila `{{GROUP:...}}` | El grupo se imprime si la **suma** de alguna de esas columnas dentro del grupo es distinta de 0; si no, desaparece completo (encabezado, subgrupos, filas y cierres) |
+| `{{HIDE_EMPTY}}` | Fila `{{GROUP:...}}` | Si al grupo no le queda ninguna fila visible, desaparece completo. Sin la marca, el grupo se imprime aunque esté vacío |
+| `{{SHOW_EMPTY}}` | Fila `{{GROUP:...}}` de la consulta padre directa (Data Links) | Las filas padre **sin** filas hijas también se imprimen (encabezado y cierre con totales en 0), como un marco padre de Reports sin hijos |
+
+Varias marcas `SHOW_IF` en la misma fila deben cumplirse todas. `SHOW_EMPTY` no se combina con `HIDE_EMPTY` ni `SHOW_IF` en la misma fila, y requiere el RDF cargado: su fila `{{GROUP:...}}` debe agrupar exactamente por las columnas que unen el detalle con su consulta padre.
+
+Ejemplo 1 — no imprimir cursos sin nota ni sus consecuencias: un alumno sin ninguna nota desaparece, y un aula sin alumnos con nota también (como el disparador `if :nota = 0 then return (FALSE)` en los marcos de Reports):
+
+```
+{{GROUP:NOTAS.AULA}}{{HIDE_EMPTY}}Aula {{FIELD:NOTAS.AULA}}
+{{GROUP:NOTAS.ALUMNO}}{{HIDE_EMPTY}}{{FIELD:NOTAS.ALUMNO}}
+{{SHOW_IF:NOTAS.NOTA}}{{COLUMN:NOTAS.CURSO}}             | {{COLUMN:NOTAS.NOTA}}
+{{GROUP_END_NO_BREAK:NOTAS.ALUMNO}}Promedio               | {{AVG:NOTAS.NOTA|990.00}}
+```
+
+Ejemplo 2 — el aula se imprime siempre (aunque quede vacía); un alumno solo si la suma de sus notas no es 0:
+
+```
+{{GROUP:NOTAS.AULA}}Aula {{FIELD:NOTAS.AULA}}
+{{GROUP:NOTAS.ALUMNO}}{{SHOW_IF:NOTAS.NOTA}}{{FIELD:NOTAS.ALUMNO}}
+{{COLUMN:NOTAS.CURSO}} | {{COLUMN:NOTAS.NOTA}}
+```
+
+Ejemplo 3 — con consultas enlazadas, listar también a los alumnos que todavía no tienen notas (padres sin hijos):
+
+```
+{{GROUP:Q_AULAS.AULA}}Aula {{FIELD:Q_AULAS.AULA}}
+{{GROUP:Q_ALUMNOS.ALUMNO}}{{SHOW_EMPTY}}{{FIELD:Q_ALUMNOS.NOMBRE}}
+{{COLUMN:Q_NOTAS.CURSO}}                         | {{COLUMN:Q_NOTAS.NOTA}}
+{{GROUP_END_NO_BREAK:Q_ALUMNOS.ALUMNO}}Cursos    | {{COUNT:Q_NOTAS.CURSO}}   <- 0 para quien no tiene notas
+```
+
+Configuración equivalente en el proyecto (para toda la tabla, sin tocar el Word): `"visibility": {"NOTAS": {"all_any": [["NOTA"]], "hide_empty_groups": true}}`. Las marcas del Word tienen la ventaja de decidir grupo por grupo y quedar a la vista en la plantilla.
+
+**Disparadores del RDF.** Al validar con el RDF cargado, el resumen «CÓDIGO DE ORACLE REPORTS» lista cada disparador de formato o filtro de grupo que oculta datos y en qué regla se convirtió. Los que no se pudieron convertir aparecen como `LAYOUT-REPORTS-020`, con su código PL/SQL, para declararlos con `SHOW_IF`/`HIDE_EMPTY` o en el SQL. Los disparadores que nunca devuelven FALSE (por ejemplo, solo cambian colores) no se informan.
+
+#### 13.5.6 Páginas, bloques y texto largo
+
+| Marcador | Dónde | Efecto |
+|---|---|---|
+| `{{KEEP}}` … `{{KEEP_END}}` | Párrafos del cuerpo, fuera de tablas, alrededor de párrafos y tablas estáticas | El bloque se imprime completo en una hoja: si no cabe en lo que queda, pasa entero a la siguiente |
+| `{{REPORT_BOTTOM}}` | Al comienzo de un párrafo del cuerpo | Ese párrafo y todo lo que sigue van al pie de la última hoja |
+| `{{WRAP}}` | En una celda | El texto continúa en varias líneas aunque el campo de Reports sea de alto fijo |
+
+Ejemplo — las firmas del acta de notas nunca quedan partidas entre dos hojas:
+
+```
+{{KEEP}}
+Lima, {{GENERATED_AT|DD/MM/YYYY}}
+[tabla de firmas: {{FIELD:NOTAS.TUTOR}} | {{FIELD:DIRECTOR}}]
+{{KEEP_END}}
+```
+
+#### 13.5.7 Errores frecuentes de estas marcas
+
+| Código | Causa | Solución |
+|---|---|---|
+| LAYOUT-TOKEN-005 | `GROUP_END`, `SUM`, `AVG` o `COUNT` en la fila de detalle | Mover el cierre o el total a la fila siguiente al detalle |
+| LAYOUT-TOKEN-006 | Total de otra consulta en una tabla (por ejemplo, un CS_ de Reports) | Usar `{{FIELD:...}}`: el motor lo calcula como en Reports |
+| LAYOUT-TABLE-007 | Cierres anidados mezclados o desordenados | Usar `GROUP_END_N1`, `N2`… de adentro hacia afuera, uno por fila |
+| LAYOUT-KEEP-001…005 | `KEEP` dentro de una tabla, sin cerrar, anidado, con una tabla de datos dentro o cruzando `REPORT_BOTTOM` | Ver el mensaje; cada `{{KEEP}}` necesita su `{{KEEP_END}}` en el cuerpo |
+| LAYOUT-SHOWIF-001 | `SHOW_IF`, `HIDE_EMPTY` o `SHOW_EMPTY` fuera de una tabla de datos o en una fila que no corresponde | `SHOW_IF` en el detalle o en una fila `{{GROUP:}}`; `HIDE_EMPTY`/`SHOW_EMPTY` solo en filas `{{GROUP:}}` |
+| LAYOUT-SHOWIF-002 | `SHOW_IF` sin columnas, con un nombre inválido o con una columna de otra consulta | `CONSULTA.COLUMNA` de la consulta de la tabla, separadas por comas |
+| LAYOUT-SHOWIF-003 | `SHOW_EMPTY` sin RDF, en un grupo que no es el padre directo del detalle, o junto a `HIDE_EMPTY`/`SHOW_IF` | Colocarlo en la fila `{{GROUP:}}` de la consulta padre directa |
+| LAYOUT-REPORTS-020 | Disparador del RDF que oculta datos y no se convirtió | Trasladarlo con `SHOW_IF`/`HIDE_EMPTY` o al SQL; el aviso muestra su código |
+
+### 13.6 Tablas laterales con continuación explícita
+
+En modo layout se pueden imprimir tablas independientes en dos o tres columnas con anchos definidos. Cada tabla conserva su columna y espera automáticamente a la tabla anterior de esa misma columna. La etiqueta AFTER permite esperar además a una tabla vecina. El contenido posterior al grupo comienza debajo de todas sus tablas.
+
+Escriba las directivas en párrafos propios del cuerpo, fuera de tablas. Con esta alternativa, las tablas siguen separadas y en orden de declaración en Word; el motor interpreta las etiquetas para colocarlas al costado en el PDF. También puede diseñarlas con columnas nativas de Word, según la sección 13.7. No use tablas flotantes ni anidadas.
+
+- `{{COLUMNS:80,80|6}}`: abre dos columnas de 80 mm, separadas por 6 mm.
+- `{{COLUMNS:50,50,50|5}}`: abre tres columnas de 50 mm, separadas por 5 mm.
+- `{{TABLE:A|1}}`: la siguiente tabla se llama A y ocupa la columna 1.
+- `{{TABLE:C|2}}{{AFTER:A}}`: la siguiente tabla se llama C, ocupa la columna 2 y espera además al final de A.
+- `{{COLUMNS_END}}`: cierra el grupo; el contenido normal espera a todas sus tablas.
+
+Los anchos y la separación se expresan en milímetros; use punto para los decimales. Su suma debe caber entre los márgenes. El ancho real y la sangría de cada tabla deben caber en su columna: el motor no reduce la tabla automáticamente.
+
+#### Ejemplo con espacio debajo de una tabla corta
+
+Cada línea entre corchetes representa una tabla real de Word; no escriba esos corchetes como texto del documento.
+
+```
+{{COLUMNS:80,80|6}}
+{{TABLE:A|1}}
+[tabla A: detalle de movimientos]
+{{TABLE:B|2}}
+[tabla B: resumen corto]
+{{TABLE:C|2}}{{AFTER:A}}
+[tabla C: observaciones]
+{{COLUMNS_END}}
+Texto posterior al conjunto
+```
+
+A y B comienzan a la misma altura. C queda en la columna de B, pero empieza cuando hayan terminado A y B. Si B es más corta que A, queda un espacio debajo de B hasta el final de A. Si B es más larga, C espera a B. Para comenzar C apenas termine B, omita AFTER. El texto posterior espera a A, B y C.
+
+Si una tabla ocupa varias páginas, cada columna continúa sobre las mismas hojas del PDF. La comparación del final incluye el número de página y la altura dentro de esa página. Las tablas de datos conservan sus encabezados repetidos, grupos y totales; una columna corta no obliga a la otra a saltar de página. La vista previa HTML muestra la distribución con datos ficticios; la paginación definitiva se comprueba en Oracle.
+
+#### Referencias permitidas y validación
+
+- Identificadores únicos dentro del grupo, de hasta 30 caracteres: letra inicial y luego letras ASCII, dígitos o guion bajo. Use mayúsculas. Se pueden reutilizar en otro grupo.
+- AFTER se escribe junto con TABLE en el mismo párrafo y solo puede apuntar a la última tabla ya declarada de una columna inmediatamente vecina del mismo grupo. Con tres columnas, 1 y 3 no son vecinas. La tabla anterior de la propia columna ya se espera automáticamente.
+- No se admiten referencias adelantadas, circulares, a tablas anteriores que ya dejaron de ser las últimas de su columna, ni a otros grupos.
+- Dentro del grupo solo se admiten tablas identificadas, directivas y párrafos vacíos, que no ocupan altura. Incluya los títulos y etiquetas dentro de sus tablas. Cada tabla identificada puede contener una sola consulta de detalle.
+- Solo en el cuerpo; sin grupos COLUMNS anidados, sin KEEP alrededor y sin REPORT_BOTTOM/bottom_anchor ni cierres externos GROUP_BOTTOM asociados a esas tablas.
+- LAYOUT-SIDE-001 identifica una dimensión, ubicación, referencia o cierre inválido; el mensaje indica la corrección necesaria. Las plantillas sin estas directivas conservan su flujo normal.
+
+#### Instalación y pruebas
+
+Instale `sql/modo_layout/install.sql` y compruebe que RPT_PDF y RPT_LAYOUT estén VALID. Esta entrega requiere actualizar ambos paquetes por los estilos de borde (sección 13.8). Un motor anterior ignoraría las columnas y apilaría las tablas. Recompile después de cambiar el Word.
+
+Ejecute `python -m pytest tests/test_side_layout.py -q` para la validación local y `python -m pytest tests/test_side_layout_oracle.py -q` para comprobar posiciones, páginas, cabeceras y totales del PDF real. Estas últimas pruebas requieren oracledb y una conexión a un esquema de pruebas con los paquetes actualizados; sin conexión se omiten. La guía de objetos de base de datos explica su configuración. Complete también la aceptación en APEX.
+
+### 13.7 Diseñar las columnas directamente en Word
+
+Puede definir dos o tres columnas con Disposición > Columnas > Más columnas, colocar las tablas visualmente en ellas y mantener TABLE y AFTER explícitos. El compilador toma de Word los anchos y las separaciones, incluidos los anchos distintos y las separaciones distintas entre columnas. Traduce el resultado a los mismos bloques laterales que la sección 13.6; no requiere otro formato de proyecto ni otro motor PDF.
+
+#### Pasos en Word
+
+1. Si hay contenido de ancho completo antes del grupo, inserte un salto de sección Continuo y configure dos o tres columnas en la sección nueva. Mantenga papel, orientación, márgenes, distancias de encabezado/pie y encabezados/pies vinculados.
+2. Escriba `{{TABLE:A}}` en un párrafo propio e inserte la tabla A. Cada tabla necesita su identificador, incluso cuando su posición se ve en Word.
+3. Para pasar a la segunda columna, inserte un salto de columna explícito en un párrafo propio, fuera de tablas: Disposición > Saltos > Columna. No espere a que el texto desborde automáticamente.
+4. Escriba `{{TABLE:B}}` e inserte B. Después escriba `{{TABLE:C}}{{AFTER:A}}` en un mismo párrafo e inserte C para que permanezca debajo de B y espere también a A.
+5. Para volver al ancho completo, inserte otro salto de sección Continuo y configure una columna en la sección nueva. El contenido siguiente esperará a todas las tablas del grupo.
+
+En una sección nativa puede escribir TABLE sin número de columna: el compilador lo deduce de los saltos explícitos. También se admite `{{TABLE:A|1}}`, pero el número debe coincidir con la columna indicada por esos saltos. TABLE sigue siendo obligatorio y AFTER conserva las reglas de vecindad y espera de la sección 13.6. El final de la sección cierra automáticamente el grupo; no escriba COLUMNS ni COLUMNS_END en esa sección.
+
+#### Límites del diseño visual
+
+La posición horizontal procede de Word; las alturas, los espacios de espera y las páginas del PDF se calculan con los datos reales. El compilador no deduce columnas a partir del desbordamiento automático, las posiciones guardadas por Word ni los saltos que Word calcula al abrir el archivo. Una sección de tres columnas necesita un salto explícito para pasar de la primera a la segunda y otro para pasar a la tercera.
+
+Los saltos de columna deben estar solos en sus párrafos, sin texto ni tablas. No inserte saltos de página dentro del grupo ni más saltos de columna que los disponibles. No se admite la línea separadora de columnas ni el orden de derecha a izquierda. Dentro del grupo siguen permitidas únicamente tablas identificadas, sus directivas y párrafos vacíos; se mantienen los límites de consultas, referencias vecinas, KEEP, REPORT_BOTTOM y GROUP_BOTTOM.
+
+Solo se amplía la restricción de sección única para estas secciones continuas con columnas. No se admiten otros cambios de página, orientación, márgenes ni encabezados entre secciones. Las plantillas existentes con COLUMNS/COLUMNS_END siguen siendo válidas; puede usar ambas alternativas en grupos distintos, sin mezclarlas dentro de una misma sección de columnas nativas.
+
+LAYOUT-SIDE-002 identifica configuraciones de columnas o saltos de Word inválidos. LAYOUT-SIDE-001 sigue identificando problemas de TABLE, AFTER o del ancho de una tabla. Las pruebas locales verifican columnas iguales y distintas, separaciones, transiciones, contradicciones y preservación de los índices de revisión de marcadores. La prueba Oracle compara las posiciones del PDF obtenido con columnas nativas y con etiquetas equivalentes; requiere la conexión de pruebas descrita en la guía de objetos de base de datos.
+
+### 13.8 Bordes punteados y otros estilos
+
+El modo layout conserva el tipo, grosor y color de cada lado de las celdas, tanto en tablas de maquetación como de datos y en las tablas de encabezado/pie. En Word seleccione las celdas y use Diseño de tabla > Bordes > Bordes y sombreado para escoger el estilo, el ancho y el color y aplicarlos a los lados deseados.
+
+| Estilo de Word | Código del estilo |
+|---|---|
+| Continuo | single; thick conserva el grosor de Word |
+| Puntos redondos | dotted |
+| Guiones | dashed |
+| Guiones con separación corta | dashSmallGap |
+| Punto y raya | dotDash |
+| Dos puntos y raya | dotDotDash |
+| Doble | double |
+| Triple | triple |
+| Sin borde | nil o none |
+
+Cada lado puede tener un estilo distinto. Se admiten también los bordes internos de la tabla y los de su estilo base; un borde directo de celda prevalece, incluido Sin borde. Para una línea separadora use el borde inferior de una tabla de una celda. Esta ampliación no incluye formas, bordes de página/párrafo ni diagonales.
+
+El grosor se expresa en puntos. En dobles y triples representa el ancho total de trazos y espacios; para distinguirlos con claridad, use al menos 1.5 pt y 2.5 pt, respectivamente, según el original. Los puntos y guiones escalan con el grosor. Los patrones del PDF son una representación normalizada, no una copia exacta de los espaciados internos de Word.
+
+El JSON conserva `[grosor_pt, color_RGB]` para un borde continuo y agrega el estilo como tercer elemento cuando hace falta: `[0.75,"000000","dotted"]` o `[1.5,"003366","double"]`. Las plantillas antiguas de dos elementos siguen funcionando. El prompt de IA permite usar `borde(celda, abajo=(0.75, NEGRO, "dotted"))` y `caja(celda, ancho=1.5, estilo="double")`.
+
+Los estilos decorativos no admitidos, como wave, doubleWave, relieves y combinaciones thinThick, se aproximan a continuo con LAYOUT-BORDER-001. Un color inválido pasa a negro con LAYOUT-BORDER-002. La vista previa muestra puntos, guiones y dobles; aproxima a guiones los patrones punto-raya y a doble el triple. Revise esos patrones en el PDF real de Oracle.
+
+El modo simple con APEX_DATA_EXPORT conserva sus bordes continuos y avisa con DOCX-STYLE-015 si el Word pide otro estilo. Para estos patrones use un proyecto de modo layout. No se cambia automáticamente el modo de un proyecto existente.
+
+Para actualizar Oracle ejecute `sql/modo_layout/install.sql` desde su carpeta. Si actualiza archivos por separado, ejecute `rpt_pdf.pks`, `rpt_pdf.pkb` y `rpt_layout.pkb`, en ese orden, y compruebe que los paquetes estén VALID. La nueva opción p_style de RPT_PDF.LINE es opcional: las llamadas anteriores siguen siendo válidas. Recompile los reportes para incorporar los estilos del Word.
+
+Las pruebas locales están en `tests/test_border_styles.py`. Con los paquetes actualizados y la conexión de pruebas configurada, ejecute `python -m pytest tests/test_border_styles_oracle.py -q` para comprobar los patrones PDF, los trazos horizontales/verticales y la compatibilidad con bordes anteriores. Sin Oracle se omiten; la aceptación del PDF real sigue pendiente.

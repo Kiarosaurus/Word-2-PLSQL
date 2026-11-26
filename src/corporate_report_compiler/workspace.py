@@ -30,7 +30,7 @@ from .apex_guide import PAGE_PLACEHOLDER, ProjectSkeleton, _table, build_skeleto
 from .diagnostics import Diagnostics
 from .docx_reader import read_template
 from .layout_reader import is_layout_docx, read_layout_template
-from .reports_convert import CODE_DIR as REPORTS_CODE_DIR, plan_conversion
+from .reports_convert import CODE_DIR as REPORTS_CODE_DIR, plan_conversion, with_break_order
 from .reports_model import LEGACY_TEMP_PREFIX, TEMP_DIR, discard_conversion, load_reports_model, reports_xml
 from .project import GENERATED_DIRNAME
 
@@ -111,6 +111,7 @@ ITEM_PAGE = re.compile(rf"^P([0-9]+|{PAGE_PLACEHOLDER})_[A-Z0-9_$#]+$")
 class PageItem:
     item: str          # nombre actual, en mayúsculas
     use: str           # para qué sirve: ":CHQ (VARCHAR2)", "{{FIELD:UNIDAD}}", "formato PDF/XLSX"...
+    note: str | None = None  # valor ya configurado en el proyecto o valor inicial informativo del RDF
 
 
 def _read_project(project_path: Path) -> dict | None:
@@ -127,13 +128,31 @@ def page_items(project_path: Path) -> list[PageItem]:
     raw = _read_project(project_path)
     if raw is None:
         return []
+    rdf_initials: dict[str, str] = {}
+    reports_model = raw.get("reports_model")
+    if isinstance(reports_model, str) and reports_model.strip():
+        diagnostics = Diagnostics()
+        model = load_reports_model(Path(project_path).parent / reports_model, diagnostics)
+        if model is not None:
+            rdf_initials = {
+                name: str(config["initial"]).strip()
+                for name, config in model.parameters.items()
+                if not config.get("system") and config.get("initial") is not None
+                and str(config["initial"]).strip()
+            }
     items: list[PageItem] = []
     for key in ("parameters", "bindings"):
         for entry in raw.get(key) or []:
             if isinstance(entry, dict) and isinstance(entry.get("item"), str):
                 name = str(entry.get("name") or entry.get("bind") or "").upper()
                 kind = str(entry.get("type") or "VARCHAR2").upper()
-                items.append(PageItem(entry["item"].upper(), f":{name} ({kind})"))
+                if entry.get("default") is not None:
+                    note = f"Compilador: predeterminado {entry['default']}"
+                elif name in rdf_initials:
+                    note = f"RDF: inicial {rdf_initials[name]!r} (no se aplica si el item llega nulo)"
+                else:
+                    note = None
+                items.append(PageItem(entry["item"].upper(), f":{name} ({kind})", note))
     for entry in raw.get("fields") or []:
         if isinstance(entry, dict) and isinstance(entry.get("item"), str):
             items.append(PageItem(entry["item"].upper(), f"{{{{FIELD:{entry.get('name')}}}}}"))
@@ -338,11 +357,12 @@ def _project_queries(template, model) -> tuple[set[str], object]:
     return set(template.queries) | {query for query in plan.queries if query in model.queries}, plan
 
 
-def files_to_replace(docx_path: Path, projects_root: Path | None = None, reports: Path | None = None) -> tuple[Path, ...]:
+def files_to_replace(docx_path: Path, projects_root: Path | None = None, reports: Path | None = None,
+                     name: str | None = None) -> tuple[Path, ...]:
     """Archivos existentes que una carga de ``docx_path`` reemplazaría."""
 
     source = Path(docx_path).resolve()
-    paths = WorkspacePaths.for_name((projects_root or default_projects_root()).resolve(), source.stem)
+    paths = WorkspacePaths.for_name((projects_root or default_projects_root()).resolve(), name or source.stem)
     managed = paths.managed_files()
     if reports is not None or is_layout_docx(source):
         model, _xml = _reports_model(reports, Diagnostics(strict=True))
@@ -413,13 +433,18 @@ def _reports_query_file(name: str, model, plan, template=None) -> str:
     group_keys = next((block["gf"]["g"] for block in (template.layout.get("body", []) if template else [])
                        if block.get("k") == "D" and block.get("q") == name and "gf" in block), None)
     if group_keys:
-        order = ", ".join(group_keys)
-        match = re.search(r"\bORDER\s+BY\b", sql, re.IGNORECASE)
-        if match:
-            sql = sql[:match.end()] + " " + order + "," + sql[match.end():]
+        # Las claves son nombres de columna de Reports (CTA_CON23), que pueden no existir en el
+        # SQL (alias cta_con2): Reports nombra las columnas por posición. Se ordena por posición.
+        columns = [str(column or "").upper() for column in query.get("columns", [])]
+        positions = [(columns.index(key) + 1, False) for key in group_keys if key in columns]
+        if len(positions) == len(group_keys):
+            sql = with_break_order(sql, positions)
+            lines.append("-- GROUP_END: los comprobantes se ordenan antes del detalle para imprimir sus totales y firmas "
+                         "juntos (ORDER BY " + ", ".join(str(position) for position, _desc in positions)
+                         + " = " + ", ".join(group_keys) + ").")
         else:
-            sql += "\nORDER BY " + order
-        lines.append("-- GROUP_END: los comprobantes se ordenan antes del detalle para imprimir sus totales y firmas juntos.")
+            lines.append("-- PENDIENTE GROUP_END: ordene esta consulta por " + ", ".join(group_keys)
+                         + " antes del ORDER BY actual para que cada grupo salga junto.")
     return "\n".join(lines) + "\n" + sql + "\n"
 
 
@@ -477,21 +502,54 @@ def _reports_visibility(model, query_names: set[str]) -> dict[str, dict]:
             if names not in tests:
                 tests.append(names)
         if tests:
-            result[query] = {"all_any": tests, "hide_empty_groups": len(groups) > 1}
+            result[query] = {"all_any": tests,
+                             "hide_empty_groups": len(groups) > 1 or _parent_frame_hides_zeros(model, query)}
     return result
 
 
+def _parent_frame_hides_zeros(model, query: str) -> bool:
+    """Algún grupo padre (por Data Links) se oculta en Reports cuando sus totales valen 0.
+
+    FCR200_A: los marcos de Q0 y Q1 tienen «if :CS_suma1 = 0 and :CS_suma2 = 0 then return
+    (FALSE)». Si sus filas se imprimen como filas de grupo de la tabla de la consulta hija,
+    un grupo sin filas visibles tampoco debe imprimirse (hide_empty_groups).
+    """
+
+    zero = re.compile(r"(?:NVL\s*\(\s*:[A-Z][A-Z0-9_$#]*\s*,\s*0\s*\)|:[A-Z][A-Z0-9_$#]*)\s*=\s*0", re.I)
+    false_if = re.compile(r"\bIF\s+(.+?)\s+THEN\s+RETURN\s*\(?\s*FALSE\s*\)?\s*;", re.I | re.S)
+    seen: set[str] = set()
+    pending = [query.upper()]
+    while pending:
+        child = pending.pop()
+        for link in model.links:
+            if (link.get("childQuery") or "").upper() != child:
+                continue
+            group = (link.get("parentGroup") or "").upper()
+            if group in seen:
+                continue
+            seen.add(group)
+            match = false_if.search(getattr(model, "frame_triggers", {}).get(group, ""))
+            if match and zero.search(match.group(1)) and not re.sub(
+                    r"\bAND\b|[\s()]", "", zero.sub("", match.group(1)), flags=re.I):
+                return True
+            parent = model.columns.get((link.get("parentColumn") or "").upper())
+            if parent is not None:
+                pending.append(parent.query.upper())
+    return False
+
+
 def _import_layout_docx(source: Path, root: Path, *, replace: bool, page: str = PAGE_PLACEHOLDER,
-                        reports: Path | None = None) -> ImportResult:
+                        reports: Path | None = None, name: str | None = None) -> ImportResult:
     diagnostics = Diagnostics(strict=True)
-    paths = WorkspacePaths.for_name(root, source.stem)
+    stem = name or source.stem                 # nombre del proyecto (no cambia con un Word .revision)
+    paths = WorkspacePaths.for_name(root, stem)
     prior: dict = {}
     if paths.project.exists():
         try:
             prior = json.loads(paths.project.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
             pass
-    inherited_xml = paths.generated_dir / f"{source.stem}.reports.xml"
+    inherited_xml = paths.generated_dir / f"{stem}.reports.xml"
     model, xml_path = _reports_model(reports or (inherited_xml if inherited_xml.is_file() else None), diagnostics)
     if reports is not None and model is None:
         return ImportResult(diagnostics)
@@ -507,7 +565,7 @@ def _import_layout_docx(source: Path, root: Path, *, replace: bool, page: str = 
                 location=str(path),
             )
         return ImportResult(diagnostics, paths=paths)
-    identifier = _layout_identifier(source.stem)
+    identifier = _layout_identifier(stem)
     query_names, plan = _project_queries(template, model)
     notes: list[str] = []
     skipped = _skipped_queries(model, query_names) if model is not None else []
@@ -561,8 +619,8 @@ def _import_layout_docx(source: Path, root: Path, *, replace: bool, page: str = 
         "report_id": identifier,
         "template": f"../{paths.docx.name}",
         "title": (model.title if model is not None and model.title else None)
-                 or re.sub(r"\s+", " ", source.stem.replace("_", " ")).strip() or "Reporte",
-        "file_name": re.sub(r"[^A-Za-z0-9_-]+", "_", source.stem).strip("_") or "reporte",
+                 or re.sub(r"\s+", " ", stem.replace("_", " ")).strip() or "Reporte",
+        "file_name": re.sub(r"[^A-Za-z0-9_-]+", "_", stem).strip("_") or "reporte",
         **({"reports_model": f"{paths.docx.stem}.reports.xml"} if model is not None else {}),
         **({"reports_code": prior.get("reports_code") or REPORTS_CODE_DIR}
            if code_files or prior.get("reports_code") else {}),
@@ -636,6 +694,7 @@ def import_docx(
     page: str = PAGE_PLACEHOLDER,
     replace: bool = False,
     reports: str | Path | None = None,
+    name: str | None = None,
 ) -> ImportResult:
     """Copia el DOCX a ``proyectos/<nombre>/`` y genera el proyecto inicial.
 
@@ -650,17 +709,24 @@ def import_docx(
     source = Path(docx_path).expanduser().resolve()
     root = Path(projects_root or default_projects_root()).expanduser().resolve()
     if reports is not None or is_layout_docx(source):
+        result = None
         try:
-            return _import_layout_docx(source, root, replace=replace, page=page,
-                                       reports=Path(reports) if reports is not None else None)
+            result = _import_layout_docx(source, root, replace=replace, page=page,
+                                         reports=Path(reports) if reports is not None else None, name=name)
+            return result
         finally:
-            # El XML ya quedó en generado/<nombre>.reports.xml: la conversión temporal sobra.
-            discard_conversion(Path(reports).expanduser() if reports is not None else None)
+            # El XML ya quedó en generado/<nombre>.reports.xml: la conversión temporal sobra. Si hay
+            # correcciones propuestas al Word, se conserva para volver a cargar la revisión sin
+            # convertir otra vez el .rdf (quien llama la descarta si se rechazan).
+            proposals = result is not None and not result.written and any(
+                issue.get("fix") for issue in result.diagnostics.marker_issues)
+            if not proposals:
+                discard_conversion(Path(reports).expanduser() if reports is not None else None)
     template = read_template(source, diagnostics)
     if template is None:
         return ImportResult(diagnostics)
 
-    paths = WorkspacePaths.for_name(root, source.stem)
+    paths = WorkspacePaths.for_name(root, name or source.stem)
     existing = files_to_replace(source, root)
     if existing and not replace:
         for path in existing:

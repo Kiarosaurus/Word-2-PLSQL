@@ -8,7 +8,9 @@ document, which makes each hostile property explicit in its test.
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import unittest
 import zipfile
 from pathlib import Path
 from typing import Iterable
@@ -21,6 +23,12 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
+
+
+private_project_test = unittest.skipUnless(
+    os.environ.get("PRINT_PRIVATE_PROJECT_TESTS") == "1",
+    "Prueba opcional con proyectos locales no versionados; habilitar con PRINT_PRIVATE_PROJECT_TESTS=1.",
+)
 
 
 DEFAULT_COLUMNS: tuple[tuple[str, str], ...] = (

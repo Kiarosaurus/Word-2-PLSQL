@@ -2,6 +2,11 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
 
     c_nls      CONSTANT VARCHAR2(40) := 'NLS_NUMERIC_CHARACTERS=''.,''';
     c_pt_to_mm CONSTANT NUMBER := 25.4 / 72;
+    -- Sufijo del conteo de valores no nulos de una columna de 'sm' ({{AVG:}} y {{COUNT:}}),
+    -- guardado junto a su suma en g_sums y en los subtotales por grupo.
+    c_cnt      CONSTANT VARCHAR2(2) := CHR(1) || 'N';
+    -- Marca de fila fantasma ({{SHOW_EMPTY}}): fila padre sin filas en la consulta del detalle.
+    c_ph       CONSTANT VARCHAR2(3) := CHR(1) || 'PH';
 
     TYPE t_value IS RECORD (
         kind VARCHAR2(1),
@@ -17,6 +22,13 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     TYPE t_heights   IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
     TYPE t_num_map   IS TABLE OF NUMBER INDEX BY VARCHAR2(4000);       -- subtotales por grupo
     TYPE t_keys      IS TABLE OF VARCHAR2(4000) INDEX BY PLS_INTEGER;
+    TYPE t_text_map  IS TABLE OF VARCHAR2(4000) INDEX BY VARCHAR2(128);
+    TYPE t_big_map   IS TABLE OF t_value INDEX BY VARCHAR2(4300);         -- total + fila padre
+    TYPE t_big_flags IS TABLE OF BOOLEAN INDEX BY VARCHAR2(4300);
+    TYPE t_query_rows IS TABLE OF t_rows INDEX BY VARCHAR2(128);       -- filas de una consulta en memoria
+    TYPE t_acc_state IS RECORD (total NUMBER, rows PLS_INTEGER, result t_value);
+    TYPE t_acc_map   IS TABLE OF t_acc_state INDEX BY VARCHAR2(4300);   -- total + fila del grupo
+    TYPE t_pos_map   IS TABLE OF PLS_INTEGER INDEX BY VARCHAR2(128);    -- consulta -> posición de su fila
     -- Total acumulado fila a fila (numeración y acumulados de Reports).
     TYPE t_acc IS RECORD (
         name   VARCHAR2(128),
@@ -47,8 +59,21 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     g_ctx       t_value_map;     -- último valor de cada columna, fórmula y marcador de posición
     g_fresh     t_flag_map;      -- fórmulas ya calculadas para la fila actual de su consulta
     g_busy      t_flag_map;      -- fórmulas en cálculo (corta referencias circulares)
-    g_sumcache  t_value_map;     -- totales de consultas sin Data Link, calculados una vez
+    g_sumcache  t_big_map;       -- totales sin Data Link (o por fila padre heredada), una vez
     g_owner     t_name_map;      -- columna de Reports -> consulta
+    -- Fila padre heredada por Data Links desde la fila de detalle que se imprime.
+    g_link_sig  t_text_map;      -- consulta padre -> claves heredadas (COL=valor...)
+    g_link_read t_text_map;      -- consulta padre -> claves de la fila ya leída
+    g_link_keys t_value_map;     -- CONSULTA || CHR(2) || COLUMNA -> valor heredado
+    g_keysets   t_big_flags;     -- claves de filas padre existentes (ámbito de totales)
+    g_qrows     t_query_rows;    -- filas padre leídas una vez (herencia por Data Links)
+    g_qcached   t_flag_map;      -- consultas cuyas filas ya están en g_qrows
+    g_sumbuilt  t_flag_map;      -- consultas cuyos totales con ámbito ya se calcularon
+    g_sumcols   t_text_map;      -- total -> columnas del grupo donde vuelve a cero
+    g_sumaccs   t_acc_map;       -- total || CHR(3) || claves del grupo -> acumulado
+    g_scalar_sig t_text_map;     -- consulta escalar con Data Links -> valores del padre ya leídos
+    g_nulls     JSON_OBJECT_T;   -- «Valor si es nulo» de Reports: columna/total -> texto
+    g_link_pos  t_pos_map;       -- consulta padre -> posición (en su SQL) de la fila heredada
     g_page     PLS_INTEGER := 1;
     g_pages    PLS_INTEGER := 1;
     g_now      DATE;
@@ -101,6 +126,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     END text_value;
 
     FUNCTION value_of(p_name IN VARCHAR2) RETURN t_value;
+    PROCEDURE forget_query(p_name IN VARCHAR2);
 
     FUNCTION open_query(p_name IN VARCHAR2) RETURN INTEGER IS
         l_query  JSON_OBJECT_T;
@@ -192,6 +218,30 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     END define_columns;
 
     -- Lee la fila actual en p_target con claves p_prefix || COLUMNA.
+    -- Como Reports: un valor NULL con «Valor si es nulo» se reemplaza por ese valor
+    -- (en el tipo del dato: «0.00» en una columna numérica es el número 0).
+    FUNCTION null_default(p_name IN VARCHAR2, p_value IN t_value) RETURN t_value IS
+        l t_value := p_value;
+        l_text VARCHAR2(4000);
+    BEGIN
+        IF g_nulls IS NULL OR NOT g_nulls.has(p_name)
+           OR p_value.n IS NOT NULL OR p_value.d IS NOT NULL OR p_value.t IS NOT NULL THEN
+            RETURN p_value;
+        END IF;
+        l_text := g_nulls.get_string(p_name);
+        IF NVL(p_value.kind, 'N') = 'N' THEN
+            l.kind := 'N';
+            BEGIN
+                l.n := TO_NUMBER(l_text, '9999999999999999999999D9999999999', c_nls);
+            EXCEPTION WHEN VALUE_ERROR OR INVALID_NUMBER THEN
+                l.n := NULL;
+            END;
+        ELSIF p_value.kind = 'T' THEN
+            l.t := l_text;
+        END IF;
+        RETURN l;
+    END null_default;
+
     PROCEDURE read_row(
         p_cursor IN INTEGER, p_desc IN DBMS_SQL.DESC_TAB3, p_count IN INTEGER,
         p_prefix IN VARCHAR2, p_target IN OUT NOCOPY t_value_map
@@ -209,7 +259,19 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             END IF;
             p_target(p_prefix || UPPER(p_desc(i).col_name)) := l;
         END LOOP;
+        IF g_nulls IS NOT NULL THEN                   -- «Valor si es nulo» de cada columna
+            FOR i IN 1 .. p_count LOOP
+                p_target(p_prefix || UPPER(p_desc(i).col_name)) :=
+                    null_default(UPPER(p_desc(i).col_name), p_target(p_prefix || UPPER(p_desc(i).col_name)));
+            END LOOP;
+        END IF;
     END read_row;
+
+    -- Avance visible desde otra sesión: SELECT client_info FROM v$session WHERE ...
+    PROCEDURE progress(p_text IN VARCHAR2) IS
+    BEGIN
+        DBMS_APPLICATION_INFO.SET_CLIENT_INFO(SUBSTR('RPT_LAYOUT ' || p_text, 1, 64));
+    END progress;
 
     -- ------------------------------------------------------------ modelo de Oracle Reports
 
@@ -243,6 +305,13 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         WHEN VALUE_ERROR OR INVALID_NUMBER THEN
             RETURN NULL;
     END as_number;
+
+    FUNCTION value_is_null(p_value IN t_value) RETURN BOOLEAN IS
+    BEGIN
+        RETURN CASE p_value.kind WHEN 'N' THEN p_value.n IS NULL
+                                 WHEN 'D' THEN p_value.d IS NULL
+                                 ELSE p_value.t IS NULL END;
+    END value_is_null;
 
     FUNCTION as_text(p_value IN t_value) RETURN VARCHAR2 IS
     BEGIN
@@ -287,7 +356,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             ELSE FALSE END;
     END compare;
 
-    -- Data Links: la fila de la consulta hija debe coincidir con la fila actual del grupo padre.
+    -- Data Links: la fila de una consulta escalar hija debe coincidir con la fila actual del padre.
     FUNCTION matches(p_query IN VARCHAR2, p_row IN t_value_map) RETURN BOOLEAN IS
         l_filters JSON_ARRAY_T := query_list(p_query, 'filters');
         l_filter  JSON_OBJECT_T;
@@ -300,12 +369,31 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             l_filter := TREAT(l_filters.get(i) AS JSON_OBJECT_T);
             l_child := CASE WHEN p_row.EXISTS(l_filter.get_string('c')) THEN p_row(l_filter.get_string('c'))
                             ELSE text_value(NULL) END;
-            IF NOT compare(l_child, value_of(l_filter.get_string('p')), l_filter.get_string('op')) THEN
+            IF NOT compare(l_child, value_of(UPPER(l_filter.get_string('p'))), l_filter.get_string('op')) THEN
                 RETURN FALSE;
             END IF;
         END LOOP;
         RETURN TRUE;
     END matches;
+
+    -- Fila heredada: coincide con todas las claves que la fila de detalle fijó para esta consulta.
+    FUNCTION matches_link(p_query IN VARCHAR2, p_row IN t_value_map) RETURN BOOLEAN IS
+        l_prefix VARCHAR2(261) := p_query || CHR(2);
+        l_key    VARCHAR2(261) := g_link_keys.FIRST;
+        l_col    VARCHAR2(261);
+    BEGIN
+        -- Recorrido completo: el orden de un arreglo asociativo depende de NLS_SORT.
+        WHILE l_key IS NOT NULL LOOP
+            IF SUBSTR(l_key, 1, LENGTH(l_prefix)) = l_prefix THEN
+                l_col := SUBSTR(l_key, LENGTH(l_prefix) + 1);
+                IF NOT p_row.EXISTS(l_col) OR NOT compare(p_row(l_col), g_link_keys(l_key), 'eq') THEN
+                    RETURN FALSE;
+                END IF;
+            END IF;
+            l_key := g_link_keys.NEXT(l_key);
+        END LOOP;
+        RETURN TRUE;
+    END matches_link;
 
     -- La fila pasa a ser la actual de su consulta: sus fórmulas deben recalcularse.
     PROCEDURE remember(p_query IN VARCHAR2, p_row IN t_value_map) IS
@@ -316,6 +404,8 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             g_ctx(l_key) := p_row(l_key);
             l_key := p_row.NEXT(l_key);
         END LOOP;
+        -- Fila nueva: sus fórmulas quedan pendientes. Los marcadores que ellas asignan
+        -- conservan su valor (como en Reports) hasta que value_of vuelve a ejecutarlas.
         IF l_formulas IS NOT NULL THEN
             FOR i IN 0 .. l_formulas.get_size - 1 LOOP
                 g_fresh.DELETE(l_formulas.get_string(i));
@@ -364,30 +454,106 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         l_row    t_value_map;
         l_found  BOOLEAN := FALSE;
         l_key    VARCHAR2(261);
+        l_linked BOOLEAN := g_link_sig.EXISTS(p_name);
+        l_all    t_rows;
+        l_filters JSON_ARRAY_T;
+        l_parent VARCHAR2(128);
+        l_sig    VARCHAR2(4000);
+        l_seen   PLS_INTEGER := 0;
     BEGIN
-        IF g_loaded.EXISTS(p_name) THEN
+        IF l_linked THEN
+            g_scalar_sig.DELETE(p_name);             -- la fila heredada reemplaza a la escalar
+            IF NOT g_qcached.EXISTS(p_name) THEN
+                progress('lee padre ' || p_name);
+            END IF;
+            -- Fila padre de la fila de detalle actual: se vuelve a leer solo si cambian sus claves.
+            IF g_link_read.EXISTS(p_name) AND g_link_read(p_name) = g_link_sig(p_name) THEN
+                RETURN;
+            END IF;
+            g_link_read(p_name) := g_link_sig(p_name);
+        ELSIF g_loaded.EXISTS(p_name) THEN
             RETURN;
-        END IF;
-        IF query_list(p_name, 'filters') IS NULL AND query_list(p_name, 'refs') IS NULL THEN
+        ELSIF query_list(p_name, 'filters') IS NULL AND query_list(p_name, 'refs') IS NULL THEN
             g_loaded(p_name) := TRUE;
+        ELSIF query_list(p_name, 'refs') IS NULL THEN
+            -- Con Data Links: la fila depende solo de los valores actuales del padre. Si no
+            -- cambiaron, la fila leída sigue siendo la misma (evita releer por DB link).
+            l_filters := query_list(p_name, 'filters');
+            FOR i IN 0 .. l_filters.get_size - 1 LOOP
+                l_parent := UPPER(TREAT(l_filters.get(i) AS JSON_OBJECT_T).get_string('p'));
+                l_sig := l_sig || l_parent || '=' || NVL(as_text(value_of(l_parent)), CHR(1)) || CHR(2);
+            END LOOP;
+            IF g_scalar_sig.EXISTS(p_name) AND g_scalar_sig(p_name) = l_sig THEN
+                RETURN;
+            END IF;
+            g_scalar_sig(p_name) := l_sig;
         END IF;
-        l_cursor := open_query(p_name);
-        define_columns(p_name, l_cursor, l_desc, l_count);
-        WHILE NOT l_found AND DBMS_SQL.FETCH_ROWS(l_cursor) > 0 LOOP
+        IF l_linked AND query_list(p_name, 'refs') IS NULL THEN
+            -- La fila padre cambia con cada grupo del detalle: la consulta se lee una sola vez
+            -- (puede ir por DB link) y cada fila padre se busca en memoria.
+            IF NOT g_qcached.EXISTS(p_name) THEN
+                l_cursor := open_query(p_name);
+                define_columns(p_name, l_cursor, l_desc, l_count);
+                WHILE DBMS_SQL.FETCH_ROWS(l_cursor) > 0 LOOP
+                    l_row.DELETE;
+                    read_row(l_cursor, l_desc, l_count, NULL, l_row);
+                    l_all(l_all.COUNT + 1) := l_row;
+                END LOOP;
+                DBMS_SQL.CLOSE_CURSOR(l_cursor);
+                IF l_all.COUNT = 0 THEN                -- sin filas: se conservan los nombres de columna
+                    l_row.DELETE;
+                    FOR i IN 1 .. l_count LOOP
+                        l_row(UPPER(l_desc(i).col_name)) := text_value(NULL);
+                    END LOOP;
+                    l_all(0) := l_row;
+                END IF;
+                g_qrows(p_name) := l_all;
+                g_qcached(p_name) := TRUE;
+            END IF;
             l_row.DELETE;
-            read_row(l_cursor, l_desc, l_count, NULL, l_row);
-            l_found := matches(p_name, l_row);
-        END LOOP;
-        DBMS_SQL.CLOSE_CURSOR(l_cursor);
+            FOR i IN 1 .. g_qrows(p_name).COUNT LOOP
+                EXIT WHEN NOT g_qrows(p_name).EXISTS(i);
+                IF matches_link(p_name, g_qrows(p_name)(i)) THEN
+                    l_row := g_qrows(p_name)(i);
+                    l_found := TRUE;
+                    g_link_pos(p_name) := i;
+                    EXIT;
+                END IF;
+            END LOOP;
+            IF NOT l_found THEN
+                l_key := CASE WHEN g_qrows(p_name).EXISTS(1) THEN g_qrows(p_name)(1).FIRST
+                              WHEN g_qrows(p_name).EXISTS(0) THEN g_qrows(p_name)(0).FIRST END;
+                WHILE l_key IS NOT NULL LOOP
+                    l_row(l_key) := text_value(NULL);
+                    l_key := CASE WHEN g_qrows(p_name).EXISTS(1) THEN g_qrows(p_name)(1).NEXT(l_key)
+                                  ELSE g_qrows(p_name)(0).NEXT(l_key) END;
+                END LOOP;
+            END IF;
+        ELSE
+            l_cursor := open_query(p_name);
+            define_columns(p_name, l_cursor, l_desc, l_count);
+            WHILE NOT l_found AND DBMS_SQL.FETCH_ROWS(l_cursor) > 0 LOOP
+                l_row.DELETE;
+                read_row(l_cursor, l_desc, l_count, NULL, l_row);
+                l_seen := l_seen + 1;
+                l_found := CASE WHEN l_linked THEN matches_link(p_name, l_row) ELSE matches(p_name, l_row) END;
+            END LOOP;
+            IF l_found AND l_linked THEN
+                g_link_pos(p_name) := l_seen;
+            END IF;
+            DBMS_SQL.CLOSE_CURSOR(l_cursor);
+            IF NOT l_found THEN
+                l_row.DELETE;
+                FOR i IN 1 .. l_count LOOP
+                    l_row(UPPER(l_desc(i).col_name)) := text_value(NULL);
+                END LOOP;
+            END IF;
+        END IF;
         IF l_found THEN
             g_empty.DELETE(p_name);
             on_row(p_name, l_row);
         ELSE
             g_empty(p_name) := TRUE;
-            l_row.DELETE;
-            FOR i IN 1 .. l_count LOOP
-                l_row(UPPER(l_desc(i).col_name)) := text_value(NULL);
-            END LOOP;
             remember(p_name, l_row);
         END IF;
         l_key := l_row.FIRST;
@@ -400,6 +566,299 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             IF DBMS_SQL.IS_OPEN(l_cursor) THEN DBMS_SQL.CLOSE_CURSOR(l_cursor); END IF;
             RAISE;
     END load_scalar_query;
+
+    -- Fila actual de una consulta escalar, tal como la dejó load_scalar_query.
+    FUNCTION query_row(p_name IN VARCHAR2) RETURN t_value_map IS
+        l_prefix VARCHAR2(261) := p_name || '.';
+        l_key    VARCHAR2(261) := g_scalars.FIRST;
+        l_row    t_value_map;
+    BEGIN
+        WHILE l_key IS NOT NULL LOOP
+            IF SUBSTR(l_key, 1, LENGTH(l_prefix)) = l_prefix THEN
+                l_row(SUBSTR(l_key, LENGTH(l_prefix) + 1)) := g_scalars(l_key);
+            END IF;
+            l_key := g_scalars.NEXT(l_key);
+        END LOOP;
+        RETURN l_row;
+    END query_row;
+
+    -- Cambió la fila padre: sus fórmulas y los marcadores que ellas asignan se recalculan.
+    PROCEDURE forget_query(p_name IN VARCHAR2) IS
+        l_formulas JSON_ARRAY_T := query_list(p_name, 'formulas');
+        l_names    JSON_KEY_LIST;
+        l_by       JSON_ARRAY_T;
+        l_formula  VARCHAR2(128);
+    BEGIN
+        IF l_formulas IS NOT NULL THEN
+            FOR i IN 0 .. l_formulas.get_size - 1 LOOP
+                g_fresh.DELETE(l_formulas.get_string(i));
+            END LOOP;
+        END IF;
+        IF g_holders IS NULL OR g_formulas IS NULL THEN
+            RETURN;
+        END IF;
+        l_names := g_holders.get_keys;
+        FOR i IN 1 .. l_names.COUNT LOOP
+            l_by := g_holders.get_object(l_names(i)).get_array('by');
+            FOR j IN 0 .. l_by.get_size - 1 LOOP
+                l_formula := l_by.get_string(j);
+                IF has_key(g_formulas, l_formula)
+                   AND g_formulas.get_object(l_formula).get_string('q') = p_name THEN
+                    g_ctx.DELETE(l_names(i));
+                    EXIT;
+                END IF;
+            END LOOP;
+        END LOOP;
+    END forget_query;
+
+    -- Una tabla de detalle recorre su consulta completa (aplana la jerarquía de Reports).
+    -- Cada Data Link de igualdad dice a qué fila padre pertenece la fila de detalle: esa
+    -- fila se vuelve la actual de su consulta (FIELD, fórmulas y totales del grupo padre)
+    -- y, si no existe, la fila de detalle tampoco se imprime, como en Reports.
+    FUNCTION inherit_links(
+        p_query IN VARCHAR2, p_row IN t_value_map, p_depth IN PLS_INTEGER DEFAULT 0
+    ) RETURN BOOLEAN IS
+        l_filters JSON_ARRAY_T := query_list(p_query, 'filters');
+        l_filter  JSON_OBJECT_T;
+        l_col     VARCHAR2(128);
+        l_child   t_value;
+        l_sig     t_text_map;
+        l_vals    t_value_map;
+        l_query   VARCHAR2(128);
+        l_key     VARCHAR2(261);
+        l_next    VARCHAR2(261);
+        l_prefix  VARCHAR2(261);
+    BEGIN
+        IF l_filters IS NULL OR p_depth > 30 THEN
+            RETURN TRUE;
+        END IF;
+        FOR i IN 0 .. l_filters.get_size - 1 LOOP
+            l_filter := TREAT(l_filters.get(i) AS JSON_OBJECT_T);
+            l_col := UPPER(l_filter.get_string('p'));
+            CONTINUE WHEN l_filter.get_string('op') <> 'eq' OR NOT g_owner.EXISTS(l_col);
+            l_child := CASE WHEN p_row.EXISTS(UPPER(l_filter.get_string('c')))
+                            THEN p_row(UPPER(l_filter.get_string('c'))) ELSE text_value(NULL) END;
+            l_vals(g_owner(l_col) || CHR(2) || l_col) := l_child;
+            l_sig(g_owner(l_col)) := CASE WHEN l_sig.EXISTS(g_owner(l_col)) THEN l_sig(g_owner(l_col)) END
+                                     || l_col || '=' || NVL(as_text(l_child), CHR(1)) || CHR(2);
+        END LOOP;
+        l_query := l_sig.FIRST;
+        WHILE l_query IS NOT NULL LOOP
+            IF NOT g_link_sig.EXISTS(l_query) OR g_link_sig(l_query) <> l_sig(l_query) THEN
+                l_prefix := l_query || CHR(2);
+                l_key := g_link_keys.FIRST;
+                WHILE l_key IS NOT NULL LOOP
+                    l_next := g_link_keys.NEXT(l_key);
+                    IF SUBSTR(l_key, 1, LENGTH(l_prefix)) = l_prefix THEN
+                        g_link_keys.DELETE(l_key);
+                    END IF;
+                    l_key := l_next;
+                END LOOP;
+                l_key := l_vals.FIRST;
+                WHILE l_key IS NOT NULL LOOP
+                    IF SUBSTR(l_key, 1, LENGTH(l_prefix)) = l_prefix THEN
+                        g_link_keys(l_key) := l_vals(l_key);
+                        g_ctx(SUBSTR(l_key, LENGTH(l_prefix) + 1)) := l_vals(l_key);
+                    END IF;
+                    l_key := l_vals.NEXT(l_key);
+                END LOOP;
+                g_link_sig(l_query) := l_sig(l_query);
+                forget_query(l_query);
+            END IF;
+            load_scalar_query(l_query);
+            IF g_empty.EXISTS(l_query) THEN
+                RETURN FALSE;                         -- fila de detalle sin fila padre
+            END IF;
+            IF NOT inherit_links(l_query, query_row(l_query), p_depth + 1) THEN
+                RETURN FALSE;
+            END IF;
+            l_query := l_sig.NEXT(l_query);
+        END LOOP;
+        -- Las condiciones distintas de igualdad se comparan con la fila padre ya heredada.
+        FOR i IN 0 .. l_filters.get_size - 1 LOOP
+            l_filter := TREAT(l_filters.get(i) AS JSON_OBJECT_T);
+            l_col := UPPER(l_filter.get_string('p'));
+            CONTINUE WHEN l_filter.get_string('op') = 'eq' OR NOT g_owner.EXISTS(l_col);
+            CONTINUE WHEN NOT l_sig.EXISTS(g_owner(l_col));
+            l_child := CASE WHEN p_row.EXISTS(UPPER(l_filter.get_string('c')))
+                            THEN p_row(UPPER(l_filter.get_string('c'))) ELSE text_value(NULL) END;
+            IF NOT compare(l_child, value_of(l_col), l_filter.get_string('op')) THEN
+                RETURN FALSE;
+            END IF;
+        END LOOP;
+        RETURN TRUE;
+    END inherit_links;
+
+    -- Termina la herencia: los FIELD fuera de la tabla vuelven a leer la primera fila.
+    PROCEDURE end_links IS
+        l_query VARCHAR2(128) := g_link_sig.FIRST;
+    BEGIN
+        WHILE l_query IS NOT NULL LOOP
+            g_loaded.DELETE(l_query);
+            g_scalar_sig.DELETE(l_query);
+            l_query := g_link_sig.NEXT(l_query);
+        END LOOP;
+        g_link_sig.DELETE;
+        g_link_read.DELETE;
+        g_link_keys.DELETE;
+        g_link_pos.DELETE;
+    END end_links;
+
+    -- Ámbito de un total de Reports: una fila de su consulta cuenta si, subiendo por los Data
+    -- Links, coincide con la fila actual del grupo donde el total vuelve a cero (p_reset; NULL
+    -- es REPORT). Los niveles intermedios no se comparan con su fila actual, pero su fila padre
+    -- debe existir: en Reports una fila hija sin padre no se imprime ni se suma.
+    -- p_compare TRUE: compara con la fila actual del grupo p_reset. FALSE: no compara y
+    -- devuelve en p_key los valores que la fila tiene para ese grupo (total agrupado).
+    FUNCTION scope_walk(
+        p_query IN VARCHAR2, p_row IN t_value_map, p_reset IN VARCHAR2,
+        p_compare IN BOOLEAN, p_key OUT VARCHAR2
+    ) RETURN BOOLEAN IS
+        l_query   VARCHAR2(128) := p_query;
+        l_row     t_value_map := p_row;
+        l_next    t_value_map;
+        l_filters JSON_ARRAY_T;
+        l_filter  JSON_OBJECT_T;
+        l_col     VARCHAR2(128);
+        l_parent  VARCHAR2(128);
+        l_child   t_value;
+        l_cols    VARCHAR2(4000);
+        l_key     VARCHAR2(4000);
+        l_set     VARCHAR2(4300);
+        l_cursor  INTEGER;
+        l_desc    DBMS_SQL.DESC_TAB3;
+        l_count   INTEGER;
+        l_prow    t_value_map;
+        l_pkey    VARCHAR2(4000);
+        l_name    VARCHAR2(128);
+        l_pos     PLS_INTEGER;
+        l_ignore  VARCHAR2(4000);
+    BEGIN
+        p_key := NULL;
+        FOR l_level IN 1 .. 30 LOOP
+            EXIT WHEN l_query = p_reset;
+            l_filters := query_list(l_query, 'filters');
+            EXIT WHEN l_filters IS NULL;
+            l_next.DELETE;
+            l_parent := NULL;
+            l_cols := NULL;
+            l_key := NULL;
+            FOR i IN 0 .. l_filters.get_size - 1 LOOP
+                l_filter := TREAT(l_filters.get(i) AS JSON_OBJECT_T);
+                l_col := UPPER(l_filter.get_string('p'));
+                CONTINUE WHEN NOT g_owner.EXISTS(l_col);
+                l_child := CASE WHEN l_row.EXISTS(UPPER(l_filter.get_string('c')))
+                                THEN l_row(UPPER(l_filter.get_string('c'))) ELSE text_value(NULL) END;
+                IF p_reset IS NOT NULL AND g_owner(l_col) = p_reset THEN
+                    IF NOT p_compare THEN
+                        p_key := p_key || NVL(as_text(l_child), CHR(1)) || CHR(2);
+                    ELSIF NOT compare(l_child, value_of(l_col), l_filter.get_string('op')) THEN
+                        RETURN FALSE;
+                    END IF;
+                    l_parent := p_reset;
+                ELSIF l_filter.get_string('op') = 'eq' THEN
+                    l_next(l_col) := l_child;
+                    l_parent := NVL(l_parent, g_owner(l_col));
+                    l_cols := l_cols || l_col || ',';
+                    l_key := l_key || NVL(as_text(l_child), CHR(1)) || CHR(2);
+                END IF;
+            END LOOP;
+            EXIT WHEN l_parent IS NULL OR l_parent = p_reset;
+            -- Claves de las filas padre que pertenecen al reporte: se leen una sola vez.
+            l_set := l_parent || CHR(3) || l_cols;
+            IF NOT g_keysets.EXISTS(l_set) THEN
+                g_keysets(l_set) := TRUE;
+                l_cursor := open_query(l_parent);
+                define_columns(l_parent, l_cursor, l_desc, l_count);
+                WHILE DBMS_SQL.FETCH_ROWS(l_cursor) > 0 LOOP
+                    l_prow.DELETE;
+                    read_row(l_cursor, l_desc, l_count, NULL, l_prow);
+                    IF scope_walk(l_parent, l_prow, NULL, TRUE, l_ignore) THEN
+                        l_pkey := NULL;
+                        l_pos := 1;
+                        WHILE l_pos <= LENGTH(l_cols) LOOP
+                            l_name := SUBSTR(l_cols, l_pos, INSTR(l_cols, ',', l_pos) - l_pos);
+                            l_pkey := l_pkey || NVL(CASE WHEN l_prow.EXISTS(l_name) THEN as_text(l_prow(l_name)) END,
+                                                    CHR(1)) || CHR(2);
+                            l_pos := INSTR(l_cols, ',', l_pos) + 1;
+                        END LOOP;
+                        g_keysets(l_set || CHR(3) || l_pkey) := TRUE;
+                    END IF;
+                END LOOP;
+                DBMS_SQL.CLOSE_CURSOR(l_cursor);
+            END IF;
+            IF NOT g_keysets.EXISTS(l_set || CHR(3) || l_key) THEN
+                RETURN FALSE;                         -- fila sin fila padre
+            END IF;
+            IF p_reset IS NULL THEN
+                RETURN TRUE;                          -- la fila padre ya se validó hasta la raíz
+            END IF;
+            l_query := l_parent;
+            l_row := l_next;
+        END LOOP;
+        RETURN TRUE;
+    EXCEPTION
+        WHEN OTHERS THEN
+            IF DBMS_SQL.IS_OPEN(l_cursor) THEN DBMS_SQL.CLOSE_CURSOR(l_cursor); END IF;
+            RAISE;
+    END scope_walk;
+
+    FUNCTION in_scope(p_query IN VARCHAR2, p_row IN t_value_map, p_reset IN VARCHAR2) RETURN BOOLEAN IS
+        l_ignore VARCHAR2(4000);
+    BEGIN
+        RETURN scope_walk(p_query, p_row, p_reset, TRUE, l_ignore);
+    END in_scope;
+
+    -- Columnas del grupo p_reset con las que se agrupa un total ('#': condición distinta de =,
+    -- se calcula fila padre por fila padre; ',': sin columnas, un solo grupo).
+    FUNCTION scope_cols(p_query IN VARCHAR2, p_reset IN VARCHAR2) RETURN VARCHAR2 IS
+        l_query   VARCHAR2(128) := p_query;
+        l_filters JSON_ARRAY_T;
+        l_filter  JSON_OBJECT_T;
+        l_col     VARCHAR2(128);
+        l_parent  VARCHAR2(128);
+        l_cols    VARCHAR2(4000);
+    BEGIN
+        FOR l_level IN 1 .. 30 LOOP
+            EXIT WHEN l_query = p_reset;
+            l_filters := query_list(l_query, 'filters');
+            EXIT WHEN l_filters IS NULL;
+            l_parent := NULL;
+            FOR i IN 0 .. l_filters.get_size - 1 LOOP
+                l_filter := TREAT(l_filters.get(i) AS JSON_OBJECT_T);
+                l_col := UPPER(l_filter.get_string('p'));
+                CONTINUE WHEN NOT g_owner.EXISTS(l_col);
+                IF p_reset IS NOT NULL AND g_owner(l_col) = p_reset THEN
+                    IF l_filter.get_string('op') <> 'eq' THEN
+                        RETURN '#';
+                    END IF;
+                    l_cols := l_cols || l_col || ',';
+                    l_parent := p_reset;
+                ELSIF l_filter.get_string('op') = 'eq' THEN
+                    l_parent := NVL(l_parent, g_owner(l_col));
+                END IF;
+            END LOOP;
+            EXIT WHEN l_parent IS NULL OR l_parent = p_reset;
+            l_query := l_parent;
+        END LOOP;
+        RETURN NVL(l_cols, ',');
+    END scope_cols;
+
+    -- Valores actuales de las columnas de un grupo (misma forma que la clave de scope_walk).
+    FUNCTION current_key(p_cols IN VARCHAR2) RETURN VARCHAR2 IS
+        l_key  VARCHAR2(4000);
+        l_pos  PLS_INTEGER := 1;
+        l_name VARCHAR2(128);
+    BEGIN
+        WHILE l_pos <= LENGTH(p_cols) LOOP
+            l_name := SUBSTR(p_cols, l_pos, INSTR(p_cols, ',', l_pos) - l_pos);
+            IF l_name IS NOT NULL THEN
+                l_key := l_key || NVL(as_text(value_of(l_name)), CHR(1)) || CHR(2);
+            END IF;
+            l_pos := INSTR(p_cols, ',', l_pos) + 1;
+        END LOOP;
+        RETURN l_key;
+    END current_key;
 
     -- Fórmula convertida: función pública del package del reporte.
     FUNCTION eval_formula(p_name IN VARCHAR2) RETURN t_value IS
@@ -483,13 +942,97 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         RETURN l;
     END accumulated;
 
+    -- Totales con ámbito de una consulta: una sola lectura que acumula cada total por la
+    -- fila del grupo donde vuelve a cero, en vez de releer la consulta por cada grupo.
+    PROCEDURE build_scoped(p_query IN VARCHAR2) IS
+        l_names  JSON_KEY_LIST;
+        l_def    JSON_OBJECT_T;
+        l_list   t_keys;
+        l_reset  t_keys;
+        l_source t_keys;
+        l_fn     t_keys;
+        l_cols   VARCHAR2(4000);
+        l_rkeys  t_text_map;
+        l_rkey   VARCHAR2(4000);
+        l_akey   VARCHAR2(4300);
+        l_state  t_acc_state;
+        l_value  t_value;
+        l_row    t_value_map := g_row;
+        l_ctx    t_value_map := g_ctx;
+        l_fresh  t_flag_map  := g_fresh;
+        l_cursor INTEGER;
+        l_desc   DBMS_SQL.DESC_TAB3;
+        l_count  INTEGER;
+        l_ok     BOOLEAN;
+        c_orphan CONSTANT VARCHAR2(1) := CHR(0);
+        l_none   t_value;
+    BEGIN
+        g_sumbuilt(p_query) := TRUE;
+        IF g_summaries IS NULL THEN
+            RETURN;
+        END IF;
+        l_names := g_summaries.get_keys;
+        FOR i IN 1 .. l_names.COUNT LOOP
+            l_def := g_summaries.get_object(l_names(i));
+            CONTINUE WHEN l_def.get_string('q') <> p_query OR NOT l_def.has('rq');
+            l_cols := scope_cols(p_query, l_def.get_string('rq'));
+            CONTINUE WHEN l_cols = '#';
+            g_sumcols(l_names(i)) := l_cols;
+            l_list(l_list.COUNT + 1) := l_names(i);
+            l_reset(l_list.COUNT) := l_def.get_string('rq');
+            l_source(l_list.COUNT) := l_def.get_string('s');
+            l_fn(l_list.COUNT) := l_def.get_string('f');
+        END LOOP;
+        IF l_list.COUNT = 0 THEN
+            RETURN;
+        END IF;
+        progress('totales ' || p_query);
+        l_cursor := open_query(p_query);
+        define_columns(p_query, l_cursor, l_desc, l_count);
+        WHILE DBMS_SQL.FETCH_ROWS(l_cursor) > 0 LOOP
+            g_row.DELETE;
+            read_row(l_cursor, l_desc, l_count, NULL, g_row);
+            remember(p_query, g_row);
+            CONTINUE WHEN NOT matches_rdf_row(p_query);
+            l_rkeys.DELETE;
+            FOR i IN 1 .. l_list.COUNT LOOP
+                l_rkey := NVL(l_reset(i), CHR(1));
+                IF NOT l_rkeys.EXISTS(l_rkey) THEN
+                    l_ok := scope_walk(p_query, g_row, l_reset(i), FALSE, l_akey);
+                    l_rkeys(l_rkey) := CASE WHEN l_ok THEN NVL(l_akey, CHR(2)) ELSE c_orphan END;
+                END IF;
+                CONTINUE WHEN l_rkeys(l_rkey) = c_orphan;
+                l_akey := l_list(i) || CHR(3) || l_rkeys(l_rkey);
+                IF g_sumaccs.EXISTS(l_akey) THEN
+                    l_state := g_sumaccs(l_akey);
+                ELSE
+                    l_state.total := 0; l_state.rows := 0; l_state.result := l_none;
+                END IF;
+                l_value := value_of(l_source(i));
+                accumulate(l_fn(i), l_value, l_state.total, l_state.rows, l_state.result);
+                g_sumaccs(l_akey) := l_state;
+            END LOOP;
+        END LOOP;
+        DBMS_SQL.CLOSE_CURSOR(l_cursor);
+        g_row := l_row; g_ctx := l_ctx; g_fresh := l_fresh;
+    EXCEPTION
+        WHEN OTHERS THEN
+            IF DBMS_SQL.IS_OPEN(l_cursor) THEN DBMS_SQL.CLOSE_CURSOR(l_cursor); END IF;
+            g_row := l_row; g_ctx := l_ctx; g_fresh := l_fresh;
+            RAISE;
+    END build_scoped;
+
     -- Total de Reports (CS_): recorre su consulta (respetando los Data Links).
     FUNCTION summary(p_name IN VARCHAR2) RETURN t_value IS
         l_def    JSON_OBJECT_T := g_summaries.get_object(p_name);
         l_query  VARCHAR2(128) := l_def.get_string('q');
         l_source VARCHAR2(128) := l_def.get_string('s');
         l_fn     VARCHAR2(30)  := l_def.get_string('f');
-        l_cache  BOOLEAN := query_list(l_query, 'filters') IS NULL AND query_list(l_query, 'refs') IS NULL;
+        l_scoped BOOLEAN := l_def.has('rq');           -- ámbito: grupo donde el total vuelve a cero
+        l_reset  VARCHAR2(128) := CASE WHEN l_def.has('rq') THEN l_def.get_string('rq') END;
+        l_cache  BOOLEAN := query_list(l_query, 'refs') IS NULL
+                            AND (query_list(l_query, 'filters') IS NULL OR (l_scoped AND l_reset IS NULL));
+        l_ckey   VARCHAR2(4300);
         l_row    t_value_map := g_row;
         l_ctx    t_value_map := g_ctx;
         l_fresh  t_flag_map  := g_fresh;
@@ -500,16 +1043,37 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         l_result t_value;
         l_total  NUMBER := 0;
         l_rows   PLS_INTEGER := 0;
+        l_empty  t_value;
     BEGIN
-        IF l_cache AND g_sumcache.EXISTS(p_name) THEN
-            RETURN g_sumcache(p_name);
+        IF l_scoped AND query_list(l_query, 'refs') IS NULL THEN
+            IF NOT g_sumbuilt.EXISTS(l_query) THEN
+                build_scoped(l_query);
+            END IF;
+            IF g_sumcols.EXISTS(p_name) THEN
+                l_ckey := p_name || CHR(3) || NVL(current_key(g_sumcols(p_name)), CHR(2));
+                IF g_sumaccs.EXISTS(l_ckey) THEN
+                    RETURN accumulated(l_fn, g_sumaccs(l_ckey).total, g_sumaccs(l_ckey).rows,
+                                       g_sumaccs(l_ckey).result);
+                END IF;
+                RETURN accumulated(l_fn, 0, 0, l_empty);   -- grupo sin filas
+            END IF;
+            l_ckey := NULL;
+        END IF;
+        IF l_cache THEN
+            l_ckey := p_name;
+        ELSIF l_scoped AND query_list(l_query, 'refs') IS NULL AND g_link_sig.EXISTS(l_reset) THEN
+            -- Total de un grupo padre heredado: el mismo para todas sus filas de detalle.
+            l_ckey := p_name || CHR(3) || l_reset || CHR(3) || g_link_sig(l_reset);
+        END IF;
+        IF l_ckey IS NOT NULL AND g_sumcache.EXISTS(l_ckey) THEN
+            RETURN g_sumcache(l_ckey);
         END IF;
         l_cursor := open_query(l_query);
         define_columns(l_query, l_cursor, l_desc, l_count);
         WHILE DBMS_SQL.FETCH_ROWS(l_cursor) > 0 LOOP
             g_row.DELETE;
             read_row(l_cursor, l_desc, l_count, NULL, g_row);
-            IF matches(l_query, g_row) THEN
+            IF CASE WHEN l_scoped THEN in_scope(l_query, g_row, l_reset) ELSE matches(l_query, g_row) END THEN
                 remember(l_query, g_row);
                 IF matches_rdf_row(l_query) THEN
                     l_value := value_of(l_source);
@@ -520,8 +1084,8 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         DBMS_SQL.CLOSE_CURSOR(l_cursor);
         g_row := l_row; g_ctx := l_ctx; g_fresh := l_fresh;
         l_result := accumulated(l_fn, l_total, l_rows, l_result);
-        IF l_cache THEN
-            g_sumcache(p_name) := l_result;
+        IF l_ckey IS NOT NULL THEN
+            g_sumcache(l_ckey) := l_result;
         END IF;
         RETURN l_result;
     EXCEPTION
@@ -552,12 +1116,14 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             RETURN summary(l_name);
         END IF;
         IF has_key(g_holders, l_name) THEN
-            IF NOT g_ctx.EXISTS(l_name) THEN       -- aún sin asignar: se calculan las fórmulas que lo asignan
-                l_by := g_holders.get_object(l_name).get_array('by');
-                FOR i IN 0 .. l_by.get_size - 1 LOOP
+            -- Las fórmulas que lo asignan y aún no se calcularon para la fila actual se ejecutan
+            -- ahora (TOT_MES := ... en SRW.DO_SQL); si no lo asignan, conserva su valor anterior.
+            l_by := g_holders.get_object(l_name).get_array('by');
+            FOR i IN 0 .. l_by.get_size - 1 LOOP
+                IF NOT g_fresh.EXISTS(l_by.get_string(i)) THEN
                     l_ignore := value_of(l_by.get_string(i));
-                END LOOP;
-            END IF;
+                END IF;
+            END LOOP;
             IF g_ctx.EXISTS(l_name) THEN
                 RETURN g_ctx(l_name);
             END IF;
@@ -611,6 +1177,12 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         g_ctx(UPPER(p_name)) := l;
     END set_dat;
 
+    -- Fórmula, total o marcador de posición: value_of lo calcula y carga solo lo que use.
+    FUNCTION is_computed(p_name IN VARCHAR2) RETURN BOOLEAN IS
+    BEGIN
+        RETURN has_key(g_formulas, p_name) OR has_key(g_summaries, p_name) OR has_key(g_holders, p_name);
+    END is_computed;
+
     -- Sustituye las marcas {{...}} de un texto.
     FUNCTION resolve(p_text IN VARCHAR2) RETURN VARCHAR2 IS
         l_result VARCHAR2(32767);
@@ -622,6 +1194,8 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         l_bar    PLS_INTEGER;
         l_name   VARCHAR2(261);
         l_dot    PLS_INTEGER;
+        l_count  NUMBER;
+        l_calc   t_value;
     BEGIN
         IF p_text IS NULL OR INSTR(p_text, '{{') = 0 THEN
             RETURN p_text;
@@ -651,16 +1225,17 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             ELSIF l_token LIKE 'FIELD:%' THEN
                 l_name := SUBSTR(l_token, 7);
                 l_dot := INSTR(l_name, '.');
-                IF l_dot > 0 THEN
+                IF l_dot > 0 AND NOT is_computed(SUBSTR(l_name, l_dot + 1)) THEN
                     load_scalar_query(SUBSTR(l_name, 1, l_dot - 1));
                 END IF;
                 -- Sin la columna en la consulta: fórmula, total o marcador de posición de Reports.
-                l_result := l_result || fmt(CASE WHEN g_scalars.EXISTS(l_name) THEN g_scalars(l_name)
-                                                 ELSE value_of(SUBSTR(l_name, l_dot + 1)) END, l_mask);
+                l_result := l_result || fmt(null_default(SUBSTR(l_name, l_dot + 1),
+                                                CASE WHEN g_scalars.EXISTS(l_name) THEN g_scalars(l_name)
+                                                     ELSE value_of(SUBSTR(l_name, l_dot + 1)) END), l_mask);
             ELSIF l_token LIKE 'LABEL:%' THEN
                 l_name := SUBSTR(l_token, 7);
                 l_dot := INSTR(l_name, '.');
-                IF l_dot > 0 THEN
+                IF l_dot > 0 AND NOT is_computed(SUBSTR(l_name, l_dot + 1)) THEN
                     load_scalar_query(SUBSTR(l_name, 1, l_dot - 1));
                 END IF;
                 IF TRIM(fmt(CASE WHEN g_scalars.EXISTS(l_name) THEN g_scalars(l_name)
@@ -669,11 +1244,26 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                 END IF;
             ELSIF l_token LIKE 'COLUMN:%' THEN
                 l_name := SUBSTR(l_token, 8);
-                l_result := l_result || fmt(value_of(SUBSTR(l_name, INSTR(l_name, '.') + 1)), l_mask);
+                l_result := l_result || fmt(null_default(SUBSTR(l_name, INSTR(l_name, '.') + 1),
+                                                value_of(SUBSTR(l_name, INSTR(l_name, '.') + 1))), l_mask);
             ELSIF l_token LIKE 'SUM:%' THEN
                 l_name := SUBSTR(SUBSTR(l_token, 5), INSTR(SUBSTR(l_token, 5), '.') + 1);
-                l_result := l_result || fmt(CASE WHEN g_sums.EXISTS(l_name) THEN g_sums(l_name)
-                                                 ELSE value_of(l_name) END, l_mask);
+                l_result := l_result || fmt(null_default(l_name, CASE WHEN g_sums.EXISTS(l_name) THEN g_sums(l_name)
+                                                                      ELSE value_of(l_name) END), l_mask);
+            ELSIF l_token LIKE 'AVG:%' OR l_token LIKE 'COUNT:%' THEN
+                -- Promedio y conteo de los valores no nulos de la columna, con el mismo ámbito
+                -- que {{SUM:}}: la tabla, el grupo que se abre o el grupo que se cierra.
+                l_name := SUBSTR(l_token, INSTR(l_token, ':') + 1);
+                l_name := SUBSTR(l_name, INSTR(l_name, '.') + 1);
+                l_count := CASE WHEN g_sums.EXISTS(l_name || c_cnt) THEN g_sums(l_name || c_cnt).n ELSE 0 END;
+                l_calc.kind := 'N';
+                IF l_token LIKE 'COUNT:%' THEN
+                    l_calc.n := NVL(l_count, 0);
+                    l_result := l_result || fmt(l_calc, l_mask);
+                ELSE
+                    l_calc.n := CASE WHEN l_count > 0 AND g_sums.EXISTS(l_name) THEN g_sums(l_name).n / l_count END;
+                    l_result := l_result || fmt(null_default(l_name, l_calc), l_mask);
+                END IF;
             ELSE
                 RAISE_APPLICATION_ERROR(-20733, 'RPT_LAYOUT: marca desconocida {{' || l_token || '}}.');
             END IF;
@@ -715,7 +1305,12 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         l_h           NUMBER;
         l_x           NUMBER;
         l_w           NUMBER := 0;
-        l_limit       NUMBER := GREATEST(NVL(p_w, 0), 0.1);
+        -- Sangría de Word (mm): antes del texto, después del texto y de la primera línea.
+        l_li          NUMBER := CASE WHEN p_para.has('li') THEN p_para.get_number('li') ELSE 0 END;
+        l_ri          NUMBER := CASE WHEN p_para.has('ri') THEN p_para.get_number('ri') ELSE 0 END;
+        l_fi          NUMBER := CASE WHEN p_para.has('fi') THEN p_para.get_number('fi') ELSE 0 END;
+        l_first       BOOLEAN := TRUE;
+        l_limit       NUMBER := GREATEST(NVL(p_w, 0) - l_li - l_ri - l_fi, 0.1);
         l_text        VARCHAR2(32767);
         l_piece       VARCHAR2(32767);
         l_pending     VARCHAR2(32767);
@@ -726,6 +1321,8 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         l_gap_w       NUMBER;
         l_piece_w     NUMBER;
         l_full        BOOLEAN;
+        l_visible     BOOLEAN := FALSE;
+        l_markers     BOOLEAN := FALSE;
 
         FUNCTION width_of(p_run IN JSON_OBJECT_T, p_text IN VARCHAR2) RETURN NUMBER IS
         BEGIN
@@ -754,9 +1351,9 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         BEGIN
             IF p_draw AND l_count > 0 THEN
                 l_x := CASE p_para.get_string('al')
-                    WHEN 'R' THEN p_x + p_w - l_w
-                    WHEN 'C' THEN p_x + (p_w - l_w) / 2
-                    ELSE p_x
+                    WHEN 'R' THEN p_x + p_w - l_ri - l_w
+                    WHEN 'C' THEN p_x + l_li + CASE WHEN l_first THEN l_fi ELSE 0 END + (l_limit - l_w) / 2
+                    ELSE p_x + l_li + CASE WHEN l_first THEN l_fi ELSE 0 END
                 END;
                 FOR j IN 1 .. l_count LOOP
                     l_part := TREAT(l_line.get(l_fragments(j).run_index) AS JSON_OBJECT_T);
@@ -781,8 +1378,32 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             l_fragments.DELETE;
             l_count := 0;
             l_w := 0;
+            IF l_first THEN                            -- la sangría de primera línea ya se usó
+                l_first := FALSE;
+                l_limit := GREATEST(NVL(p_w, 0) - l_li - l_ri, 0.1);
+            END IF;
         END finish_line;
     BEGIN
+        -- Un párrafo de solo marcadores que quedan vacíos no ocupa alto (un campo sin dato no
+        -- deja un hueco). Un párrafo en blanco del Word, en cambio, es un espacio a propósito
+        -- (por ejemplo entre dos tablas) y conserva su alto.
+        FOR i IN 0 .. l_lines.get_size - 1 LOOP
+            l_line := TREAT(l_lines.get(i) AS JSON_ARRAY_T);
+            FOR j IN 0 .. l_line.get_size - 1 LOOP
+                l_run := TREAT(l_line.get(j) AS JSON_OBJECT_T);
+                IF INSTR(l_run.get_string('t'), '{{') > 0 THEN
+                    l_markers := TRUE;
+                END IF;
+                IF TRIM(resolve(l_run.get_string('t'))) IS NOT NULL THEN
+                    l_visible := TRUE;
+                    EXIT;
+                END IF;
+            END LOOP;
+            EXIT WHEN l_visible;
+        END LOOP;
+        IF NOT l_visible AND l_markers THEN
+            RETURN 0;
+        END IF;
         FOR i IN 0 .. l_lines.get_size - 1 LOOP
             l_line := TREAT(l_lines.get(i) AS JSON_ARRAY_T);
             l_h := line_height(l_line, p_para.get_number('es'));
@@ -890,8 +1511,9 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
 
     PROCEDURE border(p_spec IN JSON_ARRAY_T, p_x1 IN NUMBER, p_y1 IN NUMBER, p_x2 IN NUMBER, p_y2 IN NUMBER) IS
     BEGIN
-        IF p_spec IS NOT NULL AND p_spec.get_size = 2 THEN
-            rpt_pdf.line(p_x1, p_y1, p_x2, p_y2, p_spec.get_number(0), p_spec.get_string(1));
+        IF p_spec IS NOT NULL AND p_spec.get_size IN (2, 3) THEN
+            rpt_pdf.line(p_x1, p_y1, p_x2, p_y2, p_spec.get_number(0), p_spec.get_string(1),
+                         CASE WHEN p_spec.get_size = 3 THEN p_spec.get_string(2) ELSE 'single' END);
         END IF;
     END border;
 
@@ -970,11 +1592,23 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     END table_row;
 
     -- ------------------------------------------------------------ flujo del cuerpo
+    -- Una columna puede paginar sobre hojas que otra columna ya creó.
+    -- Nunca anexar una hoja nueva si la siguiente ya existe.
+    PROCEDURE next_flow_page IS
+        l_next PLS_INTEGER := rpt_pdf.current_page + 1;
+    BEGIN
+        IF l_next <= rpt_pdf.page_count THEN
+            rpt_pdf.set_page(l_next);
+        ELSE
+            rpt_pdf.new_page;
+        END IF;
+        g_y := g_top;
+    END next_flow_page;
+
     PROCEDURE ensure(p_height IN NUMBER) IS
     BEGIN
         IF g_y + p_height > g_limit AND g_y > g_top + 0.01 THEN
-            rpt_pdf.new_page;
-            g_y := g_top;
+            next_flow_page;
         END IF;
     END ensure;
 
@@ -1136,6 +1770,39 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
 
     -- Cada lista exige al menos una columna distinta de cero; todas las listas
     -- deben cumplirse. La fila oculta conserva su aporte a los totales.
+    PROCEDURE cache_query_rows(p_name IN VARCHAR2) IS
+        l_cursor INTEGER;
+        l_desc   DBMS_SQL.DESC_TAB3;
+        l_count  INTEGER;
+        l_row    t_value_map;
+        l_all    t_rows;
+    BEGIN
+        IF g_qcached.EXISTS(p_name) THEN
+            RETURN;
+        END IF;
+        l_cursor := open_query(p_name);
+        define_columns(p_name, l_cursor, l_desc, l_count);
+        WHILE DBMS_SQL.FETCH_ROWS(l_cursor) > 0 LOOP
+            l_row.DELETE;
+            read_row(l_cursor, l_desc, l_count, NULL, l_row);
+            l_all(l_all.COUNT + 1) := l_row;
+        END LOOP;
+        DBMS_SQL.CLOSE_CURSOR(l_cursor);
+        IF l_all.COUNT = 0 THEN                    -- sin filas: se conservan los nombres de columna
+            l_row.DELETE;
+            FOR i IN 1 .. l_count LOOP
+                l_row(UPPER(l_desc(i).col_name)) := text_value(NULL);
+            END LOOP;
+            l_all(0) := l_row;
+        END IF;
+        g_qrows(p_name) := l_all;
+        g_qcached(p_name) := TRUE;
+    EXCEPTION
+        WHEN OTHERS THEN
+            IF DBMS_SQL.IS_OPEN(l_cursor) THEN DBMS_SQL.CLOSE_CURSOR(l_cursor); END IF;
+            RAISE;
+    END cache_query_rows;
+
     FUNCTION visible_row(p_rules IN JSON_ARRAY_T, p_row IN t_value_map) RETURN BOOLEAN IS
         l_group JSON_ARRAY_T;
         l_name  VARCHAR2(128);
@@ -1147,10 +1814,14 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             l_any := FALSE;
             FOR j IN 0 .. l_group.get_size - 1 LOOP
                 l_name := UPPER(l_group.get_string(j));
-                IF p_row.EXISTS(l_name) AND NVL(as_number(p_row(l_name)), 0) <> 0 THEN
-                    l_any := TRUE;
-                    EXIT;
+                IF p_row.EXISTS(l_name) THEN
+                    l_any := NVL(as_number(p_row(l_name)), 0) <> 0;
+                ELSIF has_key(g_summaries, l_name) OR has_key(g_holders, l_name) OR has_key(g_formulas, l_name) THEN
+                    -- Disparador de Reports sobre un total de otra consulta (CS_SUMA1 de Q1 en
+                    -- el marco de Q0): no es columna de la fila, se calcula para la fila actual.
+                    l_any := NVL(as_number(value_of(l_name)), 0) <> 0;
                 END IF;
+                EXIT WHEN l_any;
             END LOOP;
             IF NOT l_any THEN RETURN FALSE; END IF;
         END LOOP;
@@ -1164,7 +1835,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     BEGIN
         l_h := l_h + p_follow_height;              -- grupo, títulos y primer detalle viajan juntos
         IF g_y + l_h > g_limit AND g_y > g_top + 0.01 THEN
-            rpt_pdf.new_page;
+            next_flow_page;
             g_y := g_top;
             draw_rows(p_table, p_header);
         END IF;
@@ -1182,6 +1853,10 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         l_body   JSON_OBJECT_T := p_table.get_object('bd');
         l_footer JSON_ARRAY_T  := p_table.get_array('ft');
         l_gfooter JSON_OBJECT_T := CASE WHEN p_table.has('gf') THEN p_table.get_object('gf') END;
+        l_gfooters JSON_ARRAY_T := CASE WHEN p_table.has('gfs') THEN p_table.get_array('gfs') ELSE JSON_ARRAY_T() END;
+        l_gfooter_def JSON_OBJECT_T;
+        l_gbottom JSON_OBJECT_T;
+        l_before_bottom JSON_OBJECT_T;
         l_sums   JSON_ARRAY_T  := p_table.get_array('sm');
         l_query  VARCHAR2(128) := p_table.get_string('q');
         l_hide   BOOLEAN := p_table.has('he');
@@ -1219,10 +1894,54 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         l_cells  JSON_ARRAY_T;
         l_cell   JSON_OBJECT_T;
         l_cluster JSON_ARRAY_T;
-
+        l_first_group PLS_INTEGER;
+        l_group_start PLS_INTEGER;
+        l_first_keys JSON_ARRAY_T;
+        l_footer_h NUMBER;
+        l_linked BOOLEAN;
+        l_fetched PLS_INTEGER := 0;
+        -- Orden de Reports: los marcos anidados recorren las filas de cada consulta padre en el
+        -- orden de su SQL y, dentro de cada una, las del detalle. La tabla lee el detalle de una
+        -- vez, así que se ordena por la posición de sus filas padre (de la raíz hacia abajo).
+        l_chain   t_keys;
+        l_sortkey t_keys;
+        l_ph_row  JSON_OBJECT_T;                       -- fila de grupo con {{SHOW_EMPTY}}
+        l_ph_q    VARCHAR2(128);
+        l_ph_have t_big_flags;
+        l_ph_vals t_value_map;
+        l_ph_link JSON_ARRAY_T;
+        l_ph_f    JSON_OBJECT_T;
+        l_ph_key  VARCHAR2(4300);
+        l_order   t_pos_map;
+        l_sorted  t_rows;
+        l_sflags  t_row_flags;
+        l_okey    VARCHAR2(128);
+        l_cq      VARCHAR2(128);
+        l_cp      VARCHAR2(128);
+        l_cfilters JSON_ARRAY_T;
+        l_cfilter JSON_OBJECT_T;
         -- Datos de la fila recién leída (en g_row): fórmulas, acumulados y totales.
+        -- Suma p_amount al total de la tabla y a los subtotales de cada grupo y cierre.
+        PROCEDURE add_total(p_key IN VARCHAR2, p_amount IN NUMBER) IS
+            l_akey VARCHAR2(4000);
+        BEGIN
+            g_sums(p_key).n := NVL(g_sums(p_key).n, 0) + p_amount;
+            IF NOT l_buffer THEN RETURN; END IF;
+            FOR j IN 0 .. l_groups.get_size - 1 LOOP
+                l_akey := j || CHR(2) || p_key || CHR(2)
+                          || group_key(g_row, TREAT(l_groups.get(j) AS JSON_OBJECT_T).get_array('g'));
+                l_gsums(l_akey) := CASE WHEN l_gsums.EXISTS(l_akey) THEN l_gsums(l_akey) ELSE 0 END + p_amount;
+            END LOOP;
+            FOR f IN 0 .. l_gfooters.get_size - 1 LOOP
+                l_akey := 'F' || f || CHR(2) || p_key || CHR(2)
+                          || group_key(g_row, TREAT(l_gfooters.get(f) AS JSON_OBJECT_T).get_array('g'));
+                l_gsums(l_akey) := CASE WHEN l_gsums.EXISTS(l_akey) THEN l_gsums(l_akey) ELSE 0 END + p_amount;
+            END LOOP;
+        END add_total;
+
         PROCEDURE take_row IS
             l_holder JSON_KEY_LIST;
+            l_footer_def JSON_OBJECT_T;
         BEGIN
             IF g_holders IS NOT NULL THEN            -- marcadores de posición asignados en esta fila
                 l_holder := g_holders.get_keys;
@@ -1243,44 +1962,69 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             END LOOP;
             FOR i IN 0 .. l_sums.get_size - 1 LOOP
                 l_key := UPPER(l_sums.get_string(i));
-                IF g_sums.EXISTS(l_key) AND g_row.EXISTS(l_key) AND g_row(l_key).kind = 'N' THEN
-                    g_sums(l_key).n := g_sums(l_key).n + NVL(g_row(l_key).n, 0);
-                    IF l_buffer THEN
-                        FOR j IN 0 .. l_groups.get_size - 1 LOOP
-                            l_gkey := j || CHR(2) || l_key || CHR(2)
-                                      || group_key(g_row, TREAT(l_groups.get(j) AS JSON_OBJECT_T).get_array('g'));
-                            l_gsums(l_gkey) := CASE WHEN l_gsums.EXISTS(l_gkey) THEN l_gsums(l_gkey) ELSE 0 END
-                                               + NVL(g_row(l_key).n, 0);
-                        END LOOP;
-                        IF l_gfooter IS NOT NULL THEN
-                            l_gkey := 'F' || CHR(2) || l_key || CHR(2)
-                                      || group_key(g_row, l_gfooter.get_array('g'));
-                            l_gsums(l_gkey) := CASE WHEN l_gsums.EXISTS(l_gkey) THEN l_gsums(l_gkey) ELSE 0 END
-                                               + NVL(g_row(l_key).n, 0);
-                        END IF;
-                    END IF;
+                IF g_sums.EXISTS(l_key) AND g_row.EXISTS(l_key) THEN
+                    add_total(l_key, CASE WHEN g_row(l_key).kind = 'N' THEN NVL(g_row(l_key).n, 0) ELSE 0 END);
+                    add_total(l_key || c_cnt, CASE WHEN value_is_null(g_row(l_key)) THEN 0 ELSE 1 END);
                 END IF;
             END LOOP;
         END take_row;
     BEGIN
+        IF l_gfooter IS NOT NULL THEN
+            l_gfooters.append(l_gfooter);
+        END IF;
+        IF l_gfooter IS NOT NULL AND l_gfooter.has('tb') THEN
+            l_gbottom := l_gfooter.get_object('tb');
+        END IF;
+        IF l_gfooter IS NOT NULL AND l_gfooter.has('before_bottom') THEN
+            l_before_bottom := l_gfooter.get_object('before_bottom');
+        END IF;
+        -- Filas de ancho completo inmediatamente anteriores al primer grupo:
+        -- acompañan ese encabezado en cada ruptura, sin depender de sus caracteres.
         FOR i IN 0 .. l_all.get_size - 1 LOOP
             l_row := TREAT(l_all.get(i) AS JSON_OBJECT_T);
+            IF l_row.has('g') THEN
+                l_first_group := i;
+                l_group_start := i;
+                l_first_keys := l_row.get_array('g');
+                EXIT;
+            END IF;
+        END LOOP;
+        IF l_first_group IS NOT NULL AND l_first_group > 0 THEN
+            FOR i IN REVERSE 0 .. l_first_group - 1 LOOP
+                l_row := TREAT(l_all.get(i) AS JSON_OBJECT_T);
+                l_cells := l_row.get_array('cs');
+                EXIT WHEN l_cells.get_size != 1;
+                l_cell := TREAT(l_cells.get(0) AS JSON_OBJECT_T);
+                EXIT WHEN NVL(l_cell.get_number('c'), -1) != 0
+                       OR NVL(l_cell.get_number('sp'), 1) != p_table.get_array('w').get_size;
+                l_group_start := i;
+            END LOOP;
+        END IF;
+        FOR i IN 0 .. l_all.get_size - 1 LOOP
+            l_row := TREAT(l_all.get(i) AS JSON_OBJECT_T);
+            IF l_first_group IS NOT NULL AND i >= l_group_start AND i < l_first_group THEN
+                l_row.put('g', l_first_keys);
+                l_row.put('gh', TRUE);
+            END IF;
             IF l_row.has('g') THEN
                 l_groups.append(l_row);
                 IF l_row.has('gh') THEN l_page_header.append(l_row); END IF;
             ELSE
                 l_header.append(l_row);
-                l_page_header.append(l_row);
+                IF NOT l_row.has('ho') THEN
+                    l_page_header.append(l_row);
+                END IF;
             END IF;
         END LOOP;
-        l_buffer := l_hide OR p_table.has('hs') OR l_groups.get_size > 0 OR l_rules IS NOT NULL
+        l_buffer := l_hide OR p_table.has('hs') OR p_table.has('vb') OR l_groups.get_size > 0 OR l_rules IS NOT NULL
                     OR l_gt_rules IS NOT NULL
-                    OR l_gfooter IS NOT NULL;
+                    OR l_gfooters.get_size > 0;
         g_sums.DELETE;
         l_zero.kind := 'N'; l_zero.n := 0;
         FOR i IN 0 .. l_sums.get_size - 1 LOOP
             IF NOT has_key(g_summaries, UPPER(l_sums.get_string(i))) THEN   -- los CS_ se calculan aparte
                 g_sums(UPPER(l_sums.get_string(i))) := l_zero;
+                g_sums(UPPER(l_sums.get_string(i)) || c_cnt) := l_zero;
             END IF;
         END LOOP;
         IF g_summaries IS NOT NULL THEN               -- acumulados fila a fila de esta consulta
@@ -1296,6 +2040,26 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                 END IF;
             END LOOP;
         END IF;
+        l_cq := l_query;
+        FOR l_level IN 1 .. 30 LOOP
+            l_cfilters := query_list(l_cq, 'filters');
+            EXIT WHEN l_cfilters IS NULL;
+            l_cp := NULL;
+            FOR i IN 0 .. l_cfilters.get_size - 1 LOOP
+                l_cfilter := TREAT(l_cfilters.get(i) AS JSON_OBJECT_T);
+                IF l_cfilter.get_string('op') = 'eq' AND g_owner.EXISTS(UPPER(l_cfilter.get_string('p'))) THEN
+                    l_cp := g_owner(UPPER(l_cfilter.get_string('p')));
+                    EXIT;
+                END IF;
+            END LOOP;
+            EXIT WHEN l_cp IS NULL;
+            l_chain(l_chain.COUNT + 1) := l_cp;      -- del padre directo hacia la raíz
+            l_cq := l_cp;
+        END LOOP;
+        IF l_chain.COUNT > 0 AND l_accs.COUNT = 0 THEN
+            l_buffer := TRUE;                         -- para poder ordenar como Reports
+        END IF;
+
         l_cursor := open_query(l_query);
         define_columns(l_query, l_cursor, l_desc, l_count);
 
@@ -1310,13 +2074,29 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         WHILE DBMS_SQL.FETCH_ROWS(l_cursor) > 0 LOOP
             g_row.DELETE;
             read_row(l_cursor, l_desc, l_count, NULL, g_row);
-            CONTINUE WHEN NOT matches(l_query, g_row);
+            l_fetched := l_fetched + 1;
+            IF MOD(l_fetched, 50) = 1 THEN
+                progress('lee ' || l_query || ' fila ' || l_fetched);
+            END IF;
+            CONTINUE WHEN NOT inherit_links(l_query, g_row);
             on_row(l_query, g_row);
             CONTINUE WHEN NOT matches_rdf_row(l_query);
             take_row;
             IF l_gt_rules IS NOT NULL THEN
                 FOR i IN 0 .. l_gt_rules.get_size - 1 LOOP
                     l_gt_rule := TREAT(l_gt_rules.get(i) AS JSON_OBJECT_T);
+                    IF l_gt_rule.has('ss') THEN
+                        -- {{SHOW_IF:...}} en una fila de grupo: una suma por columna.
+                        FOR k IN 0 .. l_gt_rule.get_array('ss').get_size - 1 LOOP
+                            l_gt_source := UPPER(l_gt_rule.get_array('ss').get_string(k));
+                            l_gt_key := i || CHR(2) || k || CHR(2) || group_key(g_row, l_gt_rule.get_array('g'));
+                            l_gt_values(l_gt_key) := CASE WHEN l_gt_values.EXISTS(l_gt_key)
+                                                          THEN l_gt_values(l_gt_key) ELSE 0 END
+                                                     + CASE WHEN g_row.EXISTS(l_gt_source)
+                                                            THEN NVL(as_number(g_row(l_gt_source)), 0) ELSE 0 END;
+                        END LOOP;
+                        CONTINUE;
+                    END IF;
                     l_gt_source := UPPER(l_gt_rule.get_string('s'));
                     l_gt_key := i || CHR(2) || group_key(g_row, l_gt_rule.get_array('g'));
                     l_gt_values(l_gt_key) := CASE WHEN l_gt_values.EXISTS(l_gt_key)
@@ -1330,30 +2110,125 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                 l_n := l_n + 1;
                 l_rows(l_n) := g_row;
                 l_visible(l_n) := l_show;
+                IF l_chain.COUNT > 0 AND l_accs.COUNT = 0 THEN
+                    l_okey := NULL;
+                    FOR c IN REVERSE 1 .. l_chain.COUNT LOOP
+                        l_okey := l_okey || LPAD(CASE WHEN g_link_pos.EXISTS(l_chain(c))
+                                                      THEN g_link_pos(l_chain(c)) ELSE 0 END, 9, '0');
+                    END LOOP;
+                    l_sortkey(l_n) := l_okey || LPAD(l_n, 9, '0');
+                END IF;
             ELSE
                 IF l_show THEN data_row(p_table, l_body, l_header); END IF;
             END IF;
         END LOOP;
         DBMS_SQL.CLOSE_CURSOR(l_cursor);
 
+        -- {{SHOW_EMPTY}}: cada fila de la consulta padre sin filas en el detalle se agrega como
+        -- fila fantasma (solo sus columnas de enlace), en la posición de su padre.
+        IF l_buffer AND p_table.has('vb') AND l_chain.COUNT > 0 AND l_accs.COUNT = 0 THEN
+            l_ph_link := query_list(l_query, 'filters');
+            FOR j IN 0 .. l_groups.get_size - 1 LOOP
+                l_ph_row := TREAT(l_groups.get(j) AS JSON_OBJECT_T);
+                CONTINUE WHEN NOT l_ph_row.has('se') OR l_ph_link IS NULL;
+                l_ph_q := l_ph_row.get_string('se');
+                CONTINUE WHEN query_list(l_ph_q, 'refs') IS NOT NULL;   -- depende de otra fila: no se lee sola
+                cache_query_rows(l_ph_q);
+                l_ph_have.DELETE;
+                FOR r IN 1 .. l_n LOOP
+                    l_ph_have(NVL(group_key(l_rows(r), l_ph_row.get_array('g')), CHR(0))) := TRUE;
+                END LOOP;
+                FOR i IN 1 .. g_qrows(l_ph_q).COUNT LOOP
+                    EXIT WHEN NOT g_qrows(l_ph_q).EXISTS(i);
+                    l_ph_vals.DELETE;
+                    FOR k IN 0 .. l_ph_link.get_size - 1 LOOP
+                        l_ph_f := TREAT(l_ph_link.get(k) AS JSON_OBJECT_T);
+                        IF l_ph_f.get_string('op') = 'eq'
+                           AND g_qrows(l_ph_q)(i).EXISTS(UPPER(l_ph_f.get_string('p'))) THEN
+                            l_ph_vals(UPPER(l_ph_f.get_string('c'))) := g_qrows(l_ph_q)(i)(UPPER(l_ph_f.get_string('p')));
+                        END IF;
+                    END LOOP;
+                    l_ph_key := NVL(group_key(l_ph_vals, l_ph_row.get_array('g')), CHR(0));
+                    CONTINUE WHEN l_ph_have.EXISTS(l_ph_key);
+                    l_ph_have(l_ph_key) := TRUE;
+                    g_row := l_ph_vals;
+                    CONTINUE WHEN NOT inherit_links(l_query, g_row);   -- su propio padre debe existir
+                    g_row(c_ph) := text_value('S');
+                    l_n := l_n + 1;
+                    l_rows(l_n) := g_row;
+                    l_visible(l_n) := FALSE;               -- no se dibuja como detalle
+                    l_okey := NULL;
+                    FOR c IN REVERSE 1 .. l_chain.COUNT LOOP
+                        l_okey := l_okey || LPAD(CASE WHEN g_link_pos.EXISTS(l_chain(c))
+                                                      THEN g_link_pos(l_chain(c)) ELSE 0 END, 9, '0');
+                    END LOOP;
+                    l_sortkey(l_n) := l_okey || LPAD(l_n, 9, '0');
+                END LOOP;
+            END LOOP;
+        END IF;
+
+        IF l_buffer AND l_sortkey.COUNT = l_n AND l_n > 1 THEN
+            -- Claves de dígitos de igual largo: el orden no depende de NLS_SORT.
+            FOR r IN 1 .. l_n LOOP
+                l_order(l_sortkey(r)) := r;
+            END LOOP;
+            l_okey := l_order.FIRST;
+            WHILE l_okey IS NOT NULL LOOP
+                l_sorted(l_sorted.COUNT + 1) := l_rows(l_order(l_okey));
+                l_sflags(l_sorted.COUNT) := l_visible(l_order(l_okey));
+                l_okey := l_order.NEXT(l_okey);
+            END LOOP;
+            l_rows := l_sorted;
+            l_visible := l_sflags;
+            l_sorted.DELETE;
+        END IF;
+
         IF l_buffer THEN
             FOR r IN 1 .. l_n LOOP
                 IF l_gt_rules IS NOT NULL THEN
                     FOR i IN 0 .. l_gt_rules.get_size - 1 LOOP
                         l_gt_rule := TREAT(l_gt_rules.get(i) AS JSON_OBJECT_T);
+                        IF l_gt_rule.has('ss') THEN
+                            l_show := FALSE;
+                            FOR k IN 0 .. l_gt_rule.get_array('ss').get_size - 1 LOOP
+                                l_gt_key := i || CHR(2) || k || CHR(2) || group_key(l_rows(r), l_gt_rule.get_array('g'));
+                                IF l_gt_values.EXISTS(l_gt_key) AND l_gt_values(l_gt_key) <> 0 THEN
+                                    l_show := TRUE;
+                                    EXIT;
+                                END IF;
+                            END LOOP;
+                            IF NOT l_show THEN
+                                l_visible(r) := FALSE;
+                                EXIT;
+                            END IF;
+                            CONTINUE;
+                        END IF;
                         l_gt_key := i || CHR(2) || group_key(l_rows(r), l_gt_rule.get_array('g'));
-                        IF NOT l_gt_values.EXISTS(l_gt_key) OR
-                           l_gt_values(l_gt_key) <= l_gt_rule.get_number('v') THEN
+                        -- Disparador de formato del marco del grupo: se imprime si su total cumple OP v.
+                        IF NOT l_gt_values.EXISTS(l_gt_key) OR NOT CASE NVL(l_gt_rule.get_string('op'), '>')
+                               WHEN '>'  THEN l_gt_values(l_gt_key) >  l_gt_rule.get_number('v')
+                               WHEN '>=' THEN l_gt_values(l_gt_key) >= l_gt_rule.get_number('v')
+                               WHEN '<'  THEN l_gt_values(l_gt_key) <  l_gt_rule.get_number('v')
+                               WHEN '<=' THEN l_gt_values(l_gt_key) <= l_gt_rule.get_number('v')
+                               WHEN '='  THEN l_gt_values(l_gt_key) =  l_gt_rule.get_number('v')
+                               WHEN '<>' THEN l_gt_values(l_gt_key) <> l_gt_rule.get_number('v')
+                               ELSE TRUE END THEN
                             l_visible(r) := FALSE;
                             EXIT;
                         END IF;
                     END LOOP;
                 END IF;
-                IF l_visible(r) THEN
+                IF l_visible(r) OR l_rows(r).EXISTS(c_ph) THEN
                     l_any_visible := TRUE;
-                    IF p_table.has('vg') THEN
+                    IF p_table.has('vg') OR p_table.has('vh') THEN
                         FOR j IN 0 .. l_groups.get_size - 1 LOOP
                             l_gkey := j || CHR(2) || group_key(l_rows(r), TREAT(l_groups.get(j) AS JSON_OBJECT_T).get_array('g'));
+                            l_vcounts(l_gkey) := CASE WHEN l_vcounts.EXISTS(l_gkey)
+                                                      THEN l_vcounts(l_gkey) ELSE 0 END + 1;
+                        END LOOP;
+                        FOR f IN 0 .. l_gfooters.get_size - 1 LOOP   -- cierres: tampoco se imprimen si su grupo quedó vacío
+                            l_gkey := 'F' || f || CHR(2)
+                                      || group_key(l_rows(r), TREAT(l_gfooters.get(f) AS JSON_OBJECT_T).get_array('g'));
                             l_vcounts(l_gkey) := CASE WHEN l_vcounts.EXISTS(l_gkey)
                                                       THEN l_vcounts(l_gkey) ELSE 0 END + 1;
                         END LOOP;
@@ -1361,18 +2236,31 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                 END IF;
             END LOOP;
             IF NOT l_any_visible AND l_hide THEN
+                end_links;
                 RETURN;                               -- sin filas: la sección no se imprime
             END IF;
             l_totals := g_sums;
             g_row := CASE WHEN l_n > 0 THEN l_rows(1) ELSE g_row END;
+            IF l_n > 0 THEN
+                l_linked := inherit_links(l_query, g_row);   -- su fila padre (ya validada al leerla)
+            END IF;
             ensure(rows_height(p_table, l_header) + rows_height(p_table, l_groups) + table_row(p_table, l_body, 0, FALSE));
             draw_rows(p_table, l_header);
             FOR r IN 1 .. l_n LOOP
                 g_row := l_rows(r);
-                IF l_gfooter IS NOT NULL AND r > 1 AND
+                IF MOD(r, 50) = 1 THEN
+                    progress('dibuja ' || l_query || ' fila ' || r || '/' || l_n || ' pag ' || rpt_pdf.page_count);
+                END IF;
+                l_linked := inherit_links(l_query, g_row);
+                -- Un solo GROUP_END: cada grupo en hoja nueva (comprobantes). 'nb' =
+                -- {{GROUP_END_NO_BREAK}}: el grupo siguiente continúa en la misma hoja.
+                IF l_gfooter IS NOT NULL AND NOT l_gfooter.has('nb') AND r > 1 AND
                    group_key(l_rows(r - 1), l_gfooter.get_array('g')) <>
-                   group_key(g_row, l_gfooter.get_array('g')) THEN
-                    rpt_pdf.new_page;
+                   group_key(g_row, l_gfooter.get_array('g'))
+                   AND (NOT (p_table.has('vg') OR l_gfooter.has('hx'))   -- un grupo oculto no abre hoja nueva
+                        OR l_vcounts.EXISTS('F' || (l_gfooters.get_size - 1) || CHR(2)
+                                            || group_key(g_row, l_gfooter.get_array('g')))) THEN
+                    next_flow_page;
                     g_y := g_top;
                     draw_rows(p_table, l_header);
                 END IF;
@@ -1403,9 +2291,9 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                         FOR k IN l_j .. l_last LOOP
                             l_prev(k) := group_key(g_row, TREAT(l_groups.get(k) AS JSON_OBJECT_T).get_array('g'));
                         END LOOP;
-                        IF NOT p_table.has('vg') OR l_vcounts.EXISTS(l_j || CHR(2) || l_gkey) THEN
-                            FOR i IN 0 .. l_sums.get_size - 1 LOOP   -- subtotales del grupo
-                                l_key := UPPER(l_sums.get_string(i));
+                        IF NOT (p_table.has('vg') OR l_row.has('hx')) OR l_vcounts.EXISTS(l_j || CHR(2) || l_gkey) THEN
+                            FOR i IN 0 .. 2 * l_sums.get_size - 1 LOOP   -- subtotales (suma y conteo) del grupo
+                                l_key := UPPER(l_sums.get_string(TRUNC(i / 2))) || CASE WHEN MOD(i, 2) = 1 THEN c_cnt END;
                                 IF l_totals.EXISTS(l_key) THEN
                                     g_sums(l_key).n := CASE WHEN l_gsums.EXISTS(l_j || CHR(2) || l_key || CHR(2) || l_gkey)
                                                             THEN l_gsums(l_j || CHR(2) || l_key || CHR(2) || l_gkey) ELSE 0 END;
@@ -1416,7 +2304,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                             l_follow := l_follow + rows_height(
                                 p_table, row_slice(l_groups, l_last + 1, l_groups.get_size - 1));
                             IF g_y + rows_height(p_table, l_cluster) + l_follow > g_limit AND g_y > g_top + 0.01 THEN
-                                rpt_pdf.new_page;
+                                next_flow_page;
                                 g_y := g_top;
                                 draw_rows(p_table, l_header);
                             END IF;
@@ -1427,36 +2315,155 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                     l_j := l_last + 1;
                 END LOOP;
                 IF l_visible(r) THEN data_row(p_table, l_body, l_page_header); END IF;
-                IF l_gfooter IS NOT NULL AND (r = l_n OR
-                   group_key(g_row, l_gfooter.get_array('g')) <>
-                   group_key(l_rows(r + 1), l_gfooter.get_array('g'))) THEN
-                    l_gkey := group_key(g_row, l_gfooter.get_array('g'));
-                    FOR i IN 0 .. l_sums.get_size - 1 LOOP
-                        l_key := UPPER(l_sums.get_string(i));
-                        IF l_totals.EXISTS(l_key) THEN
-                            g_sums(l_key).n := CASE WHEN l_gsums.EXISTS('F' || CHR(2) || l_key || CHR(2) || l_gkey)
-                                                    THEN l_gsums('F' || CHR(2) || l_key || CHR(2) || l_gkey) ELSE 0 END;
+                IF l_gfooters.get_size > 0 THEN
+                    -- Los cierres se declaran de adentro hacia afuera. En una misma
+                    -- fila pueden cerrarse primero la cuenta completa y luego su prefijo.
+                    FOR f IN 0 .. l_gfooters.get_size - 1 LOOP
+                        l_gfooter_def := TREAT(l_gfooters.get(f) AS JSON_OBJECT_T);
+                        IF (r = l_n OR
+                            group_key(g_row, l_gfooter_def.get_array('g')) <>
+                            group_key(l_rows(r + 1), l_gfooter_def.get_array('g')))
+                           AND (NOT (p_table.has('vg') OR l_gfooter_def.has('hx'))
+                                OR l_vcounts.EXISTS('F' || f || CHR(2) || group_key(g_row, l_gfooter_def.get_array('g')))) THEN
+                            l_gkey := group_key(g_row, l_gfooter_def.get_array('g'));
+                            FOR i IN 0 .. 2 * l_sums.get_size - 1 LOOP   -- suma y conteo del grupo que cierra
+                                l_key := UPPER(l_sums.get_string(TRUNC(i / 2))) || CASE WHEN MOD(i, 2) = 1 THEN c_cnt END;
+                                IF l_totals.EXISTS(l_key) THEN
+                                    g_sums(l_key).n := CASE WHEN l_gsums.EXISTS('F' || f || CHR(2) || l_key || CHR(2) || l_gkey)
+                                                            THEN l_gsums('F' || f || CHR(2) || l_key || CHR(2) || l_gkey) ELSE 0 END;
+                                END IF;
+                            END LOOP;
+                            -- Los totales cierran el detalle en su posición normal. GROUP_BOTTOM
+                            -- solo desplaza las filas marcadas de la tabla siguiente.
+                            draw_rows(p_table, l_gfooter_def.get_array('rs'));
+                            IF l_gfooter IS NOT NULL AND f = 0 THEN
+                                IF l_before_bottom IS NOT NULL THEN
+                                    draw_rows(l_before_bottom, l_before_bottom.get_array('rs'));
+                                END IF;
+                                IF l_gbottom IS NOT NULL THEN
+                                    l_footer_h := rows_height(l_gbottom, l_gbottom.get_array('rs'));
+                                    IF l_footer_h > g_limit - g_top THEN
+                                        RAISE_APPLICATION_ERROR(-20736, 'RPT_LAYOUT: el bloque GROUP_BOTTOM no cabe en una pagina.');
+                                    END IF;
+                                    IF g_y + l_footer_h > g_limit THEN
+                                        next_flow_page;
+                                        g_y := g_top;
+                                    END IF;
+                                    g_y := g_limit - l_footer_h;
+                                    draw_rows(l_gbottom, l_gbottom.get_array('rs'), FALSE);
+                                END IF;
+                            END IF;
+                            g_sums := l_totals;
                         END IF;
                     END LOOP;
-                    draw_rows(p_table, l_gfooter.get_array('rs'));
-                    g_sums := l_totals;
                 END IF;
             END LOOP;
         END IF;
         draw_rows(p_table, l_footer);
+        end_links;
     EXCEPTION
         WHEN OTHERS THEN
             IF DBMS_SQL.IS_OPEN(l_cursor) THEN DBMS_SQL.CLOSE_CURSOR(l_cursor); END IF;
+            end_links;
             RAISE;
     END data_table;
+
+    -- Alto de los bloques p_first .. p_last que se dibujan en el cuerpo (párrafos y tablas estáticas).
+    FUNCTION range_height(p_blocks IN JSON_ARRAY_T, p_first IN PLS_INTEGER, p_last IN PLS_INTEGER) RETURN NUMBER IS
+        l_block JSON_OBJECT_T;
+        l_total NUMBER := 0;
+    BEGIN
+        FOR i IN p_first .. LEAST(p_last, p_blocks.get_size - 1) LOOP
+            l_block := TREAT(p_blocks.get(i) AS JSON_OBJECT_T);
+            IF l_block.has('bottom_only') OR l_block.has('group_only') THEN CONTINUE; END IF;
+            IF l_block.get_string('k') = 'P' THEN
+                l_total := l_total + paragraph(l_block, 0, 0, g_width, FALSE);
+            ELSIF l_block.get_string('k') = 'G' THEN
+                l_total := l_total + rows_height(l_block, l_block.get_array('rs'));
+            END IF;
+        END LOOP;
+        RETURN l_total;
+    END range_height;
 
     PROCEDURE blocks(p_blocks IN JSON_ARRAY_T, p_flow IN BOOLEAN) IS
         l_block JSON_OBJECT_T;
         l_h     NUMBER;
+        TYPE t_position IS RECORD (page_no PLS_INTEGER, y NUMBER);
+        TYPE t_positions IS TABLE OF t_position INDEX BY VARCHAR2(30);
+        TYPE t_lanes IS TABLE OF t_position INDEX BY PLS_INTEGER;
+        l_tables t_positions;
+        l_lanes t_lanes;
+        l_origin t_position;
+        l_start t_position;
+        l_finish t_position;
+        l_furthest t_position;
+        l_side JSON_OBJECT_T;
+        l_lane PLS_INTEGER;
+        l_id VARCHAR2(30);
+        l_after VARCHAR2(30);
+        l_left NUMBER;
+        l_width NUMBER;
+        l_active BOOLEAN := FALSE;
+
+        FUNCTION later(p_left t_position, p_right t_position) RETURN t_position IS
+        BEGIN
+            IF p_left.page_no > p_right.page_no OR
+               (p_left.page_no = p_right.page_no AND p_left.y >= p_right.y) THEN
+                RETURN p_left;
+            END IF;
+            RETURN p_right;
+        END later;
     BEGIN
         FOR i IN 0 .. p_blocks.get_size - 1 LOOP
             l_block := TREAT(p_blocks.get(i) AS JSON_OBJECT_T);
-            IF l_block.has('bottom_only') THEN CONTINUE; END IF;
+            IF l_block.has('bottom_only') OR l_block.has('group_only') THEN CONTINUE; END IF;
+            IF l_block.has('side') THEN
+                IF NOT p_flow OR l_block.get_string('k') NOT IN ('G', 'D') THEN
+                    RAISE_APPLICATION_ERROR(-20737, 'RPT_LAYOUT: columnas laterales solo en tablas del cuerpo.');
+                END IF;
+                l_side := l_block.get_object('side');
+                IF l_side.has('start') THEN
+                    IF l_active THEN
+                        RAISE_APPLICATION_ERROR(-20737, 'RPT_LAYOUT: grupos laterales anidados.');
+                    END IF;
+                    l_active := TRUE;
+                    l_tables.DELETE;
+                    l_lanes.DELETE;
+                    l_left := g_left;
+                    l_width := g_width;
+                    l_origin.page_no := rpt_pdf.current_page;
+                    l_origin.y := g_y;
+                    l_furthest := l_origin;
+                END IF;
+                IF NOT l_active THEN
+                    RAISE_APPLICATION_ERROR(-20737, 'RPT_LAYOUT: tabla lateral sin inicio de grupo.');
+                END IF;
+                l_lane := l_side.get_number('lane');
+                l_id := l_side.get_string('id');
+                l_after := l_side.get_string('after');
+                l_start := l_origin;
+                IF l_lanes.EXISTS(l_lane) THEN l_start := later(l_start, l_lanes(l_lane)); END IF;
+                IF l_after IS NOT NULL THEN
+                    IF NOT l_tables.EXISTS(l_after) THEN
+                        RAISE_APPLICATION_ERROR(-20737, 'RPT_LAYOUT: dependencia AFTER inexistente.');
+                    END IF;
+                    l_start := later(l_start, l_tables(l_after));
+                END IF;
+                rpt_pdf.set_page(l_start.page_no);
+                g_y := l_start.y;
+                g_left := l_left + l_side.get_number('x');
+                g_width := l_side.get_number('width');
+            ELSIF l_active THEN
+                RAISE_APPLICATION_ERROR(-20737, 'RPT_LAYOUT: bloque normal dentro de un grupo lateral.');
+            END IF;
+            -- {{KEEP}} ... {{KEEP_END}}: si el bloque completo no cabe en lo que queda de la
+            -- hoja pero sí en una hoja vacía, salta de página antes de dibujarlo.
+            IF p_flow AND l_block.has('kg') THEN
+                l_h := range_height(p_blocks, i, i + l_block.get_number('kg') - 1);
+                IF l_h <= g_limit - g_top THEN
+                    ensure(l_h);
+                END IF;
+            END IF;
             CASE l_block.get_string('k')
                 WHEN 'P' THEN
                     l_h := paragraph(l_block, g_left, 0, g_width, FALSE);
@@ -1467,7 +2474,24 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                 WHEN 'D' THEN
                     data_table(l_block);
             END CASE;
+            IF l_block.has('side') THEN
+                l_finish.page_no := rpt_pdf.current_page;
+                l_finish.y := g_y;
+                l_tables(l_id) := l_finish;
+                l_lanes(l_lane) := l_finish;
+                l_furthest := later(l_furthest, l_finish);
+                g_left := l_left;
+                g_width := l_width;
+                IF l_side.has('end') THEN
+                    rpt_pdf.set_page(l_furthest.page_no);
+                    g_y := l_furthest.y;
+                    l_active := FALSE;
+                END IF;
+            END IF;
         END LOOP;
+        IF l_active THEN
+            RAISE_APPLICATION_ERROR(-20737, 'RPT_LAYOUT: grupo lateral sin cierre.');
+        END IF;
     END blocks;
 
     FUNCTION blocks_height(p_blocks IN JSON_ARRAY_T) RETURN NUMBER IS
@@ -1518,13 +2542,25 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         g_busy.DELETE;
         g_sumcache.DELETE;
         g_owner.DELETE;
+        g_link_sig.DELETE;
+        g_link_read.DELETE;
+        g_link_keys.DELETE;
+        g_keysets.DELETE;
+        g_qrows.DELETE;
+        g_qcached.DELETE;
+        g_sumbuilt.DELETE;
+        g_sumcols.DELETE;
+        g_sumaccs.DELETE;
+        g_scalar_sig.DELETE;
+        g_link_pos.DELETE;
         g_package := NULL;
-        g_formulas := NULL; g_holders := NULL; g_summaries := NULL;
+        g_formulas := NULL; g_holders := NULL; g_summaries := NULL; g_nulls := NULL;
         IF l_model IS NOT NULL THEN
             g_package   := DBMS_ASSERT.SIMPLE_SQL_NAME(l_model.get_string('package'));
             g_formulas  := l_model.get_object('formulas');
             g_holders   := l_model.get_object('placeholders');
             g_summaries := l_model.get_object('summaries');
+            g_nulls     := CASE WHEN l_model.has('nulls') THEN l_model.get_object('nulls') END;
         END IF;
         l_keys := g_queries.get_keys;               -- columna de Reports -> su consulta
         FOR i IN 1 .. l_keys.COUNT LOOP
@@ -1576,7 +2612,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                 RAISE_APPLICATION_ERROR(-20736, 'RPT_LAYOUT: el bloque inferior no cabe en una página.');
             END IF;
             IF g_y + l_bottom_h > g_limit THEN
-                rpt_pdf.new_page;
+                next_flow_page;
                 g_y := g_top;
             END IF;
             g_y := g_limit - l_bottom_h;

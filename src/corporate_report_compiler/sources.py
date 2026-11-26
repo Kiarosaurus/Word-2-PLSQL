@@ -148,6 +148,15 @@ def table_spans(code: str) -> list[TableSpan]:
             openers.append(word(index - 1))
         elif value == ")" and openers:
             openers.pop()
+        if kind == "string" and text(index - 1) == "(" and word(index - 2) == "do_sql" \
+                and text(index - 3) == "." and word(index - 4) == "srw":
+            # SRW.DO_SQL('select ... from TABLA'): el compilador lo convierte en SQL
+            # estático, así que sus tablas también necesitan esquema y DB link.
+            inner = items[index][2] + 1
+            found.extend(TableSpan(span.start + inner, span.end + inner, span.text, span.table)
+                         for span in table_spans(value[1:-1]))
+            index += 1
+            continue
         lowered = value.lower() if kind == "ident" else ""
         if lowered == "from" and not (openers and openers[-1] in FROM_FUNCTIONS):
             following = table_ref(index + 1)
@@ -172,7 +181,9 @@ def function_spans(code: str, internal: set[str] | None = None) -> list[Function
 
     items = [item for item in _with_offsets(code) if item[0] not in {"ws", "comment", "string"}]
     excluded = {name.upper() for name in internal or set()} | {name.upper() for name in BUILTINS}
-    excluded |= {"RPT_LAYOUT", "DBMS_OUTPUT", "SQLERRM", "SQLCODE"}
+    # SRW es el paquete interno de Oracle Reports: el compilador convierte SRW.DO_SQL y
+    # SRW.REFERENCE; con un DB link pegado (SRW.DO_SQL@LINK) dejaría de reconocerlos.
+    excluded |= {"RPT_LAYOUT", "DBMS_OUTPUT", "SQLERRM", "SQLCODE", "SRW"}
     found: list[FunctionSpan] = []
 
     def value(index: int) -> str:
@@ -202,6 +213,57 @@ def function_spans(code: str, internal: set[str] | None = None) -> list[Function
         else:
             index += 1
     return found
+
+
+SRW_WITH_LINK = re.compile(r"\bSRW\s*\.\s*([A-Za-z_][A-Za-z0-9_$#]*)\s*@\s*([A-Za-z][A-Za-z0-9_$#.]*)", re.IGNORECASE)
+
+
+ORACLE_LOCAL = ("APEX_", "DBMS_", "UTL_", "OWA", "HTP", "HTF", "SYS", "ALL_", "USER_", "DBA_", "V$", "WWV_")
+
+
+@dataclass(frozen=True, slots=True)
+class LinkProblem:
+    kind: str          # "table", "function" o "srw"
+    name: str          # TABLA, FUNCIÓN o SRW.DO_SQL
+    text: str          # forma escrita
+    label: str         # q_q0.sql, fórmula mess1formula
+
+
+def _link_of(text: str) -> str:
+    return text.split("@", 1)[1].strip().upper() if "@" in text else ""
+
+
+def db_link_problems(sources: list[tuple[str, str]], internal: set[str] | None = None,
+                     allowed: set[str] | None = None) -> tuple[set[str], list[LinkProblem]]:
+    """DB links que usa el código y las tablas/funciones externas que no llevan ninguno.
+
+    ``sources``: (dónde, código) tal como entra al package. Si el código no usa ningún DB
+    link no hay nada que exigir. ``allowed``: objetos locales declarados (sin DB link a
+    propósito). Las llamadas SRW.xxx@LINK siempre son un problema: SRW es de Reports.
+    """
+
+    allowed = {name.upper() for name in allowed or set()}
+    found: list[tuple[str, str, str, str]] = []
+    problems: list[LinkProblem] = []
+    for label, code in sources:
+        clean = "".join(text for kind, text in tokens(code) if kind not in {"comment", "string"})
+        for match in SRW_WITH_LINK.finditer(clean):
+            problems.append(LinkProblem("srw", f"SRW.{match.group(1).upper()}", match.group(0), label))
+        for span in table_spans(code):
+            found.append(("table", span.table, span.text, label))
+        for span in function_spans(code, internal):
+            found.append(("function", span.function, span.text, label))
+    links = {_link_of(text) for _kind, _name, text, _label in found if _link_of(text)}
+    if links:
+        seen: set[tuple[str, str, str]] = set()
+        for kind, name, text, label in found:
+            owner = text.split("@", 1)[0].split(".", 1)[0].strip().upper()
+            if owner.startswith(ORACLE_LOCAL) or name.startswith(ORACLE_LOCAL):
+                continue          # diccionario de Oracle y APEX: siempre del esquema local
+            if not _link_of(text) and name not in allowed and (kind, name, label) not in seen:
+                seen.add((kind, name, label))
+                problems.append(LinkProblem(kind, name, text, label))
+    return links, problems
 
 
 def qualified(table: str, schema: str = "", link: str = "") -> str:

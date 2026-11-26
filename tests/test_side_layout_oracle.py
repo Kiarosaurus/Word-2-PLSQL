@@ -1,0 +1,114 @@
+"""Pruebas del PDF real; requieren RPT_PDF/RPT_LAYOUT actualizados en un esquema de pruebas.
+
+PRINT_ORACLE_DSN, PRINT_ORACLE_USER y PRINT_ORACLE_PASSWORD habilitan la conexión.
+Estas pruebas no instalan ni modifican objetos; solo llaman al motor con datos de DUAL.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+
+import pytest
+from docx.shared import Mm
+
+from tests.test_side_layout import base_document, example, native_example, read, table
+
+
+@pytest.fixture
+def oracle():
+    values = [os.environ.get(f"PRINT_ORACLE_{key}") for key in ("DSN", "USER", "PASSWORD")]
+    if not all(values):
+        pytest.skip("Sin conexión Oracle de pruebas configurada")
+    driver = pytest.importorskip("oracledb")
+    with driver.connect(dsn=values[0], user=values[1], password=values[2]) as connection:
+        yield connection
+
+
+def render(connection, template, queries=None):
+    import oracledb
+
+    with connection.cursor() as cursor:
+        cursor.setinputsizes(layout=oracledb.DB_TYPE_CLOB, queries=oracledb.DB_TYPE_CLOB)
+        cursor.execute("select rpt_layout.render(:layout, :queries, '{}', rpt_layout.t_binds()) from dual",
+                       layout=json.dumps(template.layout), queries=json.dumps(queries or {}))
+        return cursor.fetchone()[0].read()
+
+
+def positions(pdf):
+    """Coordenadas de los textos del PDF sin compresión de RPT_PDF (Y crece hacia arriba)."""
+    streams = re.findall(rb"\nstream\r?\n(.*?)\r?\nendstream", pdf, re.S)
+    result = {}
+    for page, stream in enumerate(streams, 1):
+        for x, y, text in re.findall(rb"([-\d.]+) ([-\d.]+) Td \(([^()]*)\) Tj", stream):
+            result.setdefault(text.decode("latin1"), []).append((page, float(x), float(y)))
+    return result
+
+
+@pytest.mark.parametrize("a_rows,b_rows,wait", [(3, 1, True), (1, 3, True), (18, 2, True),
+    (2, 18, True), (18, 18, False), (18, 2, False)])
+def test_pdf_waits_for_both_tables_and_reuses_pages(tmp_path, oracle, a_rows, b_rows, wait):
+    doc = base_document()
+    doc.add_paragraph("{{COLUMNS:70,70|5}}")
+    for name, lane, count in (("A", 1, a_rows), ("B", 2, b_rows)):
+        t = table(doc, name, lane)
+        for _ in range(count - 1):
+            t.add_row()
+        for index, row in enumerate(t.rows):
+            row.height = Mm(20)
+            row.cells[0].text = f"{name}{index:02}"
+    table(doc, "C", 2, "A" if wait else None).rows[0].cells[0].text = "C_START"
+    doc.add_paragraph("{{COLUMNS_END}}")
+    doc.add_paragraph("AFTER_GROUP")
+    template, diagnostics = read(doc, tmp_path)
+    assert template is not None, diagnostics.to_dict()
+    pdf = render(oracle, template)
+    coords = positions(pdf)
+    a, b, c = coords[f"A{a_rows - 1:02}"][0], coords[f"B{b_rows - 1:02}"][0], coords["C_START"][0]
+    order = lambda position: (position[0], -position[2])
+    assert order(c) > order(b)
+    if wait:
+        assert order(c) > order(a)
+    elif a_rows > b_rows:
+        assert order(c) < order(a)
+    assert coords["A00"][0][0] == coords["B00"][0][0] == 1
+    assert coords["A00"][0][2] == pytest.approx(coords["B00"][0][2], abs=.1)
+    assert c[1] == pytest.approx(b[1], abs=.1)
+    assert b[1] > a[1]
+    assert order(coords["AFTER_GROUP"][0]) > max(order(a), order(b), order(c))
+    assert max(p[0] for entries in coords.values() for p in entries) <= 3
+
+
+def test_pdf_data_headers_totals_and_third_column(tmp_path, oracle):
+    doc = base_document()
+    doc.sections[0].header.paragraphs[0].text = "PAGE {{PAGE}} OF {{PAGES}}"
+    doc.add_paragraph("{{COLUMNS:40,40,40|5}}")
+    for lane, name in enumerate(("A", "B", "C"), 1):
+        t = table(doc, name, lane, width=35, marker="{{COLUMN:Q.N}}")
+        t.rows[0].cells[0].text = name + "_HEADER"
+        t.rows[1].height = Mm(10)
+        t.add_row().cells[0].text = "TOTAL {{SUM:Q.N}}"
+    doc.add_paragraph("{{COLUMNS_END}}")
+    template, diagnostics = read(doc, tmp_path)
+    assert template is not None, diagnostics.to_dict()
+    pdf = render(oracle, template, {"Q": {"sql": "select level as N from dual connect by level <= 40",
+                                         "columns": ["N"], "binds": []}})
+    coords = positions(pdf)
+    assert len(coords["A_HEADER"]) == len(coords["B_HEADER"]) == len(coords["C_HEADER"]) == 2
+    assert coords["A_HEADER"][0][0] == coords["B_HEADER"][0][0] == coords["C_HEADER"][0][0] == 1
+    assert len(coords["TOTAL 820"]) == 3
+    assert b"PAGE 1 OF 2" in pdf and b"PAGE 2 OF 2" in pdf
+
+
+def test_native_word_columns_produce_same_pdf_positions_as_commands(tmp_path, oracle):
+    queries = {"QA": {"sql": "select level as N from dual connect by level <= 30", "columns": ["N"], "binds": []}}
+    native, diagnostics = read(native_example(), tmp_path)
+    assert native is not None, diagnostics.to_dict()
+    explicit, diagnostics = read(example(), tmp_path)
+    assert explicit is not None, diagnostics.to_dict()
+    native_positions = positions(render(oracle, native, queries))
+    explicit_positions = positions(render(oracle, explicit, queries))
+    for label in ("A", "B", "C"):
+        assert len(native_positions[label]) == len(explicit_positions[label])
+        for got, expected in zip(native_positions[label], explicit_positions[label]):
+            assert got == pytest.approx(expected, abs=.1)

@@ -43,6 +43,12 @@ LOCAL_TYPE = {"N": "NUMBER", "D": "DATE", "T": "VARCHAR2(4000)"}
 CONDITIONS = {"eq": "eq", "ne": "ne", "notequal": "ne", "lt": "lt", "le": "le", "gt": "gt", "ge": "ge",
               "lessthan": "lt", "lessthanorequal": "le", "greaterthan": "gt", "greaterthanorequal": "ge"}
 SUMMARY_FUNCTIONS = {"sum", "count", "minimum", "maximum", "average", "first", "last"}
+SRW_REFERENCE = re.compile(
+    r"(?is)\bSRW\s*\.\s*REFERENCE\s*\(\s*:([A-Za-z][A-Za-z0-9_$#]*)\s*\)\s*;"
+)
+SRW_DO_SQL = re.compile(
+    r"(?is)\bSRW\s*\.\s*DO_SQL\s*\(\s*'((?:[^']|'')*)'\s*\)\s*;"
+)
 # Funciones de SQL/PL/SQL y palabras que van seguidas de «(»: no son funciones de la base de datos.
 BUILTINS = set("""
 abs add_months and ascii avg between case cast ceil char chr coalesce concat count current_date decode
@@ -52,6 +58,7 @@ rank replace return round row_number rpad rtrim select sign sqrt substr sum sysd
 to_char to_date to_number to_timestamp translate trim trunc upper using values varchar varchar2 when where
 while date integer raw float numeric decimal regexp_replace regexp_substr regexp_like regexp_instr any all
 nchar nvarchar2 sqlerrm sqlcode open fetch close loop for into on set update delete insert merge exit
+nullif nanvl bitand to_clob over within lag lead dense_rank first_value last_value ntile median stddev variance
 """.split())
 
 
@@ -76,20 +83,53 @@ class ReportsPlan:
     parameters: set[str] = field(default_factory=set)             # parámetros que usa el código
     pending: list[str] = field(default_factory=list)              # trabajo manual
     externals: set[str] = field(default_factory=set)              # funciones de la base de datos
+    nulls: dict[str, str] = field(default_factory=dict)           # columna/total -> «Valor si es nulo»
+    # Disparadores del RDF (marcos y filtros de grupo): cómo quedó cada uno. Solo informativo.
+    triggers: list[dict] = field(default_factory=list)
 
     @property
     def empty(self) -> bool:
-        return not (self.formulas or self.placeholders or self.summaries or self.filters)
+        return not (self.formulas or self.placeholders or self.summaries or self.filters or self.nulls)
 
     def engine_model(self, package: str) -> dict:
         """Lo que RPT_LAYOUT recibe en p_model."""
 
         return {"package": package.upper(), "formulas": self.formulas,
-                "placeholders": self.placeholders, "summaries": self.summaries}
+                "placeholders": self.placeholders, "summaries": self.summaries,
+                **({"nulls": self.nulls} if self.nulls else {})}
 
 
 def tokens(code: str) -> list[tuple[str, str]]:
     return [(match.lastgroup, match.group()) for match in TOKEN.finditer(code)]
+
+
+def with_break_order(sql: str, positions: list[tuple[int, bool]]) -> str:
+    """Antepone al ORDER BY del SQL las columnas de ruptura (por posición), como Reports.
+
+    Reports ordena los grupos de ruptura por sus columnas (breakOrder) y después aplica el
+    ORDER BY de la consulta. Se usa la posición en el SELECT (``ORDER BY 1, 2``), válida con
+    GROUP BY, DISTINCT y UNION. Si el SQL no tiene ORDER BY de nivel superior, se agrega.
+    """
+
+    if not positions:
+        return sql
+    order = ", ".join(f"{position}{' DESC' if desc else ''}" for position, desc in positions)
+    items = tokens(sql)
+    depth, offset, insert_at = 0, 0, None
+    for index, (kind, text) in enumerate(items):
+        if text == "(":
+            depth += 1
+        elif text == ")":
+            depth -= 1
+        elif depth == 0 and kind == "ident" and text.lower() == "order":
+            following = _significant(items, index + 1)
+            if following is not None and items[following][1].lower() == "by":
+                insert_at = sum(len(t) for _k, t in items[:following + 1])
+        offset += len(text)
+    if insert_at is not None:
+        return sql[:insert_at] + " " + order + "," + sql[insert_at:]
+    # Sin ORDER BY: se agrega en una línea propia (el SQL puede terminar en un comentario --).
+    return sql.rstrip() + "\nORDER BY " + order
 
 
 def _significant(items: list[tuple[str, str]], start: int, step: int = 1) -> int | None:
@@ -121,6 +161,49 @@ def _datatype_of(model: ReportsModel, name: str) -> str | None:
     return None
 
 
+def _safe_srw_sql(code: str) -> tuple[str, set[str]]:
+    """Convierte solo el subconjunto inequívoco de SRW usado para SELECT INTO.
+
+    Reports usa SRW.REFERENCE para forzar dependencias y SRW.DO_SQL con un
+    SELECT escalar para asignar placeholders. El SQL ya está en el RDF; se
+    desescapan sus comillas y se ejecuta como PL/SQL estático, de modo que el
+    conversor normal pueda identificar lecturas y destinos ``INTO :X``.
+    SRW.REFERENCE se quita siempre (sus nombres quedan como lecturas). Un
+    DO_SQL dinámico (texto concatenado) o que no sea SELECT INTO, y cualquier
+    otro uso de SRW, permanece intacto y seguirá generando un stub pendiente.
+    """
+
+    forced_reads = {match.group(1).upper() for match in SRW_REFERENCE.finditer(code)}
+    converted = 0
+
+    def expand(match: re.Match) -> str:
+        nonlocal converted
+        sql = match.group(1).replace("''", "'").strip().rstrip(";").strip()
+        if not re.fullmatch(
+                r"(?is)select\b.+\binto\s+:[A-Za-z][A-Za-z0-9_$#]*"
+                r"(?:\s*,\s*:[A-Za-z][A-Za-z0-9_$#]*)*\s+from\b.+",
+                sql):
+            return match.group(0)
+        converted += 1
+        # SRW.DO_SQL de Reports no falla si el SELECT no devuelve filas (el destino queda
+        # vacío); un SELECT INTO estático lanzaría ORA-01403. Se replica: destino := NULL.
+        into = re.search(r"(?is)\binto\s+(:[A-Za-z][A-Za-z0-9_$#]*(?:\s*,\s*:[A-Za-z][A-Za-z0-9_$#]*)*)\s+from\b", sql)
+        targets = re.findall(r":[A-Za-z][A-Za-z0-9_$#]*", into.group(1)) if into else []
+        if not targets:
+            return sql + ";"
+        reset = " ".join(f"{t} := NULL;" for t in targets)
+        return f"BEGIN {sql}; EXCEPTION WHEN NO_DATA_FOUND THEN {reset} END;"
+
+    code = SRW_DO_SQL.sub(expand, code)
+    # SRW.REFERENCE solo declara una dependencia (ya registrada como lectura):
+    # se quita siempre, haya o no un DO_SQL en la misma función.
+    code = SRW_REFERENCE.sub("", code)
+    if converted:
+        # SELECT INTO no requiere ni debe confirmar la transacción APEX.
+        code = re.sub(r"(?im)^\s*COMMIT\s*;\s*", "", code)
+    return code, forced_reads
+
+
 @dataclass(slots=True)
 class _Converted:
     unit: Unit
@@ -133,12 +216,16 @@ class _Converted:
 def convert_unit(name: str, code: str, model: ReportsModel, *, datatype: str = "T") -> _Converted:
     """Convierte una función de Reports a PL/SQL que usa el motor en vez de las referencias :X."""
 
+    code, forced_reads = _safe_srw_sql(code)
     items = tokens(code)
-    reads: set[str] = set()
+    reads: set[str] = set(forced_reads)
     assigns: set[str] = set()
     calls: set[str] = set()
     externals: set[str] = set()
     problems: list[str] = []
+    for ref in sorted(forced_reads):
+        if not IDENT.fullmatch(ref) or _datatype_of(model, ref) is None:
+            problems.append(f"usa :{ref}, que no existe en el Modelo de Datos")
 
     # Cabecera: desde FUNCTION/PROCEDURE hasta el IS/AS de nivel 0.
     start = next((i for i, (kind, text) in enumerate(items)
@@ -208,7 +295,11 @@ def convert_unit(name: str, code: str, model: ReportsModel, *, datatype: str = "
     out: list[str] = []
     to_set: list[str] = []
     in_into = False
-    for i, (kind, text) in enumerate(items):
+    # Comentarios después del END final (código viejo comentado en Reports): se conservan,
+    # pero el «;» de cierre debe ir antes de ellos, no detrás de un */ o dentro de un --.
+    last = max((i for i, (kind, _text) in enumerate(items) if kind not in {"ws", "comment"}), default=len(items) - 1)
+    trailing = "".join(text for _kind, text in items[last + 1:]).rstrip()
+    for i, (kind, text) in enumerate(items[:last + 1]):
         if i <= header_end:
             out.append(text)
             continue
@@ -245,7 +336,21 @@ def convert_unit(name: str, code: str, model: ReportsModel, *, datatype: str = "
     body = "".join(out[start:]).strip()
     if not body.endswith(";"):
         body += ";"
+    if trailing.strip():
+        body += "\n" + trailing.strip("\n")
     return _Converted(Unit(name, header + ";", body), reads, assigns, calls, externals)
+
+
+def _reset_encloses(model: ReportsModel, outer: str | None, inner: str | None, query: str) -> bool:
+    """True si el ámbito de reinicio ``outer`` contiene al ámbito ``inner`` en ``query``."""
+
+    outer, inner = (outer or "REPORT").upper(), (inner or "REPORT").upper()
+    if outer == "REPORT":
+        return True
+    if inner == "REPORT":
+        return False
+    order = model.group_order.get(query, [])
+    return outer in order and inner in order and order.index(outer) <= order.index(inner)
 
 
 def plan_conversion(model: ReportsModel, used: set[str]) -> ReportsPlan:
@@ -317,14 +422,31 @@ def plan_conversion(model: ReportsModel, used: set[str]) -> ReportsPlan:
                 plan.pending.append(f"El total {name} usa la función {function}, que el motor no calcula.")
                 continue
             plan.summaries[name] = {"q": source.query, "s": source.name, "f": function}
-            # Un resumen del reporte sobre otro resumen del mismo ámbito se
-            # calcula una vez, no una vez por cada fila de la consulta origen.
-            if (source.kind == "summary" and function == "sum"
-                    and (column.reset or "REPORT").upper() == "REPORT"
-                    and (source.reset or "REPORT").upper() == "REPORT"
-                    and (source.function or "sum").lower() == "sum"
-                    and source.source in model.columns):
-                plan.summaries[name]["s"] = source.source
+            # Ámbito del total: solo los Data Links hasta el grupo donde vuelve a cero.
+            # REPORT recorre toda la consulta; un grupo padre compara con su fila actual.
+            reset = (column.reset or "").upper()
+            linked = any((link.get("childQuery") or "").upper() == source.query for link in model.links)
+            if not linked:
+                pass
+            elif reset == "REPORT":
+                plan.summaries[name]["rq"] = None
+            elif reset:
+                reset_query = next((c.query for c in model.columns.values()
+                                    if (c.group or "").upper() == reset), None)
+                if reset_query is not None and reset_query != source.query:
+                    plan.summaries[name]["rq"] = reset_query
+            # Un SUM sobre otro SUM: Reports suma el total interno una vez por cada
+            # instancia de su grupo de reinicio, no una vez por fila. Si el ámbito del
+            # total externo contiene al del interno (REPORT contiene a todo grupo; un
+            # grupo contiene a sus grupos hijos), el resultado es la suma de la columna
+            # base en ese ámbito: SUM(SUM(x) por demo2) = SUM(x).
+            if function == "sum":
+                inner = source
+                while (inner.kind == "summary" and (inner.function or "sum").lower() == "sum"
+                       and inner.source in model.columns
+                       and _reset_encloses(model, column.reset, inner.reset, inner.query)):
+                    plan.summaries[name]["s"] = inner.source
+                    inner = model.columns[inner.source]
             if column.group and source.group and column.group.upper() == source.group.upper():
                 # Total en el mismo grupo que su origen: en Reports es acumulado fila a fila
                 # (por ejemplo la numeración 1, 2, 3 con sum de una columna que vale 1).
@@ -366,6 +488,10 @@ def plan_conversion(model: ReportsModel, used: set[str]) -> ReportsPlan:
                 plan.filters[query].append({"c": child, "op": condition, "p": parent})
                 pending.append(parent)
     plan.filters = {query: filters for query, filters in sorted(plan.filters.items()) if filters}
+    # «Valor si es nulo» de lo que usa el reporte (columnas de sus consultas, totales y fórmulas).
+    plan.nulls = {name: value for name, value in sorted(model.null_values.items())
+                  if name in plan.summaries or name in plan.formulas or name in plan.placeholders
+                  or (name in model.columns and model.columns[name].query in plan.queries)}
     plan.formulas = dict(sorted(plan.formulas.items()))
     plan.placeholders = dict(sorted(plan.placeholders.items()))
     plan.summaries = dict(sorted(plan.summaries.items()))

@@ -114,3 +114,17 @@ Un fallo en los puntos 1 a 3 cambia el veredicto operativo a **NO-GO**.
 ## 8. Condiciones de empaquetado
 
 El ZIP incluye `src`, `tests`, `sql`, `templates`, `proyectos`, `deliverables`, `docs`, `tools`, la documentación Word, `README.docx`, `pyproject.toml`, `requirements.txt`, los lanzadores y el acceso directo. Excluye `build/`, `qa/`, `.venv/`, `__pycache__`, `.pyc`, `.egg-info` y las salidas compiladas locales.
+
+## 9. Ampliación de columnas laterales
+
+La ampliación agrega COLUMNS/TABLE/AFTER/COLUMNS_END al modo layout. Las tablas mantienen su columna y esperan a su predecesora y, si se declara AFTER, a la última tabla de una columna vecina. El contenido posterior espera al conjunto completo. Incluye validación de dimensiones y referencias, metadatos `side` en el JSON, paginación sobre páginas compartidas, vista previa y documentación.
+
+La aceptación de esta ampliación es independiente del veredicto histórico de la revisión anterior. Las pruebas locales están en `tests/test_side_layout.py`; las pruebas de posiciones, encabezados y totales del PDF real están en `tests/test_side_layout_oracle.py` y se omiten sin conexión Oracle de pruebas. Se debe instalar el body RPT_LAYOUT actualizado, comprobar USER_ERRORS y ejecutar la aceptación en APEX antes de promover reportes con estas etiquetas. No se declara verificación del PDF real por el solo hecho de que las pruebas locales pasen.
+
+La autoría también admite columnas nativas de Word y saltos de columna explícitos, con TABLE obligatorio y AFTER explícito. Las secciones continuas deben conservar geometría y encabezados/pies; no se toma el desbordamiento automático como asignación de columnas. La normalización produce el mismo JSON lateral. Las pruebas incluyen anchos y separaciones distintos, transiciones, contradicciones con TABLE y preservación de los índices de revisión, además de una comparación Oracle entre ambas formas de autoría.
+
+## 10. Ampliación de estilos de borde
+
+El modo layout conserva dotted, dashed, dashSmallGap, dotDash, dotDotDash, double y triple por lado de celda, además de los continuos con su grosor/color. El JSON agrega un tercer elemento opcional al borde; los pares anteriores siguen siendo válidos. RPT_PDF.LINE recibe p_style opcional y restaura el estado gráfico después de cada trazo. La vista previa refleja los estilos comunes y aproxima los compuestos; los decorativos no admitidos avisan y se dibujan continuos.
+
+La entrega debe incluir `rpt_pdf.pks`, `rpt_pdf.pkb` y `rpt_layout.pkb` actualizados. Las pruebas locales están en `tests/test_border_styles.py`; las del PDF real, en `tests/test_border_styles_oracle.py`, requieren los paquetes instalados y conexión a Oracle de pruebas. La compatibilidad de lectura y compilación no sustituye la aceptación visual en APEX. El modo simple conserva sus bordes continuos y avisa si se solicita otro patrón.

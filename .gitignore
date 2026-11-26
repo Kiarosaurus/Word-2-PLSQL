@@ -38,6 +38,9 @@ proyectos/**/*.bak
 # Legacy local compiler output
 examples/
 
+# Oracle Reports runtime log; can contain local report details
+/reports.log
+
 # Windows shortcuts (absolute, machine-specific paths)
 *.lnk
 

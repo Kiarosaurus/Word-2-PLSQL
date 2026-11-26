@@ -10,8 +10,8 @@ ANY_PLACEHOLDER_PATTERN = re.compile(r"\{\{(.*?)\}\}", re.DOTALL)
 COLUMN_PATTERN = re.compile(r"^\{\{\s*COLUMN\s*:\s*([A-Z][A-Z0-9_$#]{0,29})\s*\}\}$", re.IGNORECASE)
 FIELD_PATTERN = re.compile(r"\{\{\s*FIELD\s*:\s*([A-Z][A-Z0-9_$#]{0,29})\s*\}\}", re.IGNORECASE)
 BUILTINS = {"REPORT_TITLE", "APP_USER", "GENERATED_AT"}
-# Marcador con el tipo pero sin nombre: {{FIELD:}}, {{COLUMN:}} o {{SUM:}} (plantillas generadas por IA).
-EMPTY_MARKER_PATTERN = re.compile(r"^\s*(FIELD|COLUMN|SUM)\s*:\s*(\|.*)?$", re.IGNORECASE | re.DOTALL)
+# Marcador con el tipo pero sin nombre (plantillas generadas por IA).
+EMPTY_MARKER_PATTERN = re.compile(r"^\s*(AUTO|FIELD|COLUMN|SUM|AVG|COUNT)\s*:\s*(\|.*)?$", re.IGNORECASE | re.DOTALL)
 
 
 def report_empty_marker(
@@ -23,7 +23,9 @@ def report_empty_marker(
     if match is None:
         return False
     kind = match.group(1).upper()
-    example = "CONSULTA.COLUMNA" if layout else ("ALIAS" if kind == "COLUMN" else "NOMBRE")
+    example = ("NOMBRE" if kind == "AUTO" else
+               "CONSULTA.COLUMNA" if layout else
+               "ALIAS" if kind == "COLUMN" else "NOMBRE")
     diagnostics.error(
         code,
         f"Marcador sin completar: {raw}.",

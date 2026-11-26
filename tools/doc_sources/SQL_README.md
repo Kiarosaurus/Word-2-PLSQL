@@ -152,3 +152,21 @@ cd sql/modo_layout
 Desde SQL Workshop > SQL Scripts, suba y ejecute en este orden: `rpt_pdf.pks`, `rpt_pdf.pkb`, `rpt_layout.pks` y `rpt_layout.pkb`. Compruebe en Object Browser que los dos packages están VALID.
 
 Después, por cada reporte del modo layout, ejecute su `proyectos\<nombre>\rpt_<nombre>.sql` y pegue su `apex_process.sql` en la página (Manual de uso, sección 13.3).
+
+### Actualización para columnas laterales
+
+Las etiquetas COLUMNS, TABLE, AFTER y COLUMNS_END requieren RPT_LAYOUT actualizado. La entrega actual amplía también RPT_PDF para estilos de borde: ejecute el instalador del modo layout o actualice `rpt_pdf.pks`, `rpt_pdf.pkb` y `rpt_layout.pkb`, en ese orden. Compruebe que los paquetes estén VALID y sin entradas en USER_ERRORS. Después recompile e instale cada reporte cuyo Word use esas etiquetas. Un body antiguo apilaría las tablas e ignoraría la disposición lateral.
+
+El motor calcula cada final como página y altura, conserva las posiciones horizontales y reutiliza las páginas ya creadas al continuar otra columna. C con AFTER:A espera tanto a A como a su predecesora en su propia columna; el contenido posterior al grupo espera a todas las tablas. Las plantillas sin etiquetas laterales conservan su flujo. Consulte el Manual de uso, sección 13.6, para sintaxis y restricciones.
+
+El lector también puede tomar anchos y separaciones de las columnas nativas de Word, con saltos de columna explícitos, secciones continuas y TABLE/AFTER. Se traducen al mismo JSON lateral, sin otra modificación de RPT_PDF ni de RPT_LAYOUT. El número de columna de TABLE puede omitirse en esas secciones; si se indica, debe coincidir con los saltos. La sección 13.7 del Manual describe los pasos y las validaciones. El PDF se pagina con los datos reales, independientemente del desbordamiento automático de Word.
+
+Para la aceptación del PDF real, instale los paquetes en un esquema de pruebas y ejecute `python -m pytest tests/test_side_layout_oracle.py -q` con oracledb y las variables de entorno PRINT_ORACLE_DSN, PRINT_ORACLE_USER y PRINT_ORACLE_PASSWORD. Las pruebas solo ejecutan consultas a DUAL y llaman a RPT_LAYOUT; no instalan objetos. Sin conexión configurada se omiten. Verifique también la distribución y los saltos con datos representativos desde APEX.
+
+### Estilos de borde del modo layout
+
+RPT_PDF.LINE recibe p_style opcional, con valor predeterminado single. Admite dotted, dashed, dashSmallGap, dotDash, dotDotDash, double y triple; thick utiliza el grosor indicado. Cada trazo conserva y restaura el estado gráfico PDF para no trasladar los puntos o guiones a las líneas posteriores. Double y triple dibujan trazos paralelos horizontales o verticales dentro del grosor total solicitado.
+
+RPT_LAYOUT admite bordes JSON de dos elementos, `[grosor_pt,color_RGB]`, y de tres, `[grosor_pt,color_RGB,estilo]`. Las llamadas antiguas a LINE y los bordes continuos de proyectos anteriores siguen siendo válidos. Para activar la ampliación se debe instalar también la nueva especificación de RPT_PDF; no basta con cambiar solo el body de RPT_LAYOUT. El Manual, sección 13.8, describe los estilos, las aproximaciones de la vista previa y los límites frente al modo simple.
+
+Con la misma conexión Oracle de pruebas ejecute `python -m pytest tests/test_border_styles_oracle.py -q`. Estas pruebas verifican patrones PDF, puntos redondos, líneas dobles/triples en ambas orientaciones y que un patrón no contamine una línea continua posterior. No instalan objetos. Sin conexión se omiten.

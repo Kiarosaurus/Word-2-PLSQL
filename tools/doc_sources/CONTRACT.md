@@ -670,3 +670,29 @@ Las exclusiones institucionales del proceso siempre prevalecen sobre la plantill
 - La seguridad de la consulta depende también del parsing schema, vistas, funciones ejecutables y gobierno de cambios.
 
 Estas limitaciones son parte del contrato y no defectos de la versión 1.0.
+
+## 15. Extensión del modo layout para tablas laterales
+
+Las restricciones de tabla única de las secciones anteriores corresponden al modo simple con APEX_DATA_EXPORT. El modo layout usa RPT_LAYOUT para admitir varias tablas de maquetación o de datos y permite grupos explícitos de dos o tres columnas.
+
+El grupo se abre con un párrafo `{{COLUMNS:80,80|6}}` (anchos y separación en milímetros), cada tabla se declara con `{{TABLE:A|1}}` (identificador y columna), y se cierra con `{{COLUMNS_END}}`. Cada tabla espera a la predecesora en su propia columna. `{{TABLE:C|2}}{{AFTER:A}}`, en un mismo párrafo, conserva C en la columna 2 y la inicia después de A y de su predecesora en la columna 2, el final más tardío. El espacio resultante se conserva. Después del cierre, el flujo normal espera a todas las tablas.
+
+Los identificadores son únicos por grupo, de hasta 30 caracteres. AFTER solo referencia la última tabla ya declarada de una columna inmediatamente vecina del mismo grupo. Se rechazan referencias adelantadas, circulares o no vecinas; anchos o sangrías fuera de la columna; grupos sin cerrar; y tablas sin identificar. Cada tabla lateral tiene como máximo una consulta de detalle. Las directivas solo se admiten en párrafos propios del cuerpo. No se admite anidar grupos ni combinarlos con KEEP, REPORT_BOTTOM/bottom_anchor o cierres externos GROUP_BOTTOM. Las tablas anidadas y flotantes no sustituyen este contrato.
+
+El JSON conserva los bloques G/D existentes y agrega `side` a cada tabla lateral: `id`, `lane`, `width`, `x`, `after` opcional y banderas `start`/`end` en las tablas que delimitan el grupo. Las coordenadas horizontales son relativas al margen izquierdo del grupo; la posición vertical se calcula con los finales efectivos de tabla, comparando página y altura. La paginación de una columna reutiliza las hojas ya creadas por otra, con las reglas existentes de encabezados, grupos y totales. Las plantillas sin `side` conservan su flujo anterior.
+
+Requiere instalar los paquetes actualizados de `sql/modo_layout`; la entrega actual amplía también los bordes de RPT_PDF (sección 16). La validación usa LAYOUT-SIDE-001 y los errores defensivos del motor usan -20737. Las pruebas locales están en `tests/test_side_layout.py`; las pruebas de posiciones del PDF real en `tests/test_side_layout_oracle.py` requieren un esquema Oracle de pruebas configurado. El manual, sección 13.6, describe el uso y la instalación.
+
+### Columnas nativas de Word como alternativa de autoría
+
+El lector también admite secciones de dos o tres columnas de Word, con anchos iguales o distintos y separaciones por columna. Los saltos de columna explícitos, en párrafos propios fuera de tablas, determinan la pertenencia de cada tabla a una columna. TABLE continúa siendo obligatorio; dentro de esas secciones se admite `{{TABLE:A}}` o el formato con número, si coincide con los saltos. AFTER conserva sus reglas. El inicio y final de sección sustituyen COLUMNS/COLUMNS_END, que no se pueden mezclar con columnas nativas en un mismo grupo.
+
+Se permiten varias secciones únicamente para esta disposición, con transiciones continuas, papel, orientación, márgenes y distancias constantes y encabezados/pies vinculados. Se rechazan los saltos de columna con texto, dentro de tablas o excesivos, los saltos de página dentro del grupo, la línea separadora y el orden de derecha a izquierda. No se infiere la columna del desbordamiento automático de Word. La normalización conserva los nodos originales para ubicar las revisiones de marcadores y produce el mismo JSON `side`, sin cambios adicionales en la API del motor PDF. LAYOUT-SIDE-002 informa los errores de configuración nativa. Véase el Manual de uso, sección 13.7.
+
+## 16. Estilos de borde del modo layout
+
+Los bordes de tabla/celda admiten single y thick con el grosor declarado, dotted, dashed, dashSmallGap, dotDash, dotDotDash, double y triple. Nil y none eliminan el lado. Se conservan los bordes externos, internos y del estilo base de tabla, con precedencia del borde directo de celda. El grosor del JSON está en puntos, no en milímetros; para double/triple incluye trazos y espacios. Los patrones escalan con ese grosor.
+
+El par histórico `[grosor_pt,color_RGB_hex]` conserva el borde continuo; los estilos adicionales usan `[grosor_pt,color_RGB_hex,estilo]`. RPT_LAYOUT transmite el estilo al parámetro opcional p_style de RPT_PDF.LINE, que restaura el estado gráfico tras cada trazo. No se añaden formas ni bordes de página/párrafo o diagonales. Los estilos no admitidos pasan a continuo con LAYOUT-BORDER-001; un color inválido pasa a negro con LAYOUT-BORDER-002.
+
+La vista previa aproxima patrones compuestos. El modo simple mantiene continuos y avisa con DOCX-STYLE-015. Actualice `rpt_pdf.pks`, `rpt_pdf.pkb` y `rpt_layout.pkb`, en ese orden. Las pruebas están en `tests/test_border_styles.py` y `tests/test_border_styles_oracle.py`; estas últimas requieren Oracle. El Manual, sección 13.8, detalla el uso y la instalación.

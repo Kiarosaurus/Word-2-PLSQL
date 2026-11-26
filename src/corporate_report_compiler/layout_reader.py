@@ -16,6 +16,7 @@ intérprete PL/SQL ``RPT_LAYOUT`` dibuja con ``RPT_PDF``:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
 import re
@@ -23,6 +24,8 @@ from typing import Any
 
 from docx import Document
 from docx.enum.text import WD_UNDERLINE
+from docx.enum.section import WD_SECTION_START
+from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.text.paragraph import Paragraph
 
@@ -38,6 +41,7 @@ from .docx_reader import (
     _validate_page_size,
 )
 from .placeholders import report_empty_marker
+from .reports_model import ascii_name
 from .security import inspect_docx_zip
 
 
@@ -46,14 +50,58 @@ PT_MM = 25.4 / 72
 IDENT = r"[A-Z][A-Z0-9_$#]{0,29}"
 TOKEN_PATTERN = re.compile(r"\{\{(.*?)\}\}", re.DOTALL)
 MARKER_PATTERN = re.compile(
-    rf"^(?P<kind>PAGE|PAGES|REPORT_TITLE|APP_USER|GENERATED_AT|FIELD|LABEL|COLUMN|SUM|GROUP_END|GROUP)"
+    rf"^(?P<kind>PAGE|PAGES|REPORT_TITLE|APP_USER|GENERATED_AT|AUTO|FIELD|LABEL|COLUMN|SUM|AVG|COUNT|TABLE_HEADER|PAGE_HEADER|GROUP_HEADER|GROUP_REPEAT|GROUP_BOTTOM|WRAP|REPORT_BOTTOM|KEEP_END|KEEP|GROUP_END(?:_N[1-9][0-9]*|_NO_BREAK)?|GROUP)"
     rf"(?::(?P<name>{IDENT}(?:\.{IDENT})?))?(?:\|(?P<mask>[^{{}}|]{{1,60}}))?$"
 )
+# Visibilidad declarada en el Word (directivas, no se imprimen):
+#   {{SHOW_IF:Q.A, Q.B}} en la fila de detalle: la fila se imprime si alguna columna es <> 0.
+#   {{SHOW_IF:Q.A, Q.B}} en una fila {{GROUP:}}: el grupo se imprime si alguna SUMA del grupo es <> 0.
+#   {{HIDE_EMPTY}} en una fila {{GROUP:}}: el grupo no se imprime si no le quedan filas visibles.
+SHOW_IF_PATTERN = re.compile(r"\{\{\s*SHOW_IF\s*:\s*([^{}]*?)\s*\}\}", re.IGNORECASE)
+HIDE_EMPTY_PATTERN = re.compile(r"\{\{\s*HIDE_EMPTY\s*\}\}", re.IGNORECASE)
+# Directivas de disposición lateral: párrafos propios fuera de tablas.
+SIDE_DIRECTIVE = re.compile(r"\{\{\s*(?:COLUMNS(?:_END)?|TABLE|AFTER)\b", re.IGNORECASE)
+#   {{SHOW_EMPTY}} en la fila {{GROUP:}} de la consulta padre (Data Link): el grupo se imprime aunque
+#   la consulta del detalle no tenga filas para él (como un marco padre de Reports sin hijos).
+SHOW_EMPTY_PATTERN = re.compile(r"\{\{\s*SHOW_EMPTY\s*\}\}", re.IGNORECASE)
 UNQUALIFIED_PATTERN = re.compile(
-    r"^\s*(?P<kind>FIELD|COLUMN|SUM)\s*:\s*(?P<name>[^|.\s][^|.]*?)\s*(?:\|(?P<mask>[^{}|]{1,60}))?$",
+    r"^\s*(?P<kind>AUTO|FIELD|COLUMN|SUM|AVG|COUNT|GROUP_BOTTOM|GROUP_REPEAT|GROUP_END(?:_N[1-9][0-9]*|_NO_BREAK)?|GROUP)\s*:\s*(?P<name>[^|.\s][^|.]*?)\s*(?:\|(?P<mask>[^{}|]{1,60}))?$",
     re.IGNORECASE,
 )
 FONT_STYLE = {(False, False): 1, (True, False): 2, (False, True): 3, (True, True): 4}
+BORDER_STYLES = {"single", "thick", "dotted", "dashed", "dashSmallGap", "dotDash", "dotDotDash", "double", "triple"}
+
+
+def ascii_markers(text: str) -> str:
+    """Nombres de los marcadores sin tildes ni eñes (la máscara tras «|» no se toca).
+
+    {{FIELD:CAJA.CF_CONCLUSIÓN}} -> {{FIELD:CAJA.CF_CONCLUSION}}: el modelo de Reports usa
+    nombres internos ASCII, y el nombre original del .rdf sigue siendo válido en el Word.
+    """
+
+    if text.isascii() or "{{" not in text:
+        return text
+
+    def replace(match: re.Match) -> str:
+        inner = match.group(1)
+        name, bar, mask = inner.partition("|")
+        return "{{" + ascii_name(name) + bar + mask + "}}"
+
+    return TOKEN_PATTERN.sub(replace, text)
+
+
+def _base_marker_kind(kind: str) -> str:
+    kind = kind.upper()
+    if kind in {"AVG", "COUNT"}:
+        return "SUM"                   # promedio y conteo: mismas reglas de ubicación que un total
+    if kind == "GROUP_REPEAT":
+        return "GROUP"                 # GROUP que además se repite en cada página del grupo
+    return "GROUP_END" if kind.startswith("GROUP_END_N") else kind
+
+
+def _group_end_level(kind: str) -> int | None:
+    match = re.fullmatch(r"GROUP_END_N([1-9][0-9]*)", kind.upper())
+    return int(match.group(1)) if match else None
 
 
 @dataclass(slots=True)
@@ -67,6 +115,120 @@ class LayoutTemplate:
     pending: list[str] = field(default_factory=list)             # trabajo manual detectado con Reports
 
 
+def _word_columns(section: Any, content_width: float) -> dict[str, Any] | None:
+    """Anchos y orígenes de las columnas nativas, en mm y de izquierda a derecha."""
+    cols = section._sectPr.find(qn("w:cols"))
+    if cols is None:
+        return None
+    children = list(cols.findall(qn("w:col")))
+    count = int(cols.get(qn("w:num"), str(len(children) or 1)))
+    if count == 1:
+        return None
+    if count not in {2, 3}:
+        raise ValueError("Solo se admiten dos o tres columnas de Word.")
+    if cols.get(qn("w:rtl"), "0") not in {"0", "false", "off"}:
+        raise ValueError("Las columnas de Word deben ordenarse de izquierda a derecha.")
+    if cols.get(qn("w:sep"), "0") not in {"0", "false", "off"}:
+        raise ValueError("Desactive la línea separadora de las columnas de Word.")
+    gap = int(cols.get(qn("w:space"), "720")) * TWIP_MM
+    if cols.get(qn("w:equalWidth"), "1") in {"0", "false", "off"}:
+        if len(children) != count:
+            raise ValueError("Faltan anchos de las columnas desiguales de Word.")
+        widths = [int(col.get(qn("w:w"), "0")) * TWIP_MM for col in children]
+        gaps = [int(col.get(qn("w:space"), str(round(gap / TWIP_MM)))) * TWIP_MM
+                for col in children[:-1]]
+    else:
+        widths = [(content_width - gap * (count - 1)) / count] * count
+        gaps = [gap] * (count - 1)
+    if any(w <= 0 for w in widths) or any(g < 0 for g in gaps) or sum(widths) + sum(gaps) > content_width + 0.05:
+        raise ValueError("Los anchos y separaciones de las columnas de Word deben ser positivos y caber entre los márgenes (se admite separación cero).")
+    offsets = [sum(widths[:i]) + sum(gaps[:i]) for i in range(count)]
+    return {"widths": widths, "gap": 0, "offsets": offsets, "native": True}
+
+
+def _native_column_items(document: Any, diagnostics: Diagnostics, content_width: float
+                         ) -> tuple[list[Any], dict[Any, dict[str, Any]], dict[Any, int]]:
+    """Normaliza secciones/saltos a los mismos grupos laterales, sin modificar el XML original.
+
+    Los párrafos y tablas originales se mantienen para conservar los índices de revisión.
+    Solo las directivas de apertura/cierre son nodos sintéticos que nunca se imprimen.
+    """
+    sections = list(document.sections)
+    configs = []
+    for index, section in enumerate(sections, 1):
+        try:
+            configs.append(_word_columns(section, content_width))
+        except (ValueError, TypeError, OverflowError) as exc:
+            diagnostics.error("LAYOUT-SIDE-002", f"Columnas de Word inválidas: {exc}", location=f"Sección {index}")
+            configs.append(None)
+    items = list(document.element.body.iterchildren())
+    if not any(configs):
+        if len(sections) != 1:
+            diagnostics.error("DOCX-STRUCT-002", "Varias secciones solo se admiten para distribuir tablas en columnas de Word.")
+        return items, {}, {}
+
+    first = sections[0]
+    properties = ("page_width", "page_height", "orientation", "left_margin", "right_margin", "top_margin", "bottom_margin",
+                  "header_distance", "footer_distance", "gutter")
+    references = {(node.tag, node.get(qn("w:type"))): node.get(qn("r:id"))
+                  for node in first._sectPr if node.tag in {qn("w:headerReference"), qn("w:footerReference")}}
+    for index, section in enumerate(sections):
+        if any(getattr(section, name) != getattr(first, name) for name in properties):
+            diagnostics.error("DOCX-STRUCT-002", "Las secciones de columnas deben conservar papel, orientación, márgenes y distancias de encabezado/pie.", location=f"Sección {index + 1}")
+        if index and section.start_type != WD_SECTION_START.CONTINUOUS:
+            diagnostics.error("DOCX-STRUCT-002", "Use saltos de sección continuos para entrar y salir de las columnas de Word.", location=f"Sección {index + 1}")
+        if section.different_first_page_header_footer:
+            diagnostics.error("DOCX-STRUCT-003", "No se admite encabezado o pie diferente en la primera página.")
+        for node in section._sectPr:
+            if node.tag in {qn("w:headerReference"), qn("w:footerReference")} and references.get((node.tag, node.get(qn("w:type")))) != node.get(qn("r:id")):
+                diagnostics.error("DOCX-STRUCT-002", "Mantenga los encabezados y pies vinculados entre las secciones de columnas.", location=f"Sección {index + 1}")
+
+    def directive(text: str) -> Any:
+        p = OxmlElement("w:p")
+        run = OxmlElement("w:r")
+        node = OxmlElement("w:t")
+        node.text = text
+        run.append(node)
+        p.append(run)
+        return p
+
+    output: list[Any] = []
+    openings: dict[Any, dict[str, Any]] = {}
+    lanes: dict[Any, int] = {}
+    section_index = 0
+    lane = 1
+    at_start = True
+    for child in items:
+        config = configs[section_index]
+        if at_start and config:
+            opening = directive("{{COLUMNS:" + ",".join(f"{w:.8f}" for w in config["widths"]) + "|0}}")
+            openings[opening] = config
+            output.append(opening)
+        at_start = False
+        boundary = child.tag == qn("w:sectPr") or (child.tag == qn("w:p") and child.find(f"{qn('w:pPr')}/{qn('w:sectPr')}") is not None)
+        raw = "".join(t.text or "" for t in child.iter(qn("w:t"))).strip() if child.tag == qn("w:p") else ""
+        breaks = [br for br in child.iter(qn("w:br")) if br.get(qn("w:type")) in {"column", "page"}]
+        if config and re.search(r"\{\{\s*COLUMNS(?:_END)?\b", raw, re.IGNORECASE):
+            diagnostics.error("LAYOUT-SIDE-002", "No mezcle COLUMNS/COLUMNS_END con una sección de columnas nativas de Word.")
+        if config and breaks:
+            if child.tag != qn("w:p") or raw or len(breaks) != 1 or breaks[0].get(qn("w:type")) != "column":
+                diagnostics.error("LAYOUT-SIDE-002", "Use un salto de columna en un párrafo propio, fuera de tablas; no use saltos de página dentro del grupo.")
+            else:
+                lane += 1
+                if lane > len(config["widths"]):
+                    diagnostics.error("LAYOUT-SIDE-002", "Hay más saltos de columna que columnas disponibles en la sección.")
+        elif not (boundary and not raw):
+            output.append(child)
+            if config:
+                lanes[child] = lane
+        if boundary:
+            if config:
+                output.append(directive("{{COLUMNS_END}}"))
+            section_index += 1
+            at_start, lane = True, 1
+    return output, openings, lanes
+
+
 def is_layout_docx(path: Path) -> bool:
     """Plantilla en modo layout: usa marcadores con CONSULTA.COLUMNA."""
 
@@ -75,7 +237,13 @@ def is_layout_docx(path: Path) -> bool:
     except Exception:
         return False
     text = document.element.xml
-    if re.search(r"\{\{\s*(COLUMN|FIELD|SUM)\s*:\s*[A-Za-z][\w$#]*\.", text) or re.search(r"\{\{\s*SUM\s*:", text):
+    if SIDE_DIRECTIVE.search(text):
+        return True
+    if any((cols := section._sectPr.find(qn("w:cols"))) is not None
+           and (cols.get(qn("w:num"), "1") != "1" or len(cols.findall(qn("w:col"))) > 1)
+           for section in document.sections):
+        return True
+    if re.search(r"\{\{\s*(AUTO|COLUMN|FIELD|SUM|AVG|COUNT)\s*:\s*[A-Za-z][\w$#]*\.", text) or re.search(r"\{\{\s*(AUTO|SUM|AVG|COUNT)\s*:", text):
         return True
     # El modo simple admite una sola tabla y ninguna en encabezado o pie: más que eso es
     # modo layout aunque los marcadores aún estén sin completar ({{COLUMN:}}).
@@ -97,84 +265,196 @@ class _Reader:
         self.diagnostics = diagnostics
         self.template = template
         self.model = model          # ReportsModel opcional: resuelve nombres de Oracle Reports
+        self._border_cache: dict[Any, list[Any] | None] = {}
+        self._native_items: list[Any] | None = None
+        self._native_openings: dict[Any, dict[str, Any]] = {}
+        self._native_lanes: dict[Any, int] = {}
+        self._cell_fields: dict[Any, set[str]] = {}   # celda de Word -> campos de Reports que contenía
+        self._origins: dict[str, str] = {}             # marcador reescrito -> como está escrito (párrafo actual)
+        self._cell_origins: dict[Any, dict[str, str]] = {}  # celda -> sus marcadores reescritos y originales
+        self._context: str | None = None               # texto (original) del párrafo que se revisa
+        self._current_paragraph: Any = None            # párrafo de Word que se revisa (para la copia de revisión)
+        self._current_token: str | None = None         # marcador que se revisa (reescrito)
+        self._p_index: dict[Any, dict[Any, int]] = {}  # raíz XML -> posición de cada párrafo
         normal = document.styles["Normal"].font
         self.default_size = float(normal.size.pt) if normal.size is not None else 11.0
 
     # ------------------------------------------------------------- marcadores
-    def resolve_text(self, text: str, location: str) -> str:
+    def resolve_text(self, text: str, location: str,
+                     auto_kind: str | dict[str, str] | None = "FIELD") -> str:
         """Con el Modelo de Datos de Reports, completa la consulta de los marcadores.
 
         {{COLUMN:F_115}} o {{COLUMN:INTERES2}} -> {{COLUMN:AMORTIZACIONES.INTERES2|99,999.00}}
         """
 
+        original_text = text
+        text = ascii_markers(text)
         if self.model is None or "{{" not in text:
+            self._remember_origins(original_text, text)
             return text
 
         def replace(match: re.Match) -> str:
             unqualified = UNQUALIFIED_PATTERN.match(match.group(1))
             if unqualified is None:
                 return match.group(0)
-            kind = unqualified.group("kind").upper()
+            marker_kind = unqualified.group("kind").upper()
+            kind = _base_marker_kind(marker_kind)
             name = unqualified.group("name").strip()
+            if kind == "AUTO":
+                inferred = auto_kind.get(name.upper()) if isinstance(auto_kind, dict) else auto_kind
+                if inferred is None:
+                    return match.group(0)
+                kind = inferred
+                marker_kind = inferred
             resolution = self.model.resolve(kind, name)
             if resolution is None:
                 if kind != "FIELD":
                     suggestions = self.model.suggestions(name)
-                    self.diagnostics.error(
+                    self._error(
                         "LAYOUT-TOKEN-009",
                         f"{match.group(0)}: {name} no existe en el Modelo de Datos de Reports.",
                         location=location,
                         suggestion=("¿Quiso decir " + ", ".join(suggestions) + "?") if suggestions else None,
+                        token=match.group(0),
                     )
                 return match.group(0)
             if resolution.pending and resolution.pending not in self.template.pending:
                 self.template.pending.append(resolution.pending)
                 self.diagnostics.warning("LAYOUT-REPORTS-010", resolution.pending, location=location)
-            mask = unqualified.group("mask") or resolution.mask
-            return "{{" + f"{kind}:{resolution.marker}" + (f"|{mask}" if mask else "") + "}}"
+            if kind in {"GROUP", "GROUP_END", "GROUP_BOTTOM"} and unqualified.group("mask") is not None:
+                self._error("LAYOUT-TOKEN-002", f"{match.group(0)} no admite formato.", location=location,
+                            token=match.group(0))
+                return match.group(0)
+            mask = None if kind in {"GROUP", "GROUP_END", "GROUP_BOTTOM"} else unqualified.group("mask") or resolution.mask
+            return "{{" + f"{marker_kind}:{resolution.marker}" + (f"|{mask}" if mask else "") + "}}"
 
-        return TOKEN_PATTERN.sub(replace, text)
+        resolved = TOKEN_PATTERN.sub(replace, text)
+        self._remember_origins(original_text, resolved)
+        return resolved
+
+    def _error(self, code: str, message: str, *, location: str | None = None,
+               suggestion: str | None = None, token: str | None = None, fix: str | None = None) -> None:
+        """Error de un marcador: además del mensaje, queda ubicado para la copia de revisión.
+
+        ``fix`` es el marcador corregido (como debería escribirse en el Word) cuando la
+        corrección es inequívoca; si no, el problema queda pendiente (amarillo).
+        """
+
+        token = token or self._current_token
+        written = self._origins.get(token, token) if token else None
+        if fix is not None:
+            suggestion = ((suggestion + " ") if suggestion else "") + f"Corrección propuesta: {fix}."
+        self.diagnostics.error(code, message, location=location, suggestion=suggestion)
+        paragraph = self._current_paragraph
+        if paragraph is None or written is None:
+            return
+        root = paragraph.getroottree().getroot()
+        index = self._p_index.get(root)
+        if index is None:
+            index = self._p_index[root] = {p: i for i, p in enumerate(root.iter(qn("w:p")))}
+        self.diagnostics.marker_issues.append({
+            "docx": str(self.template.source_path), "part": root.tag.rsplit("}", 1)[-1],
+            "paragraph": index.get(paragraph), "written": written, "code": code,
+            "message": message, "location": location, "suggestion": suggestion, "fix": fix,
+        })
+
+    def _fixed_kind(self, kind: str) -> str | None:
+        """Marcador escrito con otro tipo: {{SUM:X}} -> {{COLUMN:X}} (conserva nombre y formato)."""
+
+        written = self._origins.get(self._current_token or "", self._current_token or "")
+        fixed = re.sub(r"^\{\{\s*[A-Z_0-9]+\s*:", "{{" + kind + ":", written, count=1, flags=re.IGNORECASE)
+        return fixed if fixed != written else None
+
+    def _remember_origins(self, before: str, after: str) -> None:
+        old = [m.group(0) for m in TOKEN_PATTERN.finditer(before)]
+        new = [m.group(0) for m in TOKEN_PATTERN.finditer(after)]
+        if len(old) == len(new):
+            for written, rewritten in zip(old, new):
+                if written != rewritten:
+                    self._origins.setdefault(rewritten, self._origins.get(written, written))
+
+    def original_text(self, text: str) -> str:
+        """El texto con cada marcador tal como está escrito en el Word."""
+
+        return TOKEN_PATTERN.sub(lambda m: self._origins.get(m.group(0), m.group(0)), text)
+
+    def _show(self, token: str) -> str:
+        """Marcador para un mensaje: como está en el Word y, si cambió, cómo se interpretó."""
+
+        written = self._origins.get(token)
+        if written and written != token:
+            return f"{written} (el compilador lo interpretó como {token})"
+        return token
 
     def check_markers(self, text: str, *, zone: str, location: str, query: str | None = None) -> None:
         """zone: page (encabezado/pie), body, cell, data-header, data-body, data-footer."""
 
+        if self._context:
+            location = f"{location} · texto en Word: «{self._context}»"
         if text.count("{{") != text.count("}}"):
-            self.diagnostics.error("LAYOUT-TOKEN-001", "Hay llaves de marcador sin cerrar.", location=location)
+            self._error("LAYOUT-TOKEN-001", "Hay llaves de marcador sin cerrar.", location=location)
         for match in TOKEN_PATTERN.finditer(text):
+            shown = self._show(match.group(0))
+            self._current_token = match.group(0)
             inner = match.group(1).strip(" ").upper()
             if report_empty_marker(match.group(0), inner, self.diagnostics, location, "LAYOUT-TOKEN-008", layout=True):
                 continue
             parsed = MARKER_PATTERN.match(inner)
             if parsed is None:
-                self.diagnostics.error(
-                    "LAYOUT-TOKEN-002", f"Marcador desconocido o mal formado: {match.group(0)}.", location=location
+                self._error(
+                    "LAYOUT-TOKEN-002", f"Marcador desconocido o mal formado: {shown}.", location=location
                 )
                 continue
-            kind, name = parsed.group("kind"), parsed.group("name")
-            needs_name = kind in {"FIELD", "LABEL", "COLUMN", "SUM", "GROUP", "GROUP_END"}
+            kind, name = _base_marker_kind(parsed.group("kind")), parsed.group("name")
+            if kind == "AUTO":
+                self._error(
+                    "LAYOUT-TOKEN-010",
+                    f"No se pudo decidir automáticamente si {shown} es FIELD, COLUMN o SUM.",
+                    location=location,
+                    suggestion=("Cargue el Word junto con su RDF/XML y use el nombre del campo de Reports."
+                                if self.model is None else
+                                "Use COLUMN en la fila que se repite, SUM en una fila de totales o FIELD para un valor aislado."),
+                )
+                continue
+            needs_name = kind in {"FIELD", "LABEL", "COLUMN", "SUM", "GROUP", "GROUP_END", "GROUP_BOTTOM"}
+            if kind in {"TABLE_HEADER", "PAGE_HEADER", "GROUP_HEADER"}:
+                needs_name = True
             if needs_name != (name is not None):
-                self.diagnostics.error("LAYOUT-TOKEN-002", f"Marcador mal formado: {match.group(0)}.", location=location)
+                self._error("LAYOUT-TOKEN-002", f"Marcador mal formado: {shown}.", location=location)
                 continue
             if kind in {"PAGE", "PAGES"} and zone != "page":
-                self.diagnostics.error(
+                self._error(
                     "LAYOUT-TOKEN-003",
-                    f"{match.group(0)} solo se admite en el encabezado o el pie de página de Word.",
+                    f"{shown} solo se admite en el encabezado o el pie de página de Word.",
                     location=location,
                 )
-            if kind in {"COLUMN", "SUM", "GROUP", "GROUP_END"}:
+            if kind in {"TABLE_HEADER", "PAGE_HEADER", "GROUP_HEADER"}:
+                if zone not in {"data-header", "data-group", "data-footer"}:
+                    self._error("LAYOUT-TOKEN-005", f"Se encontró {shown} fuera de una fila de encabezado de tabla.", location=location)
+                    continue
+                table_query = name.split(".", 1)[0].upper()
+                if kind == "GROUP_HEADER" and "." not in name:
+                    self._error("LAYOUT-TOKEN-004", f"{shown} debe indicar CONSULTA.COLUMNA.", location=location)
+                    continue
+                if query is not None and table_query != query:
+                    self._error("LAYOUT-TOKEN-006", f"{shown} no pertenece a la consulta {query} de esta tabla.", location=location)
+                self.template.queries.setdefault(table_query, set())
+                continue
+            if kind in {"COLUMN", "SUM", "GROUP", "GROUP_END", "GROUP_BOTTOM"}:
                 if "." not in name:
-                    self.diagnostics.error(
+                    self._error(
                         "LAYOUT-TOKEN-004",
-                        f"{match.group(0)} debe indicar CONSULTA.COLUMNA.",
+                        f"{shown} debe indicar CONSULTA.COLUMNA.",
                         location=location,
                     )
                     continue
                 expected = ({"data-body", "data-group"} if kind == "COLUMN" else
                             {"data-group"} if kind == "GROUP" else
                             {"data-footer"} if kind == "GROUP_END" else
+                            {"group-bottom"} if kind == "GROUP_BOTTOM" else
                             {"data-footer", "data-header", "data-group"})
-                if kind in {"GROUP", "GROUP_END"} and parsed.group("mask") is not None:
-                    self.diagnostics.error("LAYOUT-TOKEN-002", f"{match.group(0)} no admite formato.", location=location)
+                if kind in {"GROUP", "GROUP_END", "GROUP_BOTTOM"} and parsed.group("mask") is not None:
+                    self._error("LAYOUT-TOKEN-002", f"{shown} no admite formato.", location=location)
                 if zone not in expected:
                     where = ("la fila que se repite o en una fila de grupo de una tabla de datos" if kind == "COLUMN"
                              else "una fila de grupo de una tabla de datos" if kind == "GROUP"
@@ -184,11 +464,20 @@ class _Reader:
                         "cell": "una tabla sin fila de detalle", "data-header": "una fila de títulos",
                         "data-body": "la fila de detalle", "data-footer": "una fila de totales",
                     }.get(zone, "otra zona del documento")
-                    self.diagnostics.error(
+                    own_column = (kind == "SUM" and zone == "data-body" and query is not None
+                                  and name.split(".", 1)[0] == query
+                                  and not (self.model is not None and (self.model.columns.get(name.split(".", 1)[1])
+                                                                       or None) is not None
+                                           and self.model.columns[name.split(".", 1)[1]].kind == "summary"))
+                    self._error(
                         "LAYOUT-TOKEN-005",
-                        f"Se encontró {match.group(0)} en {found}; se esperaba en {where}.",
+                        f"Se encontró {shown} en {found}; se esperaba en {where}.",
                         location=location,
-                        suggestion=("Mueva el marcador a la fila que corresponde a cada registro de la consulta."
+                        # SUM en la fila que se repite: solo puede ser el valor de cada fila.
+                        fix=self._fixed_kind("COLUMN") if own_column else None,
+                        suggestion=("En la fila que se repite, el valor de cada registro se escribe con COLUMN."
+                                    if own_column else
+                                    "Mueva el marcador a la fila que corresponde a cada registro de la consulta."
                                     if kind == "COLUMN" else
                                     "Coloque GROUP en una fila anterior al detalle de la tabla de datos."
                                     if kind == "GROUP" else
@@ -196,16 +485,25 @@ class _Reader:
                     )
                     continue
                 table_query, column = name.split(".", 1)
-                if query is not None and table_query != query:
-                    self.diagnostics.error(
+                translated_group = (kind in {"GROUP", "GROUP_END", "GROUP_BOTTOM"} and query is not None
+                                    and self._group_keys_for_query(table_query, column, query) is not None)
+                if query is not None and table_query != query and not translated_group:
+                    reports_value = (kind in {"SUM", "COLUMN"} and self.model is not None
+                                     and column in self.model.columns
+                                     and self.model.columns[column].kind in {"summary", "formula", "placeholder"})
+                    self._error(
                         "LAYOUT-TOKEN-006",
-                        f"{match.group(0)} no pertenece a la consulta {query} de esta tabla.",
+                        f"{shown} no pertenece a la consulta {query} de esta tabla.",
                         location=location,
+                        suggestion=("Es un total o una fórmula de Reports de otra consulta: se imprime con FIELD, "
+                                    "que el motor calcula como en Reports." if reports_value else None),
+                        # Total/fórmula de Reports de otra consulta: su valor se muestra con FIELD.
+                        fix=self._fixed_kind("FIELD") if reports_value else None,
                     )
                 self.template.queries.setdefault(table_query, set()).add(column)
             elif kind in {"FIELD", "LABEL"}:
                 if kind == "LABEL" and not parsed.group("mask"):
-                    self.diagnostics.error("LAYOUT-TOKEN-002", f"{match.group(0)} debe incluir el rótulo después de |.", location=location)
+                    self._error("LAYOUT-TOKEN-002", f"{shown} debe incluir el rótulo después de |.", location=location)
                 if "." in name:
                     source, column = name.split(".", 1)
                     self.template.queries.setdefault(source, set()).add(column)
@@ -246,8 +544,14 @@ class _Reader:
             style["x"] = 1                      # tachado
         return style
 
-    def paragraph(self, element: Any, parent: Any, *, zone: str, location: str, query: str | None = None) -> dict[str, Any]:
+    def paragraph(self, element: Any, parent: Any, *, zone: str, location: str,
+                  query: str | None = None, auto_kind: str | dict[str, str] | None = "FIELD") -> dict[str, Any]:
         paragraph = Paragraph(element, parent)
+        report_bottom = False
+        keep_flags: set[str] = set()
+        show_if: list[str] = []         # {{SHOW_IF:...}} (texto de cada marca)
+        hide_empty = False              # {{HIDE_EMPTY}}
+        show_empty = False              # {{SHOW_EMPTY}}
         lines: list[list[dict[str, Any]]] = [[]]
         for run in paragraph.runs:
             style = self.run_style(run, paragraph, location)
@@ -262,9 +566,42 @@ class _Reader:
                     line[-1]["t"] += piece
                 else:
                     line.append({"t": piece, **style})
+        self._current_paragraph = element
+        # Marcadores ya reescritos al leer la tabla: se recuerda cómo estaban escritos en esta celda.
+        cell = next(element.iterancestors(qn("w:tc")), None)
+        self._origins = dict(self._cell_origins.get(cell, {})) if cell is not None else {}
+        # Texto del párrafo tal como lo ve quien edita el Word (para ubicar los mensajes).
+        written = re.sub(r"\s+", " ", self.original_text("".join(r.text for r in paragraph.runs))).strip()
+        if SIDE_DIRECTIVE.search(written):
+            self.diagnostics.error(
+                "LAYOUT-SIDE-001", "Las directivas COLUMNS, TABLE y AFTER deben estar en párrafos propios del cuerpo, fuera de tablas.",
+                location=location)
+        self._context = (written[:87] + "...") if len(written) > 90 else (written or None)
         for line in lines:
             for run in line:
-                run["t"] = self.resolve_text(run["t"], location)
+                had_directive = False
+                for match in SHOW_IF_PATTERN.finditer(run["t"]):
+                    show_if.append(match.group(1))
+                    had_directive = True
+                if HIDE_EMPTY_PATTERN.search(run["t"]):
+                    hide_empty = had_directive = True
+                if SHOW_EMPTY_PATTERN.search(run["t"]):
+                    show_empty = had_directive = True
+                if had_directive:
+                    run["t"] = SHOW_EMPTY_PATTERN.sub("", HIDE_EMPTY_PATTERN.sub("", SHOW_IF_PATTERN.sub("", run["t"])))
+                    if not zone.startswith("data-"):
+                        self.diagnostics.error(
+                            "LAYOUT-SHOWIF-001",
+                            "{{SHOW_IF:...}}, {{HIDE_EMPTY}} y {{SHOW_EMPTY}} solo se admiten en una tabla de datos "
+                            "(fila de detalle o fila {{GROUP:...}}).",
+                            location=location)
+                run["t"] = self.resolve_text(run["t"], location, auto_kind=auto_kind)
+                if zone == "data-body" and query and re.search(
+                        r"\{\{\s*FIELD\s*:\s*" + re.escape(query) + r"\.", run["t"], re.IGNORECASE):
+                    # Fila que se repite: un FIELD de su propia consulta solo puede ser el valor de
+                    # cada registro (FIELD imprimiría siempre la primera fila).
+                    run["t"] = re.sub(r"\{\{\s*FIELD\s*:\s*" + re.escape(query) + r"\.", "{{COLUMN:" + query + ".",
+                                      run["t"], flags=re.IGNORECASE)
                 if zone == "data-group" and query:
                     # Fila de grupo: sus datos cambian con cada grupo, como una columna.
                     run["t"] = re.sub(r"\{\{\s*FIELD\s*:\s*" + re.escape(query) + r"\.", "{{COLUMN:" + query + ".",
@@ -291,10 +628,38 @@ class _Reader:
                         location=location,
                     )
                 self.check_markers(run["t"], zone=zone, location=location, query=query)
-                if zone in {"data-group", "data-footer"}:
-                    # Directiva de Word: vincula una fila estática a un grupo sin imprimirla.
-                    run["t"] = re.sub(r"\{\{\s*GROUP(?:_END)?\s*:\s*" + IDENT + r"\." + IDENT + r"\s*\}\}",
+                before_directives = run["t"]
+                # {{WRAP}}: la celda ajusta su texto aunque el campo de Reports sea de alto fijo.
+                run["t"] = re.sub(r"\{\{\s*WRAP\s*\}\}", "", run["t"], flags=re.IGNORECASE)
+                # {{REPORT_BOTTOM}}: desde este párrafo, el cuerpo va al pie de la última hoja.
+                if re.search(r"\{\{\s*REPORT_BOTTOM\s*\}\}", run["t"], re.IGNORECASE):
+                    if zone != "body":
+                        self.diagnostics.error("LAYOUT-TOKEN-005",
+                                               "{{REPORT_BOTTOM}} solo se admite en un párrafo del cuerpo.",
+                                               location=location)
+                    report_bottom = True
+                    run["t"] = re.sub(r"\{\{\s*REPORT_BOTTOM\s*\}\}", "", run["t"], flags=re.IGNORECASE)
+                # {{KEEP}} ... {{KEEP_END}}: el bloque entre ambas marcas se dibuja en una sola hoja.
+                for marker, flag in (("KEEP", "_ks"), ("KEEP_END", "_ke")):
+                    pattern = r"\{\{\s*" + marker + r"\s*\}\}"
+                    if re.search(pattern, run["t"], re.IGNORECASE):
+                        if zone != "body":
+                            self.diagnostics.error(
+                                "LAYOUT-KEEP-001", f"{{{{{marker}}}}} solo se admite en un párrafo del cuerpo, fuera de tablas.",
+                                location=location,
+                                suggestion="Escriba la marca en un párrafo propio, antes o después de la tabla.")
+                        keep_flags.add(flag)
+                        run["t"] = re.sub(pattern, "", run["t"], flags=re.IGNORECASE)
+                if zone in {"data-header", "data-group", "data-footer", "group-bottom"}:
+                    # Directiva de Word: vincula una fila estática a un grupo (o la marca como
+                    # encabezado de página/tabla) sin imprimirla.
+                    run["t"] = re.sub(r"\{\{\s*(?:TABLE_HEADER|PAGE_HEADER|GROUP_HEADER|GROUP_REPEAT|GROUP_END(?:_N[1-9][0-9]*|_NO_BREAK)?|GROUP_BOTTOM|GROUP)\s*:\s*" + IDENT + r"(?:\." + IDENT + r")?\s*\}\}",
                                       "", run["t"], flags=re.IGNORECASE)
+                # Un fragmento que solo tenía directivas no se imprime: tampoco debe dar
+                # alto a la línea con su tamaño de letra (desalinearía la fila).
+                run["_drop"] = (before_directives != "" or had_directive) and run["t"] == ""
+        lines = [[run for run in line if not run.pop("_drop", False)] for line in lines]
+        self._context = None
         fmt = paragraph.paragraph_format
         style_fmt = paragraph.style.paragraph_format if paragraph.style is not None else None
         before = fmt.space_before if fmt.space_before is not None else (style_fmt.space_before if style_fmt else None)
@@ -308,14 +673,67 @@ class _Reader:
             size = mark.find(qn("w:rPr")).find(qn("w:sz"))
             if size is not None and size.get(qn("w:val"), "").isdigit():
                 mark_size = int(size.get(qn("w:val"))) / 2
+        indent = self._indent(element, paragraph)
         return {
             "k": "P",
             "al": {1: "C", 2: "R", 3: "L"}.get(int(alignment) if alignment is not None else 0, "L"),
+            **indent,
             "bf": round(before.pt * PT_MM, 2) if before is not None else 0,
             "af": round(after.pt * PT_MM, 2) if after is not None else 0,
             "es": mark_size,
             "ln": lines,
+            **({"rb": True} if report_bottom else {}),
+            **{flag: True for flag in sorted(keep_flags)},
+            **({"_si": show_if} if show_if else {}),
+            **({"_hx": True} if hide_empty else {}),
+            **({"_se": True} if show_empty else {}),
+            # Párrafo que solo contenía {{KEEP}}/{{KEEP_END}}: se quita del cuerpo.
+            **({"_ko": True} if keep_flags and not report_bottom and not any(run["t"].strip() for line in lines for run in line) else {}),
         }
+
+    @staticmethod
+    def _indent(element: Any, paragraph: Paragraph) -> dict[str, float]:
+        """Sangría del párrafo en mm: li (antes del texto), ri (después), fi (primera línea; negativa = francesa).
+
+        Se lee el w:ind del párrafo; lo que no declara se hereda de su estilo (y de los
+        estilos base). Word acepta valores negativos: el texto entra en el margen de la celda.
+        """
+
+        def read(node: Any) -> dict[str, float]:
+            values: dict[str, float] = {}
+            ind = node.find(qn("w:ind")) if node is not None else None
+            if ind is None:
+                return values
+
+            def twips(*names: str) -> float | None:
+                for name in names:
+                    raw = ind.get(qn(f"w:{name}"))
+                    if raw is not None and raw.lstrip("-").isdigit():
+                        return int(raw) * TWIP_MM
+                return None
+
+            left, right = twips("left", "start"), twips("right", "end")
+            first, hanging = twips("firstLine"), twips("hanging")
+            if left is not None:
+                values["li"] = left
+            if right is not None:
+                values["ri"] = right
+            if hanging is not None:
+                values["fi"] = -hanging
+            elif first is not None:
+                values["fi"] = first
+            return values
+
+        chain = []
+        style = paragraph.style
+        while style is not None:
+            chain.append(style.element.find(qn("w:pPr")))
+            style = style.base_style
+        values: dict[str, float] = {}
+        for node in reversed(chain):                  # del estilo base al párrafo
+            values.update(read(node))
+        values.update(read(element.find(qn("w:pPr"))))
+        return {key: round(value, 2) for key, value in values.items() if round(value, 2) != 0}
 
     # ------------------------------------------------------------- tablas
     @staticmethod
@@ -325,15 +743,28 @@ class _Reader:
         value = element.get(qn(attribute))
         return round(int(value) * TWIP_MM, 2) if value and value.lstrip("-").isdigit() else default
 
-    @staticmethod
-    def _border(element: Any) -> list[Any] | None:
+    def _border(self, element: Any, location: str) -> list[Any] | None:
         if element is None or element.get(qn("w:val"), "nil") in {"nil", "none"}:
             return None
+        if element in self._border_cache:
+            return self._border_cache[element]
+        style = element.get(qn("w:val"), "single")
+        if style not in BORDER_STYLES:
+            self.diagnostics.warning("LAYOUT-BORDER-001",
+                                     f"El borde de Word {style!r} no está admitido; se imprime continuo con su grosor y color.",
+                                     location=location)
+            style = "single"
         size = element.get(qn("w:sz"))
         color = element.get(qn("w:color"))
         width = round(int(size) / 8, 2) if size and size.isdigit() else 0.5
         color = color.upper() if color and color.casefold() != "auto" else "000000"
-        return [max(width, 0.25), color]
+        if not re.fullmatch(r"[0-9A-F]{6}", color):
+            self.diagnostics.warning("LAYOUT-BORDER-002", "Color de borde inválido; se usa negro.", location=location)
+            color = "000000"
+        # Mantener el contrato histórico de dos elementos para líneas continuas.
+        result = [max(width, 0.25), color] + ([style] if style not in {"single", "thick"} else [])
+        self._border_cache[element] = result
+        return result
 
     def _table_borders(self, tbl: Any) -> Any:
         props = tbl.find(qn("w:tblPr"))
@@ -348,6 +779,93 @@ class _Reader:
                     if style_props is not None:
                         return style_props.find(qn("w:tblBorders"))
         return None
+
+    def _resolve_auto_table(self, rows_xml: list[Any], location: str) -> None:
+        """Convierte AUTO antes de decidir qué fila de la tabla se repite.
+
+        El nombre del RDF identifica el dato, pero la fila de Word identifica su uso.
+        Una fila con varios datos de la misma consulta (o la única fila candidata de
+        esa consulta) es detalle; una fila con SUM explícito es total. Los resúmenes
+        del RDF se tratan como SUM solo cuando la tabla también tiene detalle.
+        """
+
+        if self.model is None:
+            return
+
+        rows: list[dict[str, Any]] = []
+        ordinary_rows: dict[str, set[int]] = {}
+        for index, row in enumerate(rows_xml):
+            text = "".join(node.text or "" for node in row.iter(qn("w:t")))
+            entries = []
+            for match in TOKEN_PATTERN.finditer(text):
+                parsed = UNQUALIFIED_PATTERN.match(match.group(1))
+                if parsed is None or parsed.group("kind").upper() != "AUTO":
+                    continue
+                name = parsed.group("name").strip().upper()
+                source = self.model.fields.get(name, (name, None))[0]
+                column = self.model.columns.get(source)
+                parameter = name in self.model.parameters
+                entries.append((name, column, parameter))
+                if column is not None and column.kind != "summary":
+                    ordinary_rows.setdefault(column.query, set()).add(index)
+            refs = self._marker_refs(text)
+            explicit = {kind for kind, _query, _column in refs}
+            rows.append({"entries": entries, "explicit": explicit, "refs": refs})
+
+        inferred: list[dict[str, str]] = [{} for _row in rows]
+        detail_queries = {query for row in rows for kind, query, _column in row["refs"]
+                          if kind == "COLUMN" and query}
+        # Primero se identifican las filas de detalle con columnas ordinarias.
+        for index, row in enumerate(rows):
+            counts: dict[str, int] = {}
+            for _name, column, _parameter in row["entries"]:
+                if column is not None and column.kind != "summary":
+                    counts[column.query] = counts.get(column.query, 0) + 1
+            for name, column, parameter in row["entries"]:
+                if parameter:
+                    inferred[index][name] = "FIELD"
+                    continue
+                if column is None or column.kind == "summary":
+                    continue
+                if "COLUMN" in row["explicit"]:
+                    kind = "COLUMN"
+                elif "SUM" in row["explicit"]:
+                    kind = "SUM"
+                elif len(rows_xml) == 1:
+                    kind = "FIELD"
+                elif (counts.get(column.query, 0) >= 2 or
+                      (len(ordinary_rows.get(column.query, ())) == 1 and len(rows_xml) > 1 and index > 0)):
+                    kind = "COLUMN"
+                else:
+                    continue
+                inferred[index][name] = kind
+                if kind == "COLUMN":
+                    detail_queries.add(column.query)
+
+        # Después se distinguen los resúmenes: junto a detalle son totales; aislados son campos.
+        for index, row in enumerate(rows):
+            for name, column, parameter in row["entries"]:
+                if name in inferred[index] or parameter or column is None:
+                    continue
+                if "COLUMN" in row["explicit"]:
+                    inferred[index][name] = "COLUMN"
+                elif "SUM" in row["explicit"]:
+                    inferred[index][name] = "SUM"
+                elif column.kind == "summary":
+                    inferred[index][name] = "SUM" if column.query in detail_queries else "FIELD"
+
+        for index, row in enumerate(rows_xml):
+            row_location = f"{location}, fila {index + 1}"
+            for node in row.iter(qn("w:t")):
+                if node.text and "{{" in node.text:
+                    # Los campos de Reports (F_x) se recuerdan por celda antes de reescribirlos
+                    # como CONSULTA.COLUMNA: su diseño (alto fijo, «allPage») se lee del RDF.
+                    cell = next((a for a in node.iterancestors(qn("w:tc"))), None)
+                    if cell is not None:
+                        self._cell_fields.setdefault(cell, set()).update(self._field_names(node.text))
+                        self._origins = self._cell_origins.setdefault(cell, {})
+                    self._current_paragraph = next(node.iterancestors(qn("w:p")), None)
+                    node.text = self.resolve_text(node.text, row_location, auto_kind=inferred[index])
 
     def table(self, tbl: Any, parent: Any, *, zone: str, content_width: float, location: str) -> dict[str, Any] | None:
         props = tbl.find(qn("w:tblPr"))
@@ -377,7 +895,7 @@ class _Reader:
         table_borders = self._table_borders(tbl)
 
         def table_side(name: str) -> list[Any] | None:
-            return self._border(table_borders.find(qn(f"w:{name}"))) if table_borders is not None else None
+            return self._border(table_borders.find(qn(f"w:{name}")), location) if table_borders is not None else None
 
         rows_xml = list(tbl.iter(qn("w:tr")))
         if any(nested is not tbl for nested in tbl.iter(qn("w:tbl"))):
@@ -397,8 +915,16 @@ class _Reader:
                 suggestion="En Word: clic derecho en la tabla > Propiedades de tabla > Ajuste del texto: Ninguno; "
                            "luego córtela y péguela en el lugar del documento donde debe aparecer.",
             )
+        self._resolve_auto_table(rows_xml, location)
         text = "".join(t.text or "" for t in tbl.iter(qn("w:t")))
         is_data = "{{COLUMN:" in re.sub(r"\s", "", text).upper()
+        bottom_positions = [(index, ref) for index, row in enumerate(rows_xml)
+                            for ref in self._marker_refs("".join(t.text or "" for t in row.iter(qn("w:t"))))
+                            if ref[0] == "GROUP_BOTTOM"] if not is_data else []
+        bottom_markers = [ref for _index, ref in bottom_positions]
+        if bottom_markers and (zone != "body" or len(bottom_markers) != 1 or bottom_markers[0][1] is None):
+            self.diagnostics.error("LAYOUT-TABLE-008", "La tabla de cierre necesita un solo GROUP_BOTTOM:CONSULTA.COLUMNA.", location=location)
+            return None
         plan = self._data_sections(rows_xml, location) if is_data else None
         if is_data and plan is None:
             return None
@@ -441,7 +967,7 @@ class _Reader:
                         for name in names:
                             node = cell_borders.find(qn(f"w:{name}"))
                             if node is not None:
-                                return self._border(node)
+                                return self._border(node, cell_location)
                     return table_side(fallback)
 
                 borders = {
@@ -457,9 +983,13 @@ class _Reader:
                 valign = {"center": "C", "bottom": "B"}.get(valign.get(qn("w:val")) if valign is not None else "", "T")
                 no_wrap = tc_props.find(qn("w:noWrap")) if tc_props is not None else None
                 clip = no_wrap is not None and no_wrap.get(qn("w:val"), "1").lower() not in {"0", "false", "off"}
+                if not clip and is_data:
+                    clip = self._clips_like_reports(cell)
                 paragraphs = [
-                    self.paragraph(p, parent, zone=row_zone if is_data else ("page" if zone == "page" else "cell"),
-                                   location=cell_location, query=query)
+                    self.paragraph(p, parent, zone=row_zone if is_data else
+                                   ("group-bottom" if bottom_markers and row_index >= bottom_positions[0][0]
+                                    else "page" if zone == "page" else "cell"),
+                                   location=cell_location, query=query, auto_kind=None)
                     for p in cell if p.tag == qn("w:p")
                 ]
                 cells.append({"c": column, "sp": span, "fl": fill, "va": valign,
@@ -535,7 +1065,48 @@ class _Reader:
 
         block = {"x": x, "w": widths, "pd": pad}
         if not is_data:
-            return {"k": "G", **block, "rs": rows}
+            if bottom_markers:
+                start = bottom_positions[0][0]
+                before_rows, bottom_rows = rows[:start], rows[start:]
+                marker_row = rows[start]
+                # Una fila de una sola celda puede dividirse por línea: lo
+                # escrito antes de la marca sigue en el flujo del grupo.
+                if len(marker_row["cs"]) == 1:
+                    cell = marker_row["cs"][0]
+                    source_cell = next(child for child in rows_xml[start] if child.tag == qn("w:tc"))
+                    marker_location = next((
+                        (p_index, Paragraph(p, parent).text[:match.start()].count("\n"))
+                        for p_index, p in enumerate(child for child in source_cell if child.tag == qn("w:p"))
+                        if (match := re.search(r"\{\{\s*GROUP_BOTTOM\s*:", Paragraph(p, parent).text, re.IGNORECASE))
+                    ), None)
+                    if marker_location is not None:
+                        p_index, line_index = marker_location
+                        before_cell, bottom_cell = deepcopy(cell), deepcopy(cell)
+                        before_cell["ps"] = deepcopy(cell["ps"][:p_index])
+                        bottom_cell["ps"] = deepcopy(cell["ps"][p_index + 1:])
+                        marker_para = cell["ps"][p_index]
+                        if line_index:
+                            prefix_para = deepcopy(marker_para)
+                            prefix_para["ln"] = marker_para["ln"][:line_index]
+                            before_cell["ps"].append(prefix_para)
+                        suffix_lines = marker_para["ln"][line_index:]
+                        if suffix_lines and any(run["t"].strip() for run in suffix_lines[0]):
+                            suffix_para = deepcopy(marker_para)
+                            suffix_para["ln"] = suffix_lines
+                            bottom_cell["ps"].insert(0, suffix_para)
+                        elif len(suffix_lines) > 1:
+                            suffix_para = deepcopy(marker_para)
+                            suffix_para["ln"] = suffix_lines[1:]
+                            bottom_cell["ps"].insert(0, suffix_para)
+                        if before_cell["ps"]:
+                            before_rows = before_rows + [{**marker_row, "h": 0, "hr": "auto", "cs": [before_cell]}]
+                        if bottom_cell["ps"]:
+                            bottom_rows = [{**marker_row, "h": 0, "hr": "auto", "cs": [bottom_cell]}] + rows[start + 1:]
+                        else:
+                            bottom_rows = rows[start + 1:]
+            return {"k": "G", **block, "rs": rows,
+                    **({"gb": list(bottom_markers[0][1:]), "gb_before": before_rows, "gb_rows": bottom_rows}
+                       if bottom_markers else {})}
         if zone == "page":
             self.diagnostics.error(
                 "LAYOUT-TABLE-006", "Las tablas de datos no se admiten en el encabezado o el pie.", location=location
@@ -550,7 +1121,7 @@ class _Reader:
                 for para in cell["ps"]
                 for line in para["ln"]
                 for run in line
-                for match in re.finditer(r"\{\{\s*SUM\s*:\s*(" + IDENT + r")\.(" + IDENT + r")", run["t"].upper())
+                for match in re.finditer(r"\{\{\s*(?:SUM|AVG|COUNT)\s*:\s*(" + IDENT + r")\.(" + IDENT + r")", run["t"].upper())
             }
 
         # Una tabla de Word puede tener varias secciones de datos (una por consulta), una
@@ -558,31 +1129,107 @@ class _Reader:
         blocks = []
         for section, query in enumerate(plan["queries"]):
             indexes = [i for i, (owner, _zone) in enumerate(plan["rows"]) if owner == section]
+            first_group = next((i for i in indexes if plan["rows"][i][1] == "data-group"), None)
+            if first_group is not None:
+                # Las filas de ancho completo contiguas antes del primer encabezado
+                # pertenecen a ese grupo, sea cual sea el texto o símbolo que contienen.
+                for index in reversed([i for i in indexes if i < first_group]):
+                    cells = rows[index]["cs"]
+                    if plan["rows"][index][1] != "data-header" or len(cells) != 1 \
+                            or cells[0]["c"] != 0 or cells[0]["sp"] != len(widths):
+                        break
+                    plan["rows"][index] = (section, "data-group")
+                    plan["groups"][index] = list(plan["groups"][first_group])
+                    plan["group_titles"].add(index)
             header = [rows[i] for i in indexes if plan["rows"][i][1] in {"data-header", "data-group"}]
             for i in indexes:
                 if plan["rows"][i][1] == "data-group":
                     rows[i]["g"] = plan["groups"][i]
-                    if i in plan["group_titles"]:
+                    explicit_kind = plan.get("explicit", {}).get(i, (None,))[0]
+                    row_text = "".join(t.text or "" for t in rows_xml[i].iter(qn("w:t")))
+                    if re.search(r"\{\{\s*GROUP_REPEAT\s*:", row_text, re.IGNORECASE):
+                        rows[i]["gh"] = True       # marca explícita: se repite en cada página del grupo
+                    elif explicit_kind == "GROUP_HEADER":
+                        pass                       # marca explícita: solo al comenzar el grupo
+                    elif i in plan["group_titles"] or self._repeats_on_each_page(rows_xml[i]):
                         rows[i]["gh"] = True
+                if plan.get("explicit", {}).get(i, (None,))[0] == "TABLE_HEADER":
+                    rows[i]["ho"] = True
             body = next(rows[i] for i in indexes if plan["rows"][i][1] == "data-body")
             footer_indexes = [i for i in indexes if plan["rows"][i][1] == "data-footer"]
             group_footer = []
             footer = [rows[i] for i in footer_indexes]
-            end_markers = [(i, col) for i in footer_indexes for kind, q, col in
-                           self._marker_refs("".join(t.text or "" for t in rows_xml[i].iter(qn("w:t"))))
-                           if kind == "GROUP_END" and q == query]
-            if end_markers:
-                first, column = end_markers[0]
-                if len(end_markers) > 1:
-                    self.diagnostics.error("LAYOUT-TABLE-007", "Solo se admite un GROUP_END por sección.",
-                                           location=location)
-                group_footer = [rows[i] for i in footer_indexes if i >= first]
-                footer = [rows[i] for i in footer_indexes if i < first]
-                group_keys = next((list(names) for names in self.model.groups.values() if column in names), [column]) if self.model else [column]
+            all_end_markers = []
+            no_break_rows: set[int] = set()     # {{GROUP_END_NO_BREAK:...}}: el grupo siguiente sigue en la misma hoja
+            for i in footer_indexes:
+                for kind, source_query, column in self._marker_refs(
+                        "".join(t.text or "" for t in rows_xml[i].iter(qn("w:t")))):
+                    if _base_marker_kind(kind) != "GROUP_END" or source_query is None or column is None:
+                        continue
+                    group_keys = self._group_keys_for_query(source_query, column, query)
+                    # El cierre de un grupo anidado lleva también las claves de sus grupos
+                    # padre, como la fila {{GROUP:...}} que abre ese mismo nivel.
+                    opener = next((row["g"] for row in header if row.get("g")
+                                   and group_keys and row["g"][-len(group_keys):] == group_keys
+                                   and len(row["g"]) > len(group_keys)), None)
+                    group_keys = list(opener) if opener else group_keys
+                    if group_keys is not None:
+                        all_end_markers.append((i, _group_end_level(kind), group_keys))
+                        if kind.upper() == "GROUP_END_NO_BREAK":
+                            no_break_rows.add(i)
+            end_markers = list(all_end_markers)
+            if len(all_end_markers) > 1:
+                levels = [level for _i, level, _keys in all_end_markers]
+                if any(level is not None for level in levels):
+                    if any(level is None for level in levels):
+                        self.diagnostics.error(
+                            "LAYOUT-TABLE-007",
+                            "No mezcle GROUP_END con GROUP_END_N1/N2 dentro del mismo cierre anidado.",
+                            location=location,
+                        )
+                    elif levels != sorted(set(levels)):
+                        self.diagnostics.error(
+                            "LAYOUT-TABLE-007",
+                            "Los cierres deben aparecer como GROUP_END_N1, GROUP_END_N2, ... de adentro hacia afuera.",
+                            location=location,
+                        )
+                # Cuando ya no existe otra clave padre, el siguiente nivel exterior
+                # repite la última clave. Ese último marcador documenta el cierre de
+                # reporte y su fila permanece en ft para imprimirse una sola vez.
+                last_i, last_level, last_keys = all_end_markers[-1]
+                prev_i, prev_level, prev_keys = all_end_markers[-2]
+                if (last_keys == prev_keys and last_level is not None and prev_level is not None
+                        and last_level > prev_level):
+                    end_markers = all_end_markers[:-1]
+                elif any(keys == previous_keys for (_i, _level, keys),
+                         (_pi, _pl, previous_keys) in zip(all_end_markers[1:], all_end_markers)):
+                    self.diagnostics.error(
+                        "LAYOUT-TABLE-007",
+                        "Solo el último GROUP_END_N puede repetir la clave anterior para cerrar el reporte.",
+                        location=location,
+                    )
+            if all_end_markers:
+                first, _level, group_keys = end_markers[0]
+                if len(all_end_markers) == 1:
+                    group_footer = [rows[i] for i in footer_indexes if i >= first]
+                    footer = [rows[i] for i in footer_indexes if i < first]
+                else:
+                    marked_rows = {i for i, _level, _keys in end_markers}
+                    all_marked_rows = {i for i, _level, _keys in all_end_markers}
+                    if len(all_marked_rows) != len(all_end_markers):
+                        self.diagnostics.error("LAYOUT-TABLE-007", "Cada fila admite un solo GROUP_END.",
+                                               location=location)
+                    footer = [rows[i] for i in footer_indexes if i not in marked_rows]
             data = {"k": "D", "q": query, **block, "hd": header, "bd": body, "ft": footer,
                     "sm": sorted(sums_in(header + footer + group_footer))}
             if group_footer:
-                data["gf"] = {"g": group_keys, "rs": group_footer}
+                # Con un solo GROUP_END cada grupo empieza en una hoja nueva (comprobantes con
+                # firmas); GROUP_END_NO_BREAK cierra el grupo sin saltar de página.
+                data["gf"] = {"g": group_keys, "rs": group_footer, **({"nb": True} if first in no_break_rows else {})}
+            elif len(all_end_markers) > 1:
+                data["gfs"] = [{"g": keys, "rs": [rows[i]], **({"lv": level} if level is not None else {})}
+                               for i, level, keys in end_markers]
+                data["sm"] = sorted(sums_in(header + footer + [rows[i] for i, _level, _keys in end_markers]))
             if sums_in([rows[i] for i in indexes if plan["rows"][i][1] == "data-header"]):
                 data["hs"] = True              # totales arriba de las filas: se calculan antes de dibujarlas
             if self.model is not None:
@@ -592,31 +1239,252 @@ class _Reader:
                     data["gt"] = [{key: rule[key] for key in ("g", "s", "op", "v")}
                                   for rule in group_rules]
                     data["vg"] = True           # no imprimir títulos de grupos ocultos
+                display = self.model.row_display.get(query, [])
+                if display:
+                    data["vis"] = [list(columns) for columns in display]   # disparador del marco de filas
+                    data["vg"] = True
                 row_rules = self.model.row_visibility.get(query, [])
                 if row_rules:
                     data["rf"] = [{key: rule[key] for key in ("s", "op", "v", "trunc")}
                                   for rule in row_rules]
+            self._apply_visibility_directives(data, query, [(rows[i], plan["rows"][i][1]) for i in indexes],
+                                              location)
             self.template.data_tables.append(query)
             blocks.append(data)
         return blocks
+
+    def _show_if_columns(self, text: str, query: str, location: str) -> list[str]:
+        """Columnas de {{SHOW_IF:Q.A, B, F_X}}: de la consulta de la tabla (nombres del RDF admitidos)."""
+
+        columns: list[str] = []
+        for raw in [part.strip() for part in text.split(",") if part.strip()]:
+            name = raw.upper()
+            if "." not in name and self.model is not None:
+                resolution = self.model.resolve("COLUMN", name)
+                name = resolution.marker.upper() if resolution is not None else name
+            owner, _dot, column = name.rpartition(".")
+            if not re.fullmatch(IDENT, column) or (owner and not re.fullmatch(IDENT, owner)):
+                self.diagnostics.error("LAYOUT-SHOWIF-002", f"{{{{SHOW_IF:{text}}}}}: «{raw}» no es un nombre válido.",
+                                       location=location, suggestion="Escriba CONSULTA.COLUMNA separadas por comas.")
+                continue
+            if owner and owner != query:
+                self.diagnostics.error(
+                    "LAYOUT-SHOWIF-002",
+                    f"{{{{SHOW_IF:{text}}}}}: {raw} es de la consulta {owner}, pero la tabla recorre {query}.",
+                    location=location,
+                    suggestion="Use columnas de la consulta de la tabla; un total de otra consulta puede calcularse en el SQL.")
+                continue
+            columns.append(column)
+            self.template.queries.setdefault(query, set()).add(column)
+        if not columns:
+            self.diagnostics.error("LAYOUT-SHOWIF-002", f"{{{{SHOW_IF:{text}}}}} no indica ninguna columna.",
+                                   location=location)
+        return columns
+
+    def _show_empty_parent(self, query: str, keys: list[str] | None, location: str) -> str | None:
+        """Consulta padre directa cuya fila de grupo lleva {{SHOW_EMPTY}} (o None con un error).
+
+        La fila {{GROUP:}} debe agrupar exactamente por las columnas que unen la consulta del
+        detalle con su padre (Data Links de igualdad): así cada fila padre es un grupo.
+        """
+
+        def fail(message: str) -> None:
+            self.diagnostics.error(
+                "LAYOUT-SHOWIF-003", message, location=location,
+                suggestion=("Ponga {{SHOW_EMPTY}} en la fila {{GROUP:...}} de la consulta padre directa del detalle "
+                            "(la que agrupa por todas las columnas de sus Data Links)."))
+
+        if keys is None:
+            fail("{{SHOW_EMPTY}} va en una fila {{GROUP:...}}.")
+            return None
+        if self.model is None:
+            fail("{{SHOW_EMPTY}} necesita el RDF/XML cargado para conocer los Data Links.")
+            return None
+        links = [link for link in self.model.links if (link.get("childQuery") or "").upper() == query
+                 and (link.get("condition") or "eq").lower() == "eq"]
+        parents = {owner.query for link in links
+                   if (owner := self.model.columns.get((link.get("parentColumn") or "").upper())) is not None}
+        children = {(link.get("childColumn") or "").upper() for link in links}
+        if len(parents) != 1 or set(keys) != children:
+            fail(f"{{{{SHOW_EMPTY}}}}: la fila agrupa por {', '.join(keys)}, pero {query} se une a su consulta "
+                 f"padre por {', '.join(sorted(children)) or 'ningún Data Link'}.")
+            return None
+        return parents.pop()
+
+    def _apply_visibility_directives(self, data: dict[str, Any], query: str,
+                                     rows: list[tuple[dict[str, Any], str]], location: str) -> None:
+        """{{SHOW_IF}} y {{HIDE_EMPTY}} de las filas de una tabla de datos.
+
+        Detalle: SHOW_IF agrega una regla 'vis' (alguna columna <> 0). Grupo: SHOW_IF agrega
+        una regla 'gt' con 'ss' (alguna suma del grupo <> 0) y oculta el grupo como HIDE_EMPTY.
+        Un grupo oculto oculta también sus subgrupos y sus cierres (GROUP_END).
+        """
+
+        hidden: list[list[str]] = []
+        for row, zone in rows:
+            texts: list[str] = []
+            hide = False
+            show_empty = False
+            for cell in row["cs"]:
+                for paragraph in cell["ps"]:
+                    texts += paragraph.pop("_si", [])
+                    hide = paragraph.pop("_hx", False) or hide
+                    show_empty = paragraph.pop("_se", False) or show_empty
+            if show_empty:
+                parent = self._show_empty_parent(query, row.get("g") if zone == "data-group" else None, location)
+                if parent is not None:
+                    if hide or texts:
+                        self.diagnostics.error(
+                            "LAYOUT-SHOWIF-003",
+                            "{{SHOW_EMPTY}} no se combina con {{HIDE_EMPTY}} ni {{SHOW_IF}} en la misma fila de grupo.",
+                            location=location)
+                    else:
+                        row["se"] = parent
+                        data["vb"] = True       # el motor lee la consulta padre para sumar sus filas sin hijos
+                continue
+            if not texts and not hide:
+                continue
+            if zone == "data-body" and not hide:
+                for text in texts:
+                    columns = self._show_if_columns(text, query, location)
+                    if columns:
+                        data.setdefault("vis", []).append(columns)
+                continue
+            if zone != "data-group" or not row.get("g"):
+                self.diagnostics.error(
+                    "LAYOUT-SHOWIF-001",
+                    ("{{HIDE_EMPTY}} va en una fila {{GROUP:...}}." if hide and zone == "data-body" else
+                     "{{SHOW_IF:...}} y {{HIDE_EMPTY}} van en la fila de detalle o en una fila {{GROUP:...}}."),
+                    location=location,
+                    suggestion="Muévalo a la fila {{GROUP:...}} del grupo que debe ocultarse.")
+                continue
+            for text in texts:
+                columns = self._show_if_columns(text, query, location)
+                if columns:
+                    data.setdefault("gt", []).append({"g": list(row["g"]), "ss": columns})
+            hidden.append(list(row["g"]))
+        if not hidden:
+            return
+        data["vh"] = True                       # el motor cuenta filas visibles por grupo y cierre
+
+        def inside(keys: list[str]) -> bool:
+            return any(keys[:len(outer)] == outer for outer in hidden)
+
+        for row, _zone in rows:
+            if row.get("g") and inside(row["g"]):
+                row["hx"] = True
+        for footer in ([data["gf"]] if "gf" in data else []) + data.get("gfs", []):
+            if inside(footer["g"]):
+                footer["hx"] = True
+
+    def _field_names(self, text: str) -> list[str]:
+        """Nombres tal como se escribieron en FIELD/COLUMN/SUM/GROUP (campos F_x de Reports)."""
+
+        names = []
+        for match in TOKEN_PATTERN.finditer(ascii_markers(text)):
+            parsed = re.match(r"^\s*(?:FIELD|COLUMN|SUM|AVG|COUNT|GROUP_REPEAT|GROUP)\s*:\s*([^|.]+?)\s*(?:\|.*)?$",
+                              match.group(1), re.IGNORECASE | re.DOTALL)
+            if parsed:
+                names.append(parsed.group(1).strip().upper())
+        return names
+
+    def _repeats_on_each_page(self, row_xml: Any) -> bool:
+        """Fila de grupo cuyos campos Reports imprime en cada página del grupo («allPage»)."""
+
+        if self.model is None or not self.model.repeat_fields:
+            return False
+        names = {name for cell in row_xml.iter(qn("w:tc")) for name in self._cell_fields.get(cell, ())}
+        names |= set(self._field_names("".join(t.text or "" for t in row_xml.iter(qn("w:t")))))
+        return any(name in self.model.repeat_fields for name in names)
+
+    def _clips_like_reports(self, cell: Any) -> bool:
+        """Celda con campos de texto de Reports de alto fijo: Reports corta el texto.
+
+        Solo texto: un número o una fecha nunca se corta (Reports no imprime un monto
+        a medias); si no cabe en la celda de Word, hay que ensanchar la celda.
+        """
+
+        text = "".join(t.text or "" for t in cell.iter(qn("w:t")))
+        if self.model is None or re.search(r"\{\{\s*WRAP\s*\}\}", text, re.IGNORECASE):
+            return False
+        raw = self._cell_fields.get(cell, set()) | set(self._field_names(text))
+        names = [name for name in raw if name in self.model.fields]
+
+        def is_text(name: str) -> bool:
+            source = self.model.columns.get(self.model.fields[name][0])
+            return source is not None and source.kind != "summary" and source.datatype == "T"
+
+        return bool(names) and all(name in self.model.fixed_fields and is_text(name) for name in names)
 
     def _marker_refs(self, text: str) -> list[tuple[str, str | None, str | None]]:
         """(tipo, consulta, columna) de cada marcador de datos o grupo del texto."""
 
         refs = []
         for match in TOKEN_PATTERN.finditer(text):
-            parsed = re.match(r"^\s*(FIELD|COLUMN|SUM|GROUP_END|GROUP)\s*:\s*([^|]+?)\s*(?:\|.*)?$", match.group(1), re.IGNORECASE | re.DOTALL)
+            parsed = re.match(r"^\s*(FIELD|COLUMN|SUM|AVG|COUNT|TABLE_HEADER|PAGE_HEADER|GROUP_HEADER|GROUP_REPEAT|GROUP_BOTTOM|GROUP_END(?:_N[1-9][0-9]*|_NO_BREAK)?|GROUP)\s*:\s*([^|]+?)\s*(?:\|.*)?$", match.group(1), re.IGNORECASE | re.DOTALL)
             if parsed is None:
                 continue
             kind, name = parsed.group(1).upper(), parsed.group(2).strip()
+            if kind in {"AVG", "COUNT"}:
+                kind = "SUM"           # para clasificar la fila, un promedio o conteo es un total
             if "." in name:
                 query, column = name.upper().split(".", 1)
-            elif self.model is not None and (resolution := self.model.resolve(kind, name)) and "." in resolution.marker:
+            elif kind in {"TABLE_HEADER", "PAGE_HEADER"}:
+                query, column = name.upper(), None
+            elif self.model is not None and (resolution := self.model.resolve(_base_marker_kind(kind), name)) and "." in resolution.marker:
                 query, column = resolution.marker.split(".", 1)
             else:
                 query = column = None
             refs.append((kind, query, column))
         return refs
+
+    def _group_keys_for_query(self, source_query: str, column: str,
+                              target_query: str) -> list[str] | None:
+        """Traduce una ruptura de un grupo padre a las columnas de la consulta detalle.
+
+        Oracle Reports expresa, por ejemplo, la cuenta en Q01 (CTA2, CTA_CON),
+        mientras que la tabla que se imprime recorre Q1 (CTA3, CTA_CON2). Los
+        Data Links son la correspondencia inequívoca entre ambos niveles.
+        """
+
+        source_query, column, target_query = source_query.upper(), column.upper(), target_query.upper()
+        if self.model is None:
+            return [column] if source_query == target_query else None
+        owner = self.model.columns.get(column)
+        group = (owner.group or "").upper() if owner is not None and owner.query == source_query else ""
+        source_keys = list(self.model.groups.get(group, [column])) if group else [column]
+        order = self.model.group_order.get(source_query, [])
+        if source_query == target_query and order and group == order[-1]:
+            # La columna está en el grupo de detalle (en el RDF no es una ruptura): la
+            # marca {{GROUP:Q.COLUMNA}} pide romper solo por esa columna. Así se replican en
+            # una tabla las consultas padre de Data Links (FCR200: Q0 > Q1 > Q2).
+            source_keys = [column]
+
+        def translate(query: str, key: str, seen: set[tuple[str, str]]) -> str | None:
+            if query == target_query:
+                return key
+            state = (query, key)
+            if state in seen:
+                return None
+            seen = {*seen, state}
+            for link in self.model.links:
+                parent = (link.get("parentColumn") or "").upper()
+                child_query = (link.get("childQuery") or "").upper()
+                child = (link.get("childColumn") or "").upper()
+                parent_owner = self.model.columns.get(parent)
+                if parent != key or parent_owner is None or parent_owner.query != query or not child_query or not child:
+                    continue
+                resolved = translate(child_query, child, seen)
+                if resolved is not None:
+                    return resolved
+            return None
+
+        translated = [translate(source_query, key, set()) for key in source_keys]
+        if all(key is None for key in translated):
+            return None
+        # Las columnas del grupo padre sin Data Link (NOMBRE, descripciones) dependen de las
+        # que sí lo tienen: la ruptura se hace por las columnas de enlace.
+        return list(dict.fromkeys(key for key in translated if key is not None))
 
     def _data_sections(self, rows_xml: list[Any], location: str) -> dict[str, Any] | None:
         """Reparte las filas de una tabla de datos en secciones (una por fila {{COLUMN:...}}).
@@ -673,6 +1541,29 @@ class _Reader:
             else:
                 section = following
             assignment.append((section, "data-header" if index < bodies[section] else "data-footer"))
+        explicit: dict[int, tuple[str, str, str | None]] = {}
+        for index, row_refs in enumerate(refs):
+            for kind, query, column in row_refs:
+                if kind not in {"TABLE_HEADER", "PAGE_HEADER", "GROUP_HEADER"} or query is None:
+                    continue
+                section = next((i for i, candidate in enumerate(queries) if candidate == query), None)
+                if section is None:
+                    self.diagnostics.error("LAYOUT-TABLE-009", f"{kind} usa una consulta sin detalle en esta tabla.", location=f"{location}, fila {index + 1}")
+                    continue
+                explicit[index] = (kind, query, column)
+                assignment[index] = (section, "data-group" if kind == "GROUP_HEADER" else "data-header")
+        # Una marca PAGE_HEADER en una fila se extiende a las filas de encabezado
+        # contiguas siguientes, incluidas las continuaciones de celdas verticales.
+        for index, (kind, query, _column) in list(explicit.items()):
+            if kind != "PAGE_HEADER":
+                continue
+            section = next(i for i, candidate in enumerate(queries) if candidate == query)
+            stop = next((body for body in bodies if body > index), len(refs))
+            for follower in range(index + 1, stop):
+                if follower in explicit:
+                    break
+                explicit[follower] = (kind, query, None)
+                assignment[follower] = (section, "data-header")
         for index in range(1, len(assignment)):
             if assignment[index][0] < assignment[index - 1][0]:
                 previous_query = queries[assignment[index - 1][0]]
@@ -690,33 +1581,33 @@ class _Reader:
         group_titles: set[int] = set()
         for section, query in enumerate(queries):
             keys: list[str] = []
-            header = [i for i, (owner, zone) in enumerate(assignment) if owner == section and zone == "data-header"]
+            header = [i for i, (owner, zone) in enumerate(assignment)
+                      if owner == section and (zone == "data-header" or
+                                               (zone == "data-group" and i in explicit))]
             seen_group = False
             for index in header:
+                if index in explicit:
+                    kind, _explicit_query, column = explicit[index]
+                    if kind == "GROUP_HEADER":
+                        groups[index] = next((list(names) for names in self.model.groups.values()
+                                              if column in names), [column]) if self.model and column else [column]
+                        assignment[index] = (section, "data-group")
+                    continue
                 if index in inferred_groups:
                     seen_group = True
                     assignment[index] = (section, "data-group")
                     groups[index] = inferred_groups[index]
                     continue
-                group_refs = [column for kind, q, column in refs[index]
-                              if kind == "GROUP" and q == query and column]
+                group_refs = [(q, column) for kind, q, column in refs[index]
+                              if _base_marker_kind(kind) == "GROUP" and q and column]
                 own = [column for kind, q, column in refs[index]
                        if kind in {"FIELD", "COLUMN"} and q == query and column]
                 if group_refs:
                     seen_group = True
-                    for column in group_refs:
-                        group = (self.model.columns[column].group or "").upper() if (
-                            self.model is not None and column in self.model.columns) else ""
-                        if group and group in self.model.groups:
-                            for level, names in self.model.groups.items():
-                                if not any(name in self.model.columns and self.model.columns[name].query == query
-                                           for name in names):
-                                    continue
-                                keys.extend(name for name in names if name not in keys)
-                                if level == group:
-                                    break
-                        elif column not in keys:
-                            keys.append(column)
+                    for source_query, column in group_refs:
+                        translated = self._group_keys_for_query(source_query, column, query)
+                        if translated is not None:
+                            keys.extend(name for name in translated if name not in keys)
                     assignment[index] = (section, "data-group")
                     groups[index] = list(keys)
                     continue
@@ -731,18 +1622,115 @@ class _Reader:
                     assignment[index] = (section, "data-group")
                     groups[index] = list(keys)
                     group_titles.add(index)
-        return {"queries": queries, "rows": assignment, "groups": groups, "group_titles": group_titles}
+        return {"queries": queries, "rows": assignment, "groups": groups,
+                "group_titles": group_titles, "explicit": explicit}
 
     # ------------------------------------------------------------- zonas
     def blocks(self, container: Any, parent: Any, *, zone: str, content_width: float, label: str) -> list[dict[str, Any]]:
         result: list[dict[str, Any]] = []
         tables = 0
-        for child in container.iterchildren():
+        side: dict[str, Any] | None = None
+        pending: dict[str, Any] | None = None
+        side_blocks: list[dict[str, Any]] = []
+
+        def side_error(message: str) -> None:
+            self.diagnostics.error("LAYOUT-SIDE-001", message, location=label)
+
+        items = self._native_items if zone == "body" and self._native_items is not None else container.iterchildren()
+        for child in items:
             if child.tag == qn("w:p"):
+                raw = "".join(node.text or "" for node in child.iter(qn("w:t"))).strip()
+                if SIDE_DIRECTIVE.search(raw):
+                    if zone != "body":
+                        side_error("La disposición lateral solo se admite en el cuerpo.")
+                        continue
+                    opening = re.fullmatch(r"\{\{COLUMNS:([0-9.,]+)\|([0-9.]+)\}\}", raw, re.IGNORECASE)
+                    table_tag = re.fullmatch(rf"\{{\{{TABLE:({IDENT})(?:\|([1-3]))?\}}\}}(?:\s*\{{\{{AFTER:({IDENT})\}}\}})?", raw, re.IGNORECASE)
+                    if opening:
+                        if side is not None:
+                            side_error("No se pueden anidar grupos COLUMNS.")
+                            continue
+                        try:
+                            widths = [float(value) for value in opening[1].split(",")]
+                            gap = float(opening[2])
+                        except ValueError:
+                            side_error("COLUMNS requiere anchos y separación válidos en milímetros.")
+                            continue
+                        if (len(widths) not in {2, 3} or any(w <= 0 for w in widths)
+                                or gap < 0 or sum(widths) + gap * (len(widths) - 1) > content_width + 0.05):
+                            side_error("COLUMNS requiere 2 o 3 anchos positivos y una separación no negativa que quepan entre los márgenes.")
+                            continue
+                        side = {"widths": widths, "gap": gap, **self._native_openings.get(child, {}), "latest": {}, "ids": set()}
+                        side_blocks = []
+                    elif raw.upper() == "{{COLUMNS_END}}":
+                        if side is None:
+                            side_error("COLUMNS_END no tiene un COLUMNS abierto.")
+                            continue
+                        if pending is not None:
+                            side_error("TABLE debe ir seguido de su tabla antes de cerrar el grupo de columnas.")
+                        if not side_blocks:
+                            side_error("El grupo de columnas no contiene tablas.")
+                        else:
+                            side_blocks[0]["side"]["start"] = True
+                            side_blocks[-1]["side"]["end"] = True
+                        side, pending = None, None
+                    elif table_tag:
+                        if side is None:
+                            side_error("TABLE solo se admite dentro de COLUMNS.")
+                            continue
+                        if pending is not None:
+                            side_error("Falta la tabla de la directiva TABLE anterior.")
+                        native_lane = self._native_lanes.get(child) if side.get("native") else None
+                        if table_tag[2] is None and native_lane is None:
+                            side_error("TABLE requiere |COLUMNA salvo dentro de las columnas nativas de Word.")
+                            continue
+                        name, lane, after = table_tag[1].upper(), int(table_tag[2] or native_lane), (table_tag[3] or "").upper()
+                        if native_lane is not None and lane != native_lane:
+                            side_error("La columna de TABLE contradice los saltos de columna de Word; añada o corrija el salto explícito.")
+                            continue
+                        if lane > len(side["widths"]):
+                            side_error("La columna de TABLE no existe en este grupo de columnas.")
+                            continue
+                        if name in side["ids"]:
+                            side_error(f"Identificador TABLE duplicado: {name}.")
+                        if after and not any(previous == after and abs(column - lane) == 1
+                                             for column, previous in side["latest"].items()):
+                            side_error(f"AFTER:{after} debe referirse a la última tabla ya declarada de una columna inmediatamente vecina.")
+                        pending = {"id": name, "lane": lane, "width": side["widths"][lane - 1],
+                                   "x": (side["offsets"][lane - 1] if "offsets" in side
+                                         else sum(side["widths"][:lane - 1]) + side["gap"] * (lane - 1))}
+                        if after:
+                            pending["after"] = after
+                    else:
+                        side_error("Directiva lateral inválida. Use COLUMNS:80,80|6, TABLE:A|1 con AFTER opcional, o COLUMNS_END, en párrafos propios.")
+                    continue
+                if side is not None:
+                    if raw:
+                        side_error("Dentro de un grupo de columnas solo se admiten tablas con TABLE, directivas y párrafos vacíos.")
+                    continue
                 result.append(self.paragraph(child, parent, zone=zone, location=f"{label}, párrafo {len(result) + 1}"))
             elif child.tag == qn("w:tbl"):
                 tables += 1
-                block = self.table(child, parent, zone=zone, content_width=content_width, location=f"{label}, tabla {tables}")
+                if side is not None and pending is None:
+                    side_error("Cada tabla lateral debe estar precedida por TABLE:ID en columnas de Word, o TABLE:ID|COLUMNA con COLUMNS.")
+                if side is not None and side.get("native") and pending is not None and self._native_lanes.get(child) != pending["lane"]:
+                    side_error("TABLE y su tabla deben estar en la misma columna de Word; escriba TABLE después del salto de columna.")
+                block = self.table(child, parent, zone=zone,
+                                   content_width=pending["width"] if side is not None and pending else content_width,
+                                   location=f"{label}, tabla {tables}")
+                if side is not None and pending is not None:
+                    if isinstance(block, list) and len(block) == 1:
+                        block = block[0]
+                    if not isinstance(block, dict) or block.get("gb") or block.get("group_only"):
+                        side_error("Cada TABLE lateral debe producir un único bloque; separe las consultas y los cierres GROUP_BOTTOM en grupos normales.")
+                    else:
+                        if block.get("x", 0) < -0.05 or block.get("x", 0) + sum(block["w"]) > pending["width"] + 0.05:
+                            side_error(f"La tabla {pending['id']} excede el ancho de su columna; reduzca su ancho o sangría en Word.")
+                        block["side"] = pending
+                        side_blocks.append(block)
+                        side["ids"].add(pending["id"])
+                        side["latest"][pending["lane"]] = pending["id"]
+                    pending = None
                 if isinstance(block, list):
                     result.extend(block)
                 elif block is not None:
@@ -755,9 +1743,104 @@ class _Reader:
                     "Estructura de Word no admitida.",
                     location=f"{label}: {str(child.tag).rsplit('}', 1)[-1]}",
                 )
+        if side is not None:
+            side_error("COLUMNS sin su COLUMNS_END.")
         # Párrafos vacíos al final del encabezado/pie no ocupan espacio útil.
         while zone == "page" and result and result[-1]["k"] == "P" and not any(result[-1]["ln"]):
             result.pop()
+        if zone == "body":
+            def has_visible_paragraph(block: dict[str, Any]) -> bool:
+                return any(run.get("t", "").strip() for line in block.get("ln", []) for run in line)
+
+            for index, block in enumerate(result):
+                if "gb" not in block:
+                    continue
+                query, column = block.pop("gb")
+                before_rows = block.pop("gb_before")
+                bottom_rows = block.pop("gb_rows")
+                previous_index = next((i for i in range(index - 1, -1, -1) if result[i]["k"] != "P"), None)
+                previous = result[previous_index] if previous_index is not None else None
+                if previous is not None and "side" in previous:
+                    side_error("GROUP_BOTTOM no puede cerrar una tabla de un grupo de columnas laterales.")
+                    continue
+                if previous is None or previous["k"] != "D" or previous["q"] != query or "gf" not in previous:
+                    self.diagnostics.error("LAYOUT-TABLE-008", "La tabla de cierre debe seguir a una tabla de datos con GROUP_END del mismo grupo.", location=label)
+                    continue
+                if any(paragraph["k"] != "P" or has_visible_paragraph(paragraph)
+                       for paragraph in result[previous_index + 1:index]):
+                    self.diagnostics.error("LAYOUT-TABLE-008", "Solo puede haber párrafos vacíos entre el detalle y la tabla de cierre.", location=label)
+                    continue
+                model_column = self.model.columns.get(column) if self.model is not None else None
+                group_names = ([model_column.reset, model_column.group]
+                               if model_column is not None and model_column.query == query else [])
+                inferred = any(self.model.groups.get(name.upper()) == previous["gf"]["g"]
+                               for name in group_names if name and name.upper() != "REPORT") if self.model is not None else False
+                if column not in previous["gf"]["g"] and not inferred:
+                    self.diagnostics.error("LAYOUT-TABLE-008", "La tabla de cierre usa otro grupo.", location=label)
+                    continue
+                if not bottom_rows:
+                    self.diagnostics.error("LAYOUT-TABLE-008", "GROUP_BOTTOM no tiene contenido debajo de la marca.", location=label)
+                    continue
+                if before_rows:
+                    previous["gf"]["before_bottom"] = {
+                        key: (before_rows if key == "rs" else value)
+                        for key, value in block.items() if key != "k"
+                    }
+                previous["gf"]["tb"] = {
+                    key: (bottom_rows if key == "rs" else value)
+                    for key, value in block.items() if key != "k"
+                }
+                previous["gf"]["bottom"] = True
+                block["group_only"] = True
+                for paragraph in result[previous_index + 1:index]:
+                    if paragraph["k"] == "P" and not has_visible_paragraph(paragraph):
+                        paragraph["group_only"] = True
+                for paragraph in result[index + 1:]:
+                    if paragraph["k"] != "P" or has_visible_paragraph(paragraph):
+                        break
+                    paragraph["group_only"] = True
+            result = self._keep_groups(result, label)
+        return result
+
+    def _keep_groups(self, blocks: list[dict[str, Any]], label: str) -> list[dict[str, Any]]:
+        """{{KEEP}} ... {{KEEP_END}}: el primer bloque lleva ``kg`` = cantidad de bloques del grupo.
+
+        El motor mide esos bloques antes de dibujarlos; si no caben en lo que queda de
+        la hoja (y sí en una hoja vacía), salta de página una vez y los dibuja juntos.
+        """
+
+        result: list[dict[str, Any]] = []
+        start: int | None = None
+        for block in blocks:
+            opens, closes, only = block.pop("_ks", False), block.pop("_ke", False), block.pop("_ko", False)
+            if opens:
+                if start is not None:
+                    self.diagnostics.error("LAYOUT-KEEP-002", "{{KEEP}} sin cerrar el {{KEEP}} anterior: no se admiten anidados.",
+                                           location=label, suggestion="Agregue {{KEEP_END}} antes del siguiente {{KEEP}}.")
+                start = len(result)
+            if not only:
+                result.append(block)
+            if closes:
+                if start is None:
+                    self.diagnostics.error("LAYOUT-KEEP-002", "{{KEEP_END}} sin un {{KEEP}} anterior.", location=label)
+                    continue
+                group = result[start:]
+                if any("side" in item for item in group):
+                    self.diagnostics.error("LAYOUT-SIDE-001", "KEEP no puede contener un grupo de columnas laterales.", location=label)
+                elif any(item["k"] == "D" for item in group):
+                    self.diagnostics.error(
+                        "LAYOUT-KEEP-003",
+                        "Un bloque {{KEEP}} solo admite párrafos y tablas estáticas, no tablas de datos {{COLUMN:...}}.",
+                        location=label,
+                        suggestion="Mueva {{KEEP}}/{{KEEP_END}} para que la tabla de datos quede fuera del bloque.")
+                elif not group:
+                    self.diagnostics.warning("LAYOUT-KEEP-004", "El bloque {{KEEP}} ... {{KEEP_END}} está vacío.", location=label)
+                else:
+                    group[0]["kg"] = len(group)
+                start = None
+        if start is not None:
+            self.diagnostics.error("LAYOUT-KEEP-002", "{{KEEP}} sin su {{KEEP_END}}.", location=label,
+                                   suggestion="Escriba {{KEEP_END}} al final del bloque que debe ir junto.")
         return result
 
 
@@ -770,8 +1853,8 @@ def read_layout_template(path: Path, diagnostics: Diagnostics, model: Any = None
         diagnostics.error("DOCX-STRUCT-001", f"Word no pudo interpretar la plantilla: {exc}", location=str(path))
         return None
     _scan_prohibited_elements(document, diagnostics)
-    if len(document.sections) != 1:
-        diagnostics.error("DOCX-STRUCT-002", "La plantilla debe contener una sola sección de Word.")
+    if not document.sections or document.element.body.find(qn("w:sectPr")) is None:
+        diagnostics.error("DOCX-STRUCT-002", "Faltan las propiedades de la sección final de Word.")
         return None
     section = document.sections[0]
     if section.different_first_page_header_footer:
@@ -795,6 +1878,9 @@ def read_layout_template(path: Path, diagnostics: Diagnostics, model: Any = None
     content_width = width - page["ml"] - page["mr"]
     template = LayoutTemplate(path, sha256(path.read_bytes()).hexdigest(), {})
     reader = _Reader(document, diagnostics, template, model)
+    reader._native_items, reader._native_openings, reader._native_lanes = _native_column_items(document, diagnostics, content_width)
+    if diagnostics.has_errors:
+        return None
     header = [] if section.header.is_linked_to_previous else reader.blocks(
         section.header._element, section.header, zone="page", content_width=content_width, label="Encabezado")
     footer = [] if section.footer.is_linked_to_previous else reader.blocks(

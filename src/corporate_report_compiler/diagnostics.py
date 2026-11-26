@@ -23,6 +23,8 @@ class Diagnostics:
     def __init__(self, *, strict: bool = True) -> None:
         self.strict = strict
         self._items: list[Diagnostic] = []
+        # Problemas de marcadores del Word con su párrafo exacto (copia de revisión).
+        self.marker_issues: list[dict] = []
 
     @property
     def items(self) -> tuple[Diagnostic, ...]:

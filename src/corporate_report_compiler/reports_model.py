@@ -10,7 +10,7 @@ compilador averigua a qué consulta pertenece cada dato.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import difflib
 import os
 from pathlib import Path
@@ -18,6 +18,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import unicodedata
 from xml.etree import ElementTree as ET
 
 from .diagnostics import Diagnostics
@@ -31,6 +32,7 @@ RWCONVERTER_CANDIDATES = (
     r"D:\oracle\Middleware\Oracle_Home\bin\rwconverter.exe",
     r"C:\oracle\Middleware\Oracle_Home\bin\rwconverter.exe",
 )
+RWCONVERTER_TIMEOUT = 300
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +69,24 @@ class ReportsModel:
     group_visibility: dict[str, list[dict]] = field(default_factory=dict)  # consulta -> total de grupo exigido por marco RDF
     row_visibility: dict[str, list[dict]] = field(default_factory=dict)    # consulta -> filtro PL/SQL simple del grupo RDF
     title: str | None = None     # texto del título en el margen del diseño (DETALLE DEL PRÉSTAMO...)
+    # Campos (F_x) que Reports vuelve a imprimir en cada página que ocupa su grupo:
+    # el campo o un marco que lo contiene, dentro de su marco repetitivo, es «allPage».
+    repeat_fields: set[str] = field(default_factory=set)
+    # Campos con elasticidad vertical fija (la predeterminada): Reports corta el texto
+    # que no cabe en su alto, no lo continúa en otra línea.
+    fixed_fields: set[str] = field(default_factory=set)
+    # Orden de los grupos de ruptura de cada consulta: Reports ordena por las columnas de
+    # todos sus grupos menos el último (breakOrder; omitido = ascendente) antes del ORDER BY.
+    break_order: dict[str, list[tuple[str, bool]]] = field(default_factory=dict)  # consulta -> [(columna, desc)]
+    group_order: dict[str, list[str]] = field(default_factory=dict)   # consulta -> sus grupos, de afuera hacia adentro
+    # «Valor si es nulo» de columnas, totales y fórmulas: Reports lo usa en lugar de NULL.
+    null_values: dict[str, str] = field(default_factory=dict)
+    # Disparadores de formato de un marco de filas (la fila se imprime si la columna es distinta de 0).
+    row_display: dict[str, list[list[str]]] = field(default_factory=dict)  # consulta -> [[columna]]
+    # Código del disparador de formato del marco repetitivo de cada grupo (grupo -> PL/SQL).
+    frame_triggers: dict[str, str] = field(default_factory=dict)
+    frame_names: dict[str, str] = field(default_factory=dict)      # grupo -> marco repetitivo (G_q1_BD)
+    group_filters: dict[str, str] = field(default_factory=dict)    # grupo -> PL/SQL de su filtro de grupo
 
     # ------------------------------------------------------------ resolución
     def suggestions(self, name: str) -> list[str]:
@@ -114,6 +134,143 @@ def find_rwconverter() -> Path | None:
     return Path(found) if found else None
 
 
+def _env_get(environment: dict[str, str], name: str) -> str | None:
+    """Lee una variable como Windows: sus nombres no distinguen mayúsculas."""
+
+    upper = name.upper()
+    return next((value for key, value in environment.items() if key.upper() == upper), None)
+
+
+def _env_set(environment: dict[str, str], name: str, value: str) -> None:
+    """Escribe una variable sin dejar dos variantes de mayúsculas en las pruebas."""
+
+    upper = name.upper()
+    for key in [key for key in environment if key.upper() == upper and key != name]:
+        del environment[key]
+    environment[name] = value
+
+
+def _expand_batch_value(value: str, environment: dict[str, str]) -> str:
+    """Expande las referencias ``%VARIABLE%`` usadas por los .bat de Reports."""
+
+    def replacement(match: re.Match[str]) -> str:
+        return _env_get(environment, match.group(1)) or match.group(0)
+
+    return re.sub(r"%([^%]+)%", replacement, value)
+
+
+def _apply_batch_assignments(batch: Path, environment: dict[str, str]) -> dict[str, str]:
+    """Aplica los ``set`` simples del lanzador de rwconverter a una copia del entorno."""
+
+    result = dict(environment)
+    try:
+        lines = batch.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return result
+    for line in lines:
+        match = re.match(r'(?i)^\s*set\s+(?:"(?P<quoted>[^"=]+)=(?P<qvalue>.*)"|(?P<name>[^=\s]+)=(?P<value>.*))\s*$', line)
+        if match is None:
+            continue
+        name = (match.group("quoted") or match.group("name")).strip()
+        value = match.group("qvalue") if match.group("quoted") is not None else match.group("value")
+        expanded = _expand_batch_value(value.strip(), result)
+        if "$$" not in expanded:                       # plantilla genérica aún no configurada
+            _env_set(result, name, expanded)
+    return result
+
+
+def _configured_rwconverter_batch(tool: Path) -> Path | None:
+    """Encuentra el lanzador configurado de un Reports Tools Component.
+
+    El ``bin/rwconverter.bat`` genérico de una instalación 12c contiene valores
+    ``$$...$$`` y no sirve. El válido vive dentro del dominio y nombra tanto su
+    ``DOMAIN_HOME`` como el componente (por ejemplo, ``reptools1``).
+    """
+
+    candidates: list[Path] = []
+    configured = os.environ.get("RWCONVERTER_BATCH")
+    if configured:
+        candidates.append(Path(configured))
+    domain_home = os.environ.get("REPORTS_DOMAIN_HOME") or os.environ.get("DOMAIN_HOME")
+    if domain_home:
+        candidates.append(Path(domain_home) / "reports" / "bin" / "rwconverter.bat")
+    oracle_home = tool.resolve().parent.parent
+    domains = oracle_home / "user_projects" / "domains"
+    if domains.is_dir():
+        candidates.extend(sorted(domains.glob("*/reports/bin/rwconverter.bat")))
+
+    seen: set[str] = set()
+    base = dict(os.environ)
+    _env_set(base, "ORACLE_HOME", str(oracle_home))
+    for candidate in candidates:
+        key = str(candidate.resolve()).lower()
+        if key in seen or not candidate.is_file():
+            continue
+        seen.add(key)
+        configured_env = _apply_batch_assignments(candidate, base)
+        domain = _env_get(configured_env, "DOMAIN_HOME")
+        component = _env_get(configured_env, "COMPONENT_NAME")
+        if domain and component and "$$" not in domain + component:
+            reports_bat = Path(domain) / "reports" / "bin" / "reports.bat"
+            if reports_bat.is_file():
+                return candidate
+    return None
+
+
+def _capture_batch_environment(batch: Path, environment: dict[str, str]) -> dict[str, str]:
+    """Ejecuta la inicialización oficial de Reports y recupera su entorno."""
+
+    command = f'call "{batch}" >nul && set'
+    completed = subprocess.run(
+        command,
+        shell=True,
+        check=False,
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=30,
+        env=environment,
+    )
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout).strip()
+        raise OSError(f"{batch} terminó con código {completed.returncode}" + (f": {detail}" if detail else ""))
+    result = dict(environment)
+    for line in completed.stdout.splitlines():
+        if "=" not in line:
+            continue
+        name, value = line.split("=", 1)
+        if name:
+            _env_set(result, name, value)
+    return result
+
+
+def _rwconverter_environment(tool: Path) -> tuple[dict[str, str], Path | None]:
+    """Entorno de ejecución y lanzador de dominio del conversor encontrado."""
+
+    environment = dict(os.environ)
+    # Una instalación antigua puede funcionar sin dominio. En Reports 12c se
+    # carga reports.bat y después se aplican las variables de su componente.
+    batch = _configured_rwconverter_batch(tool)
+    if batch is None:
+        return environment, None
+    launcher_environment = _apply_batch_assignments(batch, environment)
+    domain_home = _env_get(launcher_environment, "DOMAIN_HOME")
+    if not domain_home:
+        raise OSError(f"{batch} no define DOMAIN_HOME")
+    reports_bat = Path(domain_home) / "reports" / "bin" / "reports.bat"
+    environment = _capture_batch_environment(reports_bat, launcher_environment)
+    environment = _apply_batch_assignments(batch, environment)
+    return environment, batch
+
+
+def _conversion_failure(completed: subprocess.CompletedProcess[str]) -> str:
+    detail = (completed.stderr or completed.stdout or "").strip()
+    if len(detail) > 800:
+        detail = detail[-800:]
+    message = f"rwconverter terminó con código {completed.returncode} y no generó el XML"
+    return message + (f": {detail}" if detail else ".")
+
+
 def convert_rdf(rdf: Path, destination: Path, diagnostics: Diagnostics) -> Path | None:
     """Convierte un .rdf a XML con rwconverter (Reports Builder)."""
 
@@ -127,16 +284,38 @@ def convert_rdf(rdf: Path, destination: Path, diagnostics: Diagnostics) -> Path 
         )
         return None
     try:
-        subprocess.run(
+        environment, launcher = _rwconverter_environment(tool)
+        completed = subprocess.run(
             [str(tool), f"source={rdf}", f"dest={destination}", "stype=rdffile", "dtype=xmlfile",
              "batch=yes", "overwrite=yes"],
-            check=False, capture_output=True, timeout=300,
+            check=False,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=RWCONVERTER_TIMEOUT,
+            env=environment,
+            cwd=str(tool.parent),
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        diagnostics.error("REPORTS-002", f"rwconverter no pudo convertir el .rdf: {exc}", location=str(rdf))
+    except subprocess.TimeoutExpired:
+        diagnostics.error(
+            "REPORTS-002",
+            f"rwconverter excedió el límite de {RWCONVERTER_TIMEOUT} segundos al convertir el .rdf.",
+            location=str(rdf),
+            suggestion="Compruebe que exista un Reports Tools Component configurado o defina "
+                       "RWCONVERTER_BATCH con la ruta de su rwconverter.bat de dominio.",
+        )
+        return None
+    except OSError as exc:
+        diagnostics.error(
+            "REPORTS-002",
+            f"No se pudo preparar o ejecutar rwconverter: {exc}",
+            location=str(rdf),
+            suggestion="Defina RWCONVERTER_BATCH con el rwconverter.bat configurado dentro del dominio de Reports.",
+        )
         return None
     if not destination.is_file() or destination.stat().st_size == 0:
-        diagnostics.error("REPORTS-002", "rwconverter no generó el XML del reporte.", location=str(rdf))
+        context = f" (entorno cargado desde {launcher})" if launcher else ""
+        diagnostics.error("REPORTS-002", _conversion_failure(completed) + context, location=str(rdf))
         return None
     return destination
 
@@ -199,6 +378,95 @@ def reports_xml(path: Path, diagnostics: Diagnostics, work_dir: Path | None = No
 
 
 # ------------------------------------------------------------------ lectura
+# Atributos del XML de Reports que nombran objetos (consultas, columnas, grupos, funciones).
+IDENTIFIER_ATTRIBUTES = {"name", "source", "parentGroup", "parentColumn", "childQuery", "childColumn",
+                         "formatTrigger", "plsqlFilter", "parentObjectName", "reset"}
+
+
+def ascii_name(name: str) -> str:
+    """Nombre interno sin tildes ni eñes: DEMOSTRACIÓN -> DEMOSTRACION.
+
+    Oracle Reports admite letras acentuadas en sus nombres, pero el package PL/SQL
+    generado, los archivos q_<consulta>.sql y los marcadores del Word usan
+    identificadores ASCII. El nombre original sigue siendo válido en el Word.
+    """
+
+    return unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode("ascii")
+
+
+def ascii_identifiers(code: str) -> str:
+    """Quita tildes de los identificadores de un PL/SQL, sin tocar textos ni comentarios."""
+
+    if code.isascii():
+        return code
+    out: list[str] = []
+    i, n = 0, len(code)
+    while i < n:
+        ch = code[i]
+        if ch == "'":                                   # literal: se copia tal cual
+            j = i + 1
+            while j < n:
+                if code[j] == "'" and j + 1 < n and code[j + 1] == "'":
+                    j += 2
+                    continue
+                if code[j] == "'":
+                    break
+                j += 1
+            out.append(code[i:j + 1]); i = j + 1
+        elif code.startswith("--", i):
+            j = code.find("\n", i)
+            j = n if j < 0 else j
+            out.append(code[i:j]); i = j
+        elif code.startswith("/*", i):
+            j = code.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            out.append(code[i:j]); i = j
+        elif ch == '"':                                 # identificador entre comillas: se respeta
+            j = code.find('"', i + 1)
+            j = n if j < 0 else j + 1
+            out.append(code[i:j]); i = j
+        else:
+            out.append(ascii_name(ch) if not ch.isascii() and ch.isalpha() else ch)
+            i += 1
+    return "".join(out)
+
+
+def _ascii_model_xml(root: ET.Element) -> None:
+    """Normaliza a ASCII los nombres de objetos y el código PL/SQL del XML de Reports."""
+
+    for element in root.iter():
+        for attribute in IDENTIFIER_ATTRIBUTES & set(element.attrib):
+            value = element.attrib[attribute]
+            if not value.isascii():
+                element.attrib[attribute] = ascii_name(value)
+        if element.tag == "textSource" and element.text and not element.text.isascii():
+            element.text = ascii_identifiers(element.text)
+
+
+_DISPLAY_INVERSE = {">": "<=", ">=": "<", "<": ">=", "<=": ">", "=": "<>", "<>": "="}
+
+
+def _display_condition(code: str) -> tuple[str, str, float] | None:
+    """(columna, operador, valor) de un disparador de formato que solo compara un número."""
+
+    match = re.fullmatch(
+        r"(?is)\s*function\s+\w+\s+return\s+boolean\s+is\s+begin\s+"
+        r"if\s*\(?\s*(?:nvl\s*\(\s*:(?P<n1>[A-Za-z][A-Za-z0-9_$#]*)\s*,\s*0\s*\)|:(?P<n2>[A-Za-z][A-Za-z0-9_$#]*))"
+        r"\s*(?P<op>>=|<=|<>|!=|=|>|<)\s*(?P<v>-?\d+(?:\.\d+)?)\s*\)?\s*then\s+"
+        r"return\s*\(?\s*(?P<a>true|false)\s*\)?\s*;\s*else\s+"
+        r"return\s*\(?\s*(?P<b>true|false)\s*\)?\s*;\s*end\s+if\s*;\s*"
+        r"(?:return\s*\(?\s*null\s*\)?\s*;\s*)?end\s*;?\s*",
+        code or "",
+    )
+    if match is None or match.group("a").lower() == match.group("b").lower():
+        return None
+    op = "<>" if match.group("op") == "!=" else match.group("op")
+    if match.group("a").lower() == "false":
+        op = _DISPLAY_INVERSE[op]
+    value = float(match.group("v"))
+    return (match.group("n1") or match.group("n2")).upper(), op, int(value) if value.is_integer() else value
+
+
 def _ident(name: str | None) -> str | None:
     if not name:
         return None
@@ -216,15 +484,46 @@ def _datatype(value: str | None) -> str:
 
 
 def _report_mask(mask: str | None) -> str | None:
-    """Máscara de Reports -> máscara TO_CHAR (N = dígito con supresión de ceros)."""
+    """Máscara de Reports -> máscara TO_CHAR.
+
+    Reports usa ``-`` al inicio para mostrar el signo solo en negativos. En
+    ``TO_CHAR`` ese signo ya es implícito; conservar el guion produce una
+    máscara inválida. El ``+`` de Reports sí necesita convertirse a ``S``
+    para conservar el signo tanto en positivos como en negativos.
+    """
 
     if not mask:
         return None
-    if re.fullmatch(r"[N90,.\-$]+", mask):
-        return mask.replace("N", "9")
+    if re.fullmatch(r"[+-]?[N90,.$]+", mask):
+        sign, body = (mask[0], mask[1:]) if mask[0] in "+-" else ("", mask)
+        converted = body.replace("N", "9")
+        return f"S{converted}" if sign == "+" else converted
     if re.fullmatch(r"[A-Za-z0-9/:. \-]+", mask):
         return mask
     return None
+
+
+FORMULA_ALIAS = "$F"
+
+
+def _add_column(model: ReportsModel, column: ReportsColumn) -> None:
+    """Registra una columna sin perder una fórmula homónima de un marcador de posición.
+
+    Algunos .rdf exportados contienen una fórmula y un placeholder con el mismo
+    nombre (por ejemplo ``tot_saldo1``). El valor público es el del placeholder;
+    la fórmula solo interesa por su efecto (``SELECT ... INTO :OTRO``), así que
+    conserva su código bajo un alias interno ``NOMBRE$F``.
+    """
+
+    previous = model.columns.get(column.name)
+    kinds = {column.kind, previous.kind} if previous is not None else set()
+    if kinds == {"formula", "placeholder"}:
+        formula, holder = (column, previous) if column.kind == "formula" else (previous, column)
+        formula = replace(formula, name=formula.name + FORMULA_ALIAS)
+        model.columns[formula.name] = formula
+        model.columns[holder.name] = holder
+        return
+    model.columns[column.name] = column
 
 
 def load_reports_model(xml_path: Path, diagnostics: Diagnostics) -> ReportsModel | None:
@@ -237,6 +536,7 @@ def load_reports_model(xml_path: Path, diagnostics: Diagnostics) -> ReportsModel
         diagnostics.error("REPORTS-004", "El XML no es un reporte de Oracle Reports.", location=str(xml_path))
         return None
 
+    _ascii_model_xml(root)
     model = ReportsModel(root.get("name") or Path(xml_path).stem)
     functions = {
         (fn.get("name") or "").lower(): (fn.findtext("textSource") or "").strip()
@@ -271,17 +571,25 @@ def load_reports_model(xml_path: Path, diagnostics: Diagnostics) -> ReportsModel
                     model.columns[name] = ReportsColumn(name, query, group_name, "column", datatype=_datatype(kind))
                 elif child.tag == "formula":
                     code = functions.get((child.get("source") or "").lower())
-                    model.columns[name] = ReportsColumn(name, query, group_name, "formula", formula_code=code,
-                                                        datatype=_datatype(child.get("datatype")),
-                                                        unit=(child.get("source") or "").lower() or None)
+                    _add_column(model, ReportsColumn(name, query, group_name, "formula", formula_code=code,
+                                                     datatype=_datatype(child.get("datatype")),
+                                                     unit=(child.get("source") or "").lower() or None))
                 elif child.tag == "placeholder":
-                    model.columns[name] = ReportsColumn(name, query, group_name, "placeholder",
-                                                        datatype=_datatype(child.get("datatype")))
+                    _add_column(model, ReportsColumn(name, query, group_name, "placeholder",
+                                                     datatype=_datatype(child.get("datatype"))))
                 elif child.tag == "summary":
                     model.columns[name] = ReportsColumn(
                         name, query, group_name, "summary", datatype="N",
                         source=_ident(child.get("source")), function=(child.get("function") or "").lower() or None,
                         reset=(child.get("reset") or "report").upper())
+        groups = list(source.iter("group"))
+        model.group_order[query] = [(group.get("name") or "").upper() for group in groups]
+        for group in groups[:-1]:
+            for child in group:
+                order = (child.get("breakOrder") or "ascending").lower()
+                name = _ident(child.get("name"))
+                if child.tag == "dataItem" and name and order in {"ascending", "descending"}:
+                    model.break_order.setdefault(query, []).append((name, order == "descending"))
         model.queries[query] = {
             "name": source.get("name"),
             "sql": (source.findtext("select") or "").strip(),
@@ -295,13 +603,13 @@ def load_reports_model(xml_path: Path, diagnostics: Diagnostics) -> ReportsModel
         summed = _ident(child.get("source")) if child.tag == "summary" else None
         owner = model.columns.get(summed or "")
         query = owner.query if owner else next(iter(model.queries), "REPORTE")
-        model.columns[name] = ReportsColumn(
+        _add_column(model, ReportsColumn(
             name, query, None, child.tag, source=summed,
             function=(child.get("function") or "").lower() or None,
             formula_code=functions.get((child.get("source") or "").lower()) if child.tag == "formula" else None,
             datatype="N" if child.tag == "summary" else _datatype(child.get("datatype")),
             unit=(child.get("source") or "").lower() or None if child.tag == "formula" else None,
-            reset=(child.get("reset") or "report").upper() if child.tag == "summary" else None)
+            reset=(child.get("reset") or "report").upper() if child.tag == "summary" else None))
     for parameter in data.findall("userParameter"):
         name = _ident(parameter.get("name"))
         if name:
@@ -315,35 +623,61 @@ def load_reports_model(xml_path: Path, diagnostics: Diagnostics) -> ReportsModel
     for link in data.findall("link"):
         model.links.append({key: link.get(key) for key in ("parentGroup", "parentColumn", "childQuery", "childColumn",
                                                             "condition", "sqlClause")})
+    for item in root.iter():
+        if item.tag in {"dataItem", "summary", "formula", "placeholder"} and item.get("valueIfNull") is not None:
+            name = _ident(item.get("name"))
+            if name:
+                model.null_values[name] = item.get("valueIfNull")
+    parents = {child: parent for parent in root.iter() for child in parent}
     for item in root.iter("field"):
         name, source = _ident(item.get("name")), _ident(item.get("source"))
         if name and source:
             model.fields[name] = (source, _report_mask(item.get("formatMask")))
+            general = item.find("generalLayout")
+            if (general.get("verticalElasticity") if general is not None else None) in (None, "fixed"):
+                model.fixed_fields.add(name)
+            node = item
+            while node is not None and node.tag != "repeatingFrame":
+                advanced = node.find("advancedLayout")
+                if advanced is not None and advanced.get("printObjectOnPage") == "allPage":
+                    model.repeat_fields.add(name)
+                    break
+                node = parents.get(node)
     for frame in root.iter("repeatingFrame"):
         group_name = (frame.get("source") or "").upper()
         layout = frame.find("advancedLayout")
         trigger_name = (layout.get("formatTrigger") or "").lower() if layout is not None else ""
         code = functions.get(trigger_name, "")
-        # Oracle Reports oculta el marco completo cuando el total del grupo
-        # no es positivo. Solo se convierte esta forma inequívoca del trigger.
-        match = re.fullmatch(
-            r"(?is)\s*function\s+\w+\s+return\s+boolean\s+is\s+begin\s+"
-            r"if\s+:([A-Za-z][A-Za-z0-9_$#]*)\s*>\s*0\s+then\s+"
-            r"return\s*\(?\s*true\s*\)?\s*;\s+else\s+"
-            r"return\s*\(?\s*false\s*\)?\s*;\s+end\s+if\s*;\s*end\s*;\s*",
-            code,
-        )
-        summary = model.columns.get(match.group(1).upper()) if match else None
-        source = model.columns.get(summary.source or "") if summary is not None else None
-        keys = model.groups.get(group_name)
-        if (summary is not None and summary.kind == "summary" and summary.function == "sum"
-                and summary.group and summary.group.upper() == group_name and summary.reset == group_name
-                and source is not None and source.datatype == "N" and source.query == summary.query
-                and keys and all(model.columns.get(key) is not None
-                                 and model.columns[key].query == source.query for key in keys)):
-            rule = {"g": keys, "s": source.name, "op": ">", "v": 0,
-                    "summary": summary.name, "frame": frame.get("name")}
-            model.group_visibility.setdefault(source.query, []).append(rule)
+        if code and group_name:
+            model.frame_triggers[group_name] = code
+            model.frame_names[group_name] = frame.get("name") or group_name
+        # Disparador de formato que oculta el marco según un valor numérico:
+        #   if [nvl(]:X[,0)] OP número then return (TRUE); else return (FALSE); end if; [RETURN NULL;]
+        # (también con TRUE/FALSE invertidos). Solo se convierte esta forma inequívoca.
+        trigger = _display_condition(code)
+        if trigger is None:
+            continue
+        name, op, value = trigger
+        target = model.columns.get(name)
+        query = next((q for q, order in model.group_order.items() if group_name in order), None)
+        if target is None or query is None:
+            continue
+        order = model.group_order[query]
+        position = order.index(group_name)
+        # Clave del grupo en la tabla aplanada: sus columnas y las de sus grupos padres.
+        keys = [key for group in order[:position + 1] for key in model.groups.get(group, [])]
+        if target.kind == "summary":
+            source = model.columns.get(target.source or "")
+            if (target.function == "sum" and target.group and target.group.upper() == group_name
+                    and target.reset == group_name and source is not None and source.datatype == "N"
+                    and source.query == target.query == query and keys):
+                model.group_visibility.setdefault(query, []).append({
+                    "g": keys, "s": source.name, "op": op, "v": value,
+                    "summary": target.name, "frame": frame.get("name")})
+        elif (target.kind == "column" and target.query == query and target.datatype == "N"
+              and position == len(order) - 1 and op == "<>" and value == 0):
+            # Marco de las filas: la fila no se imprime si el valor es 0 (los totales no cambian).
+            model.row_display.setdefault(query, []).append([target.name])
     for data_source in data.findall("dataSource"):
         query = _ident(data_source.get("name"))
         if query is None:
@@ -352,15 +686,30 @@ def load_reports_model(xml_path: Path, diagnostics: Diagnostics) -> ReportsModel
             group_name = (group.get("name") or "").upper()
             filter_node = group.find("filter")
             trigger_name = (filter_node.get("plsqlFilter") or "").lower() if filter_node is not None else ""
+            inferred_trigger = False
+            if not trigger_name and IDENT.fullmatch(group_name):
+                # Algunos RDF conservan la unidad G_xGroupFilter pero pierden el
+                # enlace <filter plsqlFilter="...">. Solo se recupera la
+                # convención inequívoca del propio grupo; no se buscan funciones
+                # parecidas ni se conectan filtros de otros grupos.
+                conventional_name = f"{group_name.lower()}groupfilter"
+                if conventional_name in functions:
+                    trigger_name = conventional_name
+                    inferred_trigger = True
             code = functions.get(trigger_name, "")
+            if code:
+                model.group_filters[group_name] = code
             match = re.fullmatch(
-                r"(?is)\s*function\s+\w+\s+return\s+boolean\s+is\s+begin\s+"
-                r"if\s+trunc\s*\(\s*:([A-Za-z][A-Za-z0-9_$#]*)\s*\)\s*>\s*0\s+then\s+"
+                r"(?is)\s*function\s+(?P<function>\w+)\s+return\s+boolean\s+is\s+begin\s+"
+                r"if\s+trunc\s*\(\s*:(?P<column>[A-Za-z][A-Za-z0-9_$#]*)\s*\)\s*>\s*0\s+then\s+"
                 r"return\s*\(?\s*true\s*\)?\s*;\s+else\s+"
                 r"return\s*\(?\s*false\s*\)?\s*;\s+end\s+if\s*;\s*end\s*;\s*",
                 code,
             )
-            column = model.columns.get(match.group(1).upper()) if match else None
+            if inferred_trigger and match is not None \
+                    and match.group("function").upper() != f"{group_name}GROUPFILTER":
+                match = None
+            column = model.columns.get(match.group("column").upper()) if match else None
             if column is not None and column.kind == "formula" and column.group \
                     and column.group.upper() == group_name and column.query == query and column.datatype == "N":
                 model.row_visibility.setdefault(query, []).append(

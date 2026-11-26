@@ -130,7 +130,8 @@ select t.nro,
     END q_transferencias;
 
     -- Layout compilado desde la plantilla Word.
-    -- Estilo editable: cada borde usa [grosor_mm, color_RGB_hex].
+    -- Estilo editable: cada borde usa [grosor_pt, color_RGB_hex, estilo_opcional].
+    -- Sin estilo = single; dotted, dashed, dashSmallGap, dotDash, dotDotDash, double o triple.
     -- En body, busque la consulta (por ejemplo Q_8); bd.cs contiene la fila
     -- repetida y b.b es su borde inferior. D9D9D9 = gris claro.
     FUNCTION layout RETURN CLOB IS

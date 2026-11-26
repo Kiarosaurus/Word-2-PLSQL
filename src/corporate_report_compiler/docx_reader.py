@@ -290,6 +290,12 @@ def _border_values(borders: object, diagnostics: Diagnostics, location: str) -> 
         element = borders.find(qn(f"w:{side}"))
         if element is None or element.get(qn("w:val"), "nil") in {"nil", "none"}:
             continue
+        if (element.get(qn("w:val"), "single") not in {"single", "thick"}
+                and not any(item.code == "DOCX-STYLE-015" for item in diagnostics.items)):
+            diagnostics.warning(
+                "DOCX-STYLE-015", "El modo simple imprime bordes continuos; use el modo layout para conservar puntos, guiones o líneas múltiples.",
+                location=location,
+            )
         if element.get(qn("w:themeColor")):
             diagnostics.error(
                 "DOCX-STYLE-013",

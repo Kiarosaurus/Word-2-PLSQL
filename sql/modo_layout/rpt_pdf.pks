@@ -38,7 +38,8 @@ CREATE OR REPLACE PACKAGE rpt_pdf AUTHID CURRENT_USER AS
     );
     PROCEDURE line(
         p_x1 IN NUMBER, p_y1 IN NUMBER, p_x2 IN NUMBER, p_y2 IN NUMBER,
-        p_width_pt IN NUMBER DEFAULT 0.5, p_rgb IN VARCHAR2 DEFAULT '000000'
+        p_width_pt IN NUMBER DEFAULT 0.5, p_rgb IN VARCHAR2 DEFAULT '000000',
+        p_style IN VARCHAR2 DEFAULT 'single'  -- dotted, dashed, dashSmallGap, dotDash, dotDotDash, double, triple
     );
     PROCEDURE rect(
         p_x IN NUMBER, p_y IN NUMBER, p_w IN NUMBER, p_h IN NUMBER,

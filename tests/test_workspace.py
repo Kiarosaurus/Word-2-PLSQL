@@ -8,6 +8,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests.support import private_project_test
+
 from corporate_report_compiler.cli import main
 from corporate_report_compiler.compiler import compile_project, validate_project
 from corporate_report_compiler.gui import default_output
@@ -110,6 +112,32 @@ class ImportDocxTests(unittest.TestCase):
         self.assertIn("no es un Page Item", rename_items(project, {"P99_NADA": "P99_X"}).error)
         self.assertIn("No hay cambios", rename_items(project, {"P30_DNI": "P30_DNI"}).error)
 
+    def test_page_items_explain_project_defaults_and_rdf_initial_values(self) -> None:
+        generated = self.projects / "valores" / "generado"
+        generated.mkdir(parents=True)
+        project = generated / "valores.report.json"
+        project.write_text(json.dumps({
+            "reports_model": "valores.reports.xml",
+            "parameters": [
+                {"name": "FONDO", "item": "P66_FONDO", "type": "VARCHAR2"},
+                {"name": "CANTIDAD", "item": "P66_CANTIDAD", "type": "NUMBER", "default": 3},
+            ],
+        }), encoding="utf-8")
+        (generated / "valores.reports.xml").write_text(
+            """<report name="R"><data>
+            <userParameter name="FONDO" datatype="character" initialValue="5"/>
+            <userParameter name="CANTIDAD" datatype="number" initialValue="2"/>
+            </data></report>""",
+            encoding="utf-8",
+        )
+
+        notes = {item.item: item.note for item in page_items(project)}
+        self.assertEqual(
+            notes["P66_FONDO"],
+            "RDF: inicial '5' (no se aplica si el item llega nulo)",
+        )
+        self.assertEqual(notes["P66_CANTIDAD"], "Compilador: predeterminado 3")
+
     def test_change_page_from_placeholder(self) -> None:
         result = import_docx(self.source, projects_root=self.projects)
         self.assertEqual(current_page(result.paths.project), "XX")
@@ -208,6 +236,7 @@ class ImportDocxTests(unittest.TestCase):
         self.assertFalse((self.projects / "ventas" / "generado" / "ventas.docx.bak").exists())
         self.assertTrue(in_place.is_file())
 
+    @private_project_test
     def test_reports_filters_and_project_settings_survive_reimport(self) -> None:
         original = next((ROOT / "proyectos").glob("FCR118_E*"))
         source = self.source.parent / "FCR118_E.docx"

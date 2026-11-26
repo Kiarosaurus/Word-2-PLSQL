@@ -18,6 +18,10 @@ Word y Python se usan solamente en la computadora del desarrollador. En el servi
 
 El SQL debe devolver el texto que se desea imprimir. Para un LOV, use un `JOIN` y seleccione el *display value* con el alias declarado en Word.
 
+El modo layout amplía ese alcance con varias tablas y un motor PDF propio (RPT_PDF/RPT_LAYOUT). Permite grupos de dos o tres columnas y etiquetas TABLE/AFTER para indicar qué tabla debe terminar antes de continuar otra. Puede definir anchos con COLUMNS o diseñar las columnas directamente en Word, con saltos de columna explícitos y secciones continuas, manteniendo TABLE y AFTER. El Manual de uso, secciones 13.6 y 13.7, explica ambas alternativas. Requiere el body RPT_LAYOUT que admite tablas laterales. El prompt `docs/PROMPT_IA_PLANTILLA.txt` ofrece ambas opciones al generar plantillas desde capturas y propone nombres de campos con colores de confianza para revisión de Informática.
+
+El modo layout admite también bordes punteados, guiones, punto-raya, dobles y triples, con grosor y color por lado. Requiere los paquetes RPT_PDF/RPT_LAYOUT actualizados; el Manual, sección 13.8, detalla los estilos y la instalación. El modo simple mantiene bordes continuos y avisa si el Word solicita otros patrones.
+
 La plantilla de referencia (`templates/` y `proyectos/demo/entidades/entidades.docx`) usa los cinco tipos de marcador:
 
 ```
