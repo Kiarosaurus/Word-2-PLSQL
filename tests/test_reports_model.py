@@ -670,6 +670,19 @@ class ReportsTitleTests(unittest.TestCase):
 
 
 class LayoutEngineStaticTests(unittest.TestCase):
+    def test_scalar_row_formulas_load_their_row_before_measurement_and_drawing(self) -> None:
+        body = (Path(__file__).resolve().parents[1] / "sql/modo_layout/rpt_layout.pkb").read_text(encoding="utf-8")
+        resolver = body[body.index("FUNCTION resolve("):body.index("END resolve;")]
+        # FIELD y LABEL cargan las fórmulas de fila, pero no las globales ni los totales.
+        self.assertEqual(resolver.count("OR is_row_formula("), 2)
+        classification = body[body.index("FUNCTION is_row_formula("):body.index("END is_row_formula;")]
+        self.assertIn("get_string('q') = p_query", classification)
+        loader = body[body.index("PROCEDURE load_scalar_query("):body.index("END load_scalar_query;")]
+        self.assertLess(loader.index("g_row := l_row;"), loader.index("on_row(p_name, l_row);"))
+        self.assertEqual(loader.count("g_row := l_saved_row;"), 2)  # éxito y excepción
+        formula = body[body.index("FUNCTION eval_formula("):body.index("END eval_formula;")]
+        self.assertLess(formula.index("g_empty.EXISTS"), formula.index("EXECUTE IMMEDIATE"))
+
     def test_detail_table_inherits_parent_rows_through_data_links(self) -> None:
         body = (Path(__file__).resolve().parents[1] / "sql" / "modo_layout" / "rpt_layout.pkb").read_text(
             encoding="utf-8")
@@ -692,8 +705,8 @@ class LayoutEngineStaticTests(unittest.TestCase):
         self.assertIn("build_scoped(l_query);", summary)
         self.assertIn("current_key(g_sumcols(p_name))", summary)
         self.assertIn("IF NOT g_qcached.EXISTS(p_name) THEN", loader)
-        # Una consulta escalar con Data Links no se relee si el padre no cambió, y un FIELD de
-        # fórmula/total/marcador (p. ej. el título en el encabezado de cada página) no la lee.
+        # Una consulta escalar con Data Links no se relee si el padre no cambió. Un FIELD de
+        # fórmula global o total no abre esa consulta; una fórmula de fila sí carga su origen.
         self.assertIn("g_scalar_sig(p_name) = l_sig", loader)
         resolver = body[body.index("FUNCTION resolve("):body.index("END resolve;")]
         self.assertEqual(resolver.count("NOT is_computed(SUBSTR(l_name, l_dot + 1))"), 2)

@@ -161,6 +161,8 @@ El motor calcula cada final como página y altura, conserva las posiciones horiz
 
 El lector también puede tomar anchos y separaciones de las columnas nativas de Word, con saltos de columna explícitos, secciones continuas y TABLE/AFTER. Se traducen al mismo JSON lateral, sin otra modificación de RPT_PDF ni de RPT_LAYOUT. El número de columna de TABLE puede omitirse en esas secciones; si se indica, debe coincidir con los saltos. La sección 13.7 del Manual describe los pasos y las validaciones. El PDF se pagina con los datos reales, independientemente del desbordamiento automático de Word.
 
+Los párrafos vacíos conservan altura de línea y espaciado en su columna, incluidos los espacios al final de ella. En columnas nativas se usa la columna de Word; con COLUMNS se usa la última columna indicada por TABLE, o la primera al inicio. Para separar una tabla de otra columna, coloque el párrafo vacío después de su etiqueta TABLE. TABLE, AFTER y los saltos estructurales de columna/sección no ocupan altura. El espacio anterior se aplica después de esperar las dependencias AFTER. Esta corrección requiere recompilar e instalar el reporte para incluir los valores `side.before` y `side.tail`, además de actualizar `rpt_layout.pkb`; el proceso APEX conserva su firma.
+
 Para la aceptación del PDF real, instale los paquetes en un esquema de pruebas y ejecute `python -m pytest tests/test_side_layout_oracle.py -q` con oracledb y las variables de entorno PRINT_ORACLE_DSN, PRINT_ORACLE_USER y PRINT_ORACLE_PASSWORD. Las pruebas solo ejecutan consultas a DUAL y llaman a RPT_LAYOUT; no instalan objetos. Sin conexión configurada se omiten. Verifique también la distribución y los saltos con datos representativos desde APEX.
 
 ### Estilos de borde del modo layout
@@ -170,3 +172,7 @@ RPT_PDF.LINE recibe p_style opcional, con valor predeterminado single. Admite do
 RPT_LAYOUT admite bordes JSON de dos elementos, `[grosor_pt,color_RGB]`, y de tres, `[grosor_pt,color_RGB,estilo]`. Las llamadas antiguas a LINE y los bordes continuos de proyectos anteriores siguen siendo válidos. Para activar la ampliación se debe instalar también la nueva especificación de RPT_PDF; no basta con cambiar solo el body de RPT_LAYOUT. El Manual, sección 13.8, describe los estilos, las aproximaciones de la vista previa y los límites frente al modo simple.
 
 Con la misma conexión Oracle de pruebas ejecute `python -m pytest tests/test_border_styles_oracle.py -q`. Estas pruebas verifican patrones PDF, puntos redondos, líneas dobles/triples en ambas orientaciones y que un patrón no contamine una línea continua posterior. No instalan objetos. Sin conexión se omiten.
+
+### Fórmulas de fila en FIELD y LABEL
+
+RPT_LAYOUT carga primero la consulta de una fórmula de fila usada con FIELD o LABEL y la calcula con sus columnas; después restaura el contexto anterior. Así evita descripciones vacías entre la medición y el dibujo o valores tomados de otro detalle. Actualice `rpt_layout.pkb`; no requiere modificar el proceso APEX. La regresión `tests/test_scalar_formulas_oracle.py` usa datos ficticios y crea/elimina un paquete temporal en el esquema de pruebas (requiere CREATE PROCEDURE).

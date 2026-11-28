@@ -5,6 +5,9 @@ from pathlib import Path
 import re
 import sys
 import traceback
+from queue import Queue, Empty
+from threading import Thread
+from time import monotonic
 
 from .apex_guide import (
     PAGE_PLACEHOLDER,
@@ -301,6 +304,7 @@ class CompilerApplication:
         self._last_process: Path | None = None
         self._process_text: str | None = None      # proceso generado en memoria (tras Validar)
         self._last_result: CompilationResult | None = None
+        self._busy = False
         root.report_callback_exception = self._report_exception
 
         frame = ttk.Frame(root, padding=14)
@@ -400,6 +404,60 @@ class CompilerApplication:
                 "No se modificó la última salida válida.\n\n" + traceback.format_exc()
             )
 
+    def _background(self, work, completed, *, message: str = "Procesando") -> None:
+        """Solo work corre en el trabajador; todos los accesos a Tk quedan en este hilo."""
+
+        if self._busy:
+            return
+        self._busy = True
+        states = []
+
+        def disable(parent):
+            for widget in parent.winfo_children():
+                if widget.winfo_class() in {"TButton", "TEntry", "TCheckbutton"}:
+                    states.append((widget, widget.cget("state")))
+                    widget.configure(state="disabled")
+                disable(widget)
+
+        disable(self.root)
+        self.root.configure(cursor="watch")
+        self._show(f"{message}…\nLa ventana sigue disponible. Tiempo transcurrido: 0 s.")
+        started = monotonic()
+        results = Queue()
+
+        def worker():
+            try:
+                results.put((True, work()))
+            except Exception:
+                results.put((False, traceback.format_exc()))
+
+        def poll():
+            try:
+                ok, value = results.get_nowait()
+            except Empty:
+                seconds = int(monotonic() - started)
+                if seconds != poll.seconds:
+                    poll.seconds = seconds
+                    self._show(f"{message}…\nLa ventana sigue disponible. Tiempo transcurrido: {seconds} s.")
+                self.root.after(75, poll)
+                return
+            self._busy = False
+            self.root.configure(cursor="")
+            for widget, state in states:
+                if widget.winfo_exists():
+                    widget.configure(state=state)
+            if ok:
+                try:
+                    completed(value)
+                except Exception:
+                    self._show("Error al mostrar el resultado:\n\n" + traceback.format_exc())
+            else:
+                self._show("Error durante el procesamiento:\n\n" + value)
+
+        poll.seconds = 0
+        Thread(target=worker, daemon=True, name="report-compiler").start()
+        self.root.after(75, poll)
+
     def _path_or_message(self) -> Path | None:
         value = self.project.get().strip()
         if not value:
@@ -461,10 +519,7 @@ class CompilerApplication:
             )
             return
 
-        def action() -> None:
-            from .studio import create_from_rdf
-
-            payload = create_from_rdf(source, default_projects_root(), page=page)
+        def show_created(payload) -> None:
             lines = _format_diagnostics(payload.get("diagnostics", []))
             if payload.get("project"):
                 project = Path(payload["project"])
@@ -486,7 +541,10 @@ class CompilerApplication:
                 lines.append("No se pudo crear el proyecto desde el RDF.")
             self._show("\n".join(lines))
 
-        self._run(action)
+        from .studio import create_from_rdf
+
+        self._background(lambda: create_from_rdf(source, default_projects_root(), page=page),
+                         show_created, message="Creando proyecto desde Oracle Reports")
 
     def _new_from_docx(self) -> None:
         from tkinter import filedialog
@@ -534,23 +592,9 @@ class CompilerApplication:
             reports = Path(chosen)
             self._show("Leyendo el Modelo de Datos de Oracle Reports…")
 
-        existing = files_to_replace(Path(value), reports=reports)
-        if existing:
-            listing = "\n".join(f"  {path.name}" for path in existing)
-            if not messagebox.askyesno(
-                "Reemplazar proyecto",
-                f"La carpeta del proyecto «{Path(value).stem}» ya tiene estos archivos:\n{listing}\n\n"
-                "Se reemplazarán y de cada uno se guardará una copia .bak en la carpeta generado. "
-                "Los demás archivos de la carpeta no se tocan.\n\n¿Continuar?",
-                parent=self.root,
-            ):
-                discard_conversion(reports)
-                return
-
         name = Path(value).stem
 
-        def load(docx: Path) -> None:
-            result = import_docx(docx, page=page, replace=bool(existing), reports=reports, name=name)
+        def show_loaded(result) -> None:
             lines = _format_diagnostics(result.diagnostics.to_dict()["diagnostics"])
             if result.written and result.paths is not None:
                 self._set_project(result.paths.project)
@@ -563,7 +607,32 @@ class CompilerApplication:
                 self._propose_review(result.diagnostics, f"crear el proyecto «{name}»", load,
                                      on_decline=lambda: discard_conversion(reports))
 
-        self._run(lambda: load(Path(value)))
+        def load(docx: Path) -> None:
+            self._background(lambda: import_docx(docx, page=page, replace=replace_existing,
+                                                reports=reports, name=name),
+                             show_loaded, message="Leyendo Word y creando proyecto")
+
+        replace_existing = False
+
+        def prepared(existing) -> None:
+            nonlocal replace_existing
+            if existing:
+                listing = "\n".join(f"  {path.name}" for path in existing)
+                if not messagebox.askyesno(
+                    "Reemplazar proyecto",
+                    f"La carpeta del proyecto «{name}» ya tiene estos archivos:\n{listing}\n\n"
+                    "Se reemplazarán y de cada uno se guardará una copia .bak en la carpeta generado. "
+                    "Los demás archivos de la carpeta no se tocan.\n\n¿Continuar?",
+                    parent=self.root,
+                ):
+                    discard_conversion(reports)
+                    self._show("Creación cancelada; el proyecto existente se conserva.")
+                    return
+            replace_existing = bool(existing)
+            load(Path(value))
+
+        self._background(lambda: files_to_replace(Path(value), reports=reports), prepared,
+                         message="Leyendo el Modelo de Datos y comprobando el proyecto")
 
     def _update_docx(self) -> None:
         """Reemplaza solo el Word del proyecto; conserva Page Items, tablas y demás ajustes."""
@@ -589,18 +658,27 @@ class CompilerApplication:
         ):
             return
 
-        def load(docx: Path) -> None:
+        strict = self.strict.get()
+
+        def work(docx: Path):
             update = update_docx(path, docx)
+            result = validate_project(path, strict=strict) if update.docx is not None else None
+            return update, result
+
+        def show_updated(payload) -> None:
+            update, result = payload
             if update.docx is None:
                 lines = ["NO SE ACTUALIZÓ EL WORD (el proyecto no cambió)", "=" * 46, ""]
                 self._show("\n".join(lines + _format_diagnostics(update.diagnostics.to_dict()["diagnostics"])))
                 self._propose_review(update.diagnostics, "actualizar el Word del proyecto", load)
                 return
-            result = validate_project(path, strict=self.strict.get())
             self._show("\n".join(format_update(update)) + _format_result(result))
             self._remember_process(result)
 
-        self._run(lambda: load(Path(value)))
+        def load(docx: Path) -> None:
+            self._background(lambda: work(docx), show_updated, message="Actualizando Word y validando")
+
+        load(Path(value))
 
     def _remember_process(self, result: CompilationResult) -> None:
         """Deja listo «Copiar código APEX» (y la carpeta) tanto al validar como al compilar."""
@@ -703,14 +781,19 @@ class CompilerApplication:
         if path is None:
             return
 
-        def action() -> None:
-            result = validate_project(path, strict=self.strict.get())
+        strict = self.strict.get()
+
+        def show_validated(result) -> None:
             self._show(_format_result(result))
             self._remember_process(result)
             self._propose_review(result.diagnostics, "validar el proyecto",
                                  lambda docx: self._replace_project_word(path, docx, action))
 
-        self._run(action)
+        def action() -> None:
+            self._background(lambda: validate_project(path, strict=strict), show_validated,
+                             message="Validando el proyecto")
+
+        action()
 
     def _compile(self) -> None:
         path = self._path_or_message()
@@ -721,21 +804,22 @@ class CompilerApplication:
             output = str(default_output(path))
             self.output.set(output)
 
-        def action() -> None:
-            layout = workspace_outputs(path)
-            process_directory = layout[1] if layout is not None and not self._output_is_custom() else None
-            result = compile_project(
-                path,
-                Path(output),
-                strict=self.strict.get(),
-                process_directory=process_directory,
-            )
+        layout = workspace_outputs(path)
+        process_directory = layout[1] if layout is not None and not self._output_is_custom() else None
+        strict = self.strict.get()
+
+        def show_compiled(result) -> None:
             self._show(_format_result(result, compiled=True))
             self._remember_process(result)
             self._propose_review(result.diagnostics, "compilar el proyecto",
                                  lambda docx: self._replace_project_word(path, docx, action))
 
-        self._run(action)
+        def action() -> None:
+            self._background(lambda: compile_project(path, Path(output), strict=strict,
+                                                     process_directory=process_directory),
+                             show_compiled, message="Compilando el reporte")
+
+        action()
 
     def _copy_process(self) -> None:
         if not self._process_text:

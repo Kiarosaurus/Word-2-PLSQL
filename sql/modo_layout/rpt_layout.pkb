@@ -417,6 +417,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     PROCEDURE on_row(p_query IN VARCHAR2, p_row IN OUT NOCOPY t_value_map) IS
         l_formulas JSON_ARRAY_T := query_list(p_query, 'formulas');
     BEGIN
+        g_empty.DELETE(p_query);
         remember(p_query, p_row);
         IF l_formulas IS NOT NULL THEN
             FOR i IN 0 .. l_formulas.get_size - 1 LOOP
@@ -460,6 +461,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         l_parent VARCHAR2(128);
         l_sig    VARCHAR2(4000);
         l_seen   PLS_INTEGER := 0;
+        l_saved_row t_value_map;
     BEGIN
         IF l_linked THEN
             g_scalar_sig.DELETE(p_name);             -- la fila heredada reemplaza a la escalar
@@ -551,7 +553,17 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         END IF;
         IF l_found THEN
             g_empty.DELETE(p_name);
-            on_row(p_name, l_row);
+            -- Las fórmulas de esta fila deben leer sus columnas, no las de la última
+            -- tabla de detalle. El contexto del llamador se restaura incluso si fallan.
+            l_saved_row := g_row;
+            g_row := l_row;
+            BEGIN
+                on_row(p_name, l_row);
+            EXCEPTION WHEN OTHERS THEN
+                g_row := l_saved_row;
+                RAISE;
+            END;
+            g_row := l_saved_row;
         ELSE
             g_empty(p_name) := TRUE;
             remember(p_name, l_row);
@@ -870,6 +882,9 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         l_t       VARCHAR2(4000);
     BEGIN
         l.kind := NVL(l_formula.get_string('t'), 'T');
+        IF l_formula.get_string('q') IS NOT NULL AND g_empty.EXISTS(l_formula.get_string('q')) THEN
+            RETURN l;                            -- una fórmula de fila no existe sin su fila
+        END IF;
         IF g_busy.EXISTS(p_name) THEN
             RETURN l;                            -- referencia circular: NULL, como un valor aún no calculado
         END IF;
@@ -1183,6 +1198,18 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         RETURN has_key(g_formulas, p_name) OR has_key(g_summaries, p_name) OR has_key(g_holders, p_name);
     END is_computed;
 
+    -- Una fórmula de fila requiere cargar primero su consulta al usarse con FIELD/LABEL.
+    -- Las fórmulas globales y los totales conservan su evaluación independiente.
+    FUNCTION is_row_formula(p_query IN VARCHAR2, p_name IN VARCHAR2) RETURN BOOLEAN IS
+    BEGIN
+        IF has_key(g_formulas, p_name) THEN
+            IF g_formulas.get_object(p_name).get_string('q') = p_query THEN
+                RETURN TRUE;
+            END IF;
+        END IF;
+        RETURN FALSE;
+    END is_row_formula;
+
     -- Sustituye las marcas {{...}} de un texto.
     FUNCTION resolve(p_text IN VARCHAR2) RETURN VARCHAR2 IS
         l_result VARCHAR2(32767);
@@ -1225,7 +1252,8 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             ELSIF l_token LIKE 'FIELD:%' THEN
                 l_name := SUBSTR(l_token, 7);
                 l_dot := INSTR(l_name, '.');
-                IF l_dot > 0 AND NOT is_computed(SUBSTR(l_name, l_dot + 1)) THEN
+                IF l_dot > 0 AND (NOT is_computed(SUBSTR(l_name, l_dot + 1))
+                    OR is_row_formula(SUBSTR(l_name, 1, l_dot - 1), SUBSTR(l_name, l_dot + 1))) THEN
                     load_scalar_query(SUBSTR(l_name, 1, l_dot - 1));
                 END IF;
                 -- Sin la columna en la consulta: fórmula, total o marcador de posición de Reports.
@@ -1235,7 +1263,8 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             ELSIF l_token LIKE 'LABEL:%' THEN
                 l_name := SUBSTR(l_token, 7);
                 l_dot := INSTR(l_name, '.');
-                IF l_dot > 0 AND NOT is_computed(SUBSTR(l_name, l_dot + 1)) THEN
+                IF l_dot > 0 AND (NOT is_computed(SUBSTR(l_name, l_dot + 1))
+                    OR is_row_formula(SUBSTR(l_name, 1, l_dot - 1), SUBSTR(l_name, l_dot + 1))) THEN
                     load_scalar_query(SUBSTR(l_name, 1, l_dot - 1));
                 END IF;
                 IF TRIM(fmt(CASE WHEN g_scalars.EXISTS(l_name) THEN g_scalars(l_name)
@@ -2453,6 +2482,10 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                 g_y := l_start.y;
                 g_left := l_left + l_side.get_number('x');
                 g_width := l_side.get_number('width');
+                -- Espacio de Word de esta columna, después de resolver TABLE/AFTER.
+                l_h := NVL(l_side.get_number('before'), 0);
+                ensure(l_h);
+                g_y := g_y + l_h;
             ELSIF l_active THEN
                 RAISE_APPLICATION_ERROR(-20737, 'RPT_LAYOUT: bloque normal dentro de un grupo lateral.');
             END IF;
@@ -2475,6 +2508,9 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                     data_table(l_block);
             END CASE;
             IF l_block.has('side') THEN
+                l_h := NVL(l_side.get_number('tail'), 0);
+                ensure(l_h);
+                g_y := g_y + l_h;
                 l_finish.page_no := rpt_pdf.current_page;
                 l_finish.y := g_y;
                 l_tables(l_id) := l_finish;

@@ -443,7 +443,8 @@ def _blocks(nodes: list[dict[str, Any]], queries: dict[str, Any], sample: dict[s
             if side:
                 placement = (f' data-side-id="{html.escape(side["id"])}" data-side-lane="{side["lane"]}"'
                              f' data-side-after="{html.escape(side.get("after", ""))}"'
-                             f' style="position:absolute;left:{side["x"]}mm;width:{side["width"]}mm"')
+                             f' style="position:absolute;left:{side["x"]}mm;width:{side["width"]}mm;'
+                             f'padding-top:{side.get("before", 0)}mm;padding-bottom:{side.get("tail", 0)}mm;box-sizing:border-box"')
             out.append(f'<section class="table inspectable" data-key="{html.escape(table_key)}" data-query="{html.escape(query or "")}"{placement}>')
             out.append(f'<h3>{html.escape(query or "Tabla")}</h3><table>')
             rows = [(row, 0) for row in node.get("hd", [])]

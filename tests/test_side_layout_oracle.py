@@ -112,3 +112,29 @@ def test_native_word_columns_produce_same_pdf_positions_as_commands(tmp_path, or
         assert len(native_positions[label]) == len(explicit_positions[label])
         for got, expected in zip(native_positions[label], explicit_positions[label]):
             assert got == pytest.approx(expected, abs=.1)
+
+
+def test_blank_paragraph_moves_only_its_column_after_dependencies(tmp_path, oracle):
+    from docx.shared import Pt
+
+    def document(space):
+        doc = base_document()
+        doc.add_paragraph("{{COLUMNS:70,70|5}}")
+        table(doc, "A", 1)
+        table(doc, "B", 2)
+        if space:
+            p = doc.add_paragraph()
+            p.paragraph_format.line_spacing = Pt(12)
+            p.paragraph_format.space_before = Pt(2)
+            p.paragraph_format.space_after = Pt(3)
+        table(doc, "C", 2, "A")
+        doc.add_paragraph("{{COLUMNS_END}}")
+        return doc
+
+    plain, diagnostics = read(document(False), tmp_path)
+    assert plain is not None, diagnostics.to_dict()
+    spaced, diagnostics = read(document(True), tmp_path)
+    assert spaced is not None, diagnostics.to_dict()
+    before, after = positions(render(oracle, plain)), positions(render(oracle, spaced))
+    assert after["A"] == before["A"] and after["B"] == before["B"]
+    assert before["C"][0][2] - after["C"][0][2] == pytest.approx(17, abs=.1)

@@ -23,7 +23,7 @@ import re
 from typing import Any
 
 from docx import Document
-from docx.enum.text import WD_UNDERLINE
+from docx.enum.text import WD_UNDERLINE, WD_LINE_SPACING
 from docx.enum.section import WD_SECTION_START
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
@@ -1660,7 +1660,7 @@ class _Reader:
                                 or gap < 0 or sum(widths) + gap * (len(widths) - 1) > content_width + 0.05):
                             side_error("COLUMNS requiere 2 o 3 anchos positivos y una separación no negativa que quepan entre los márgenes.")
                             continue
-                        side = {"widths": widths, "gap": gap, **self._native_openings.get(child, {}), "latest": {}, "ids": set()}
+                        side = {"widths": widths, "gap": gap, **self._native_openings.get(child, {}), "latest": {}, "ids": set(), "spaces": {}, "lane": 1}
                         side_blocks = []
                     elif raw.upper() == "{{COLUMNS_END}}":
                         if side is None:
@@ -1671,6 +1671,10 @@ class _Reader:
                         if not side_blocks:
                             side_error("El grupo de columnas no contiene tablas.")
                         else:
+                            for lane, space in side["spaces"].items():
+                                last = next((b for b in reversed(side_blocks) if b["side"]["lane"] == lane), None)
+                                if last is not None:
+                                    last["side"]["tail"] = round(space, 4)
                             side_blocks[0]["side"]["start"] = True
                             side_blocks[-1]["side"]["end"] = True
                         side, pending = None, None
@@ -1699,6 +1703,7 @@ class _Reader:
                         pending = {"id": name, "lane": lane, "width": side["widths"][lane - 1],
                                    "x": (side["offsets"][lane - 1] if "offsets" in side
                                          else sum(side["widths"][:lane - 1]) + side["gap"] * (lane - 1))}
+                        side["lane"] = lane
                         if after:
                             pending["after"] = after
                     else:
@@ -1707,6 +1712,23 @@ class _Reader:
                 if side is not None:
                     if raw:
                         side_error("Dentro de un grupo de columnas solo se admiten tablas con TABLE, directivas y párrafos vacíos.")
+                    else:
+                        # Word determina la columna; con tags explícitos se usa la última TABLE
+                        # (o la pendiente). Los saltos estructurales ya se retiraron en _native_body.
+                        lane = self._native_lanes.get(child, side["lane"])
+                        para = self.paragraph(child, parent, zone=zone, location=f"{label}, espacio en columna {lane}")
+                        fmt = Paragraph(child, parent).paragraph_format
+                        style_fmt = Paragraph(child, parent).style.paragraph_format
+                        spacing = fmt.line_spacing if fmt.line_spacing is not None else style_fmt.line_spacing
+                        rule = fmt.line_spacing_rule if fmt.line_spacing_rule is not None else style_fmt.line_spacing_rule
+                        height = para["es"] * 1.2 * PT_MM
+                        if spacing is not None:
+                            if hasattr(spacing, "pt"):
+                                height = max(height, spacing.pt * PT_MM) if rule == WD_LINE_SPACING.AT_LEAST else spacing.pt * PT_MM
+                            else:
+                                height *= float(spacing)
+                        height = height * len(para["ln"]) + para["bf"] + para["af"]
+                        side["spaces"][lane] = side["spaces"].get(lane, 0) + height
                     continue
                 result.append(self.paragraph(child, parent, zone=zone, location=f"{label}, párrafo {len(result) + 1}"))
             elif child.tag == qn("w:tbl"):
@@ -1727,6 +1749,9 @@ class _Reader:
                         if block.get("x", 0) < -0.05 or block.get("x", 0) + sum(block["w"]) > pending["width"] + 0.05:
                             side_error(f"La tabla {pending['id']} excede el ancho de su columna; reduzca su ancho o sangría en Word.")
                         block["side"] = pending
+                        space = side["spaces"].pop(pending["lane"], 0)
+                        if space:
+                            pending["before"] = round(space, 4)
                         side_blocks.append(block)
                         side["ids"].add(pending["id"])
                         side["latest"][pending["lane"]] = pending["id"]

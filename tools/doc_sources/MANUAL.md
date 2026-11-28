@@ -149,6 +149,8 @@ apex-report-compiler-gui
 
 ### 3.3 Qué ofrece la interfaz gráfica
 
+La creación desde Word/RDF, la actualización del Word, la validación y la compilación se ejecutan en segundo plano. La ventana muestra la operación y los segundos transcurridos; puede moverla o minimizarla mientras espera. Los controles se desactivan hasta recibir el resultado para impedir operaciones simultáneas sobre el mismo proyecto. Si la conversión de Oracle Reports falla o excede su límite, aparece el diagnóstico y los controles vuelven a habilitarse.
+
 | Botón | Resultado |
 |---|---|
 | Nuevo proyecto desde DOCX… | Copia el Word a proyectos\<nombre>\ y crea **automáticamente** en generado\ el <nombre>.report.json y el <nombre>.sql, con un filtro opcional por columna. Cada filtro se enlaza a un Page Item PXX_<ALIAS> (o P42_<ALIAS> si indica el número de página) y cada {{FIELD:NOMBRE}} a PXX_<NOMBRE>. Si la carpeta ya existe, pide confirmación y guarda copias .bak (sección 2.2). |
@@ -1095,7 +1097,7 @@ Si una tabla ocupa varias páginas, cada columna continúa sobre las mismas hoja
 - Identificadores únicos dentro del grupo, de hasta 30 caracteres: letra inicial y luego letras ASCII, dígitos o guion bajo. Use mayúsculas. Se pueden reutilizar en otro grupo.
 - AFTER se escribe junto con TABLE en el mismo párrafo y solo puede apuntar a la última tabla ya declarada de una columna inmediatamente vecina del mismo grupo. Con tres columnas, 1 y 3 no son vecinas. La tabla anterior de la propia columna ya se espera automáticamente.
 - No se admiten referencias adelantadas, circulares, a tablas anteriores que ya dejaron de ser las últimas de su columna, ni a otros grupos.
-- Dentro del grupo solo se admiten tablas identificadas, directivas y párrafos vacíos, que no ocupan altura. Incluya los títulos y etiquetas dentro de sus tablas. Cada tabla identificada puede contener una sola consulta de detalle.
+- Dentro del grupo solo se admiten tablas identificadas, directivas y párrafos vacíos, que conservan su altura en su columna. Con COLUMNS, el espacio pertenece a la última columna indicada por TABLE; al inicio, a la primera. Con columnas nativas se usa la columna de Word. Las directivas y los saltos estructurales no ocupan altura. Incluya los títulos y etiquetas dentro de sus tablas. Cada tabla identificada puede contener una sola consulta de detalle.
 - Solo en el cuerpo; sin grupos COLUMNS anidados, sin KEEP alrededor y sin REPORT_BOTTOM/bottom_anchor ni cierres externos GROUP_BOTTOM asociados a esas tablas.
 - LAYOUT-SIDE-001 identifica una dimensión, ubicación, referencia o cierre inválido; el mensaje indica la corrección necesaria. Las plantillas sin estas directivas conservan su flujo normal.
 

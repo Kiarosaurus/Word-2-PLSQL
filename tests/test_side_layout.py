@@ -11,7 +11,7 @@ from docx.enum.section import WD_SECTION_START
 from docx.enum.text import WD_BREAK
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from docx.shared import Mm
+from docx.shared import Mm, Pt
 
 from corporate_report_compiler.compiler import compile_project, validate_project
 from corporate_report_compiler.diagnostics import Diagnostics
@@ -85,7 +85,7 @@ def test_three_columns_and_centering_are_relative_to_lane(tmp_path):
     assert all(abs(b["x"] - 5) < .05 for b in blocks)
 
 
-def test_separate_groups_can_reuse_ids_and_have_no_spacer_blocks(tmp_path):
+def test_separate_groups_can_reuse_ids_and_preserve_spaces_without_extra_blocks(tmp_path):
     doc = base_document()
     for _ in range(2):
         doc.add_paragraph("{{COLUMNS:70,70|5}}")
@@ -96,6 +96,7 @@ def test_separate_groups_can_reuse_ids_and_have_no_spacer_blocks(tmp_path):
     template, diagnostics = read(doc, tmp_path)
     assert template is not None, diagnostics.to_dict()
     assert len(template.layout["body"]) == 4
+    assert template.layout["body"][0]["side"]["tail"] > 0
     assert [b["side"].get("start", False) for b in template.layout["body"]] == [True, False, True, False]
 
 
@@ -240,12 +241,46 @@ def column_break(doc):
     doc.add_paragraph().add_run().add_break(WD_BREAK.COLUMN)
 
 
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize("count", [2, 3])
+def test_blank_lines_keep_their_lane_and_word_spacing(tmp_path, native, count):
+    doc = base_document()
+    if native:
+        word_columns(doc.sections[0], count, widths=[40] * count, gaps=[5] * (count - 1))
+    else:
+        doc.add_paragraph("{{COLUMNS:" + ",".join(["40"] * count) + "|5}}")
+    table(doc, "A", 1, width=35)
+    if native:
+        column_break(doc)
+    table(doc, "B", 2, width=35)
+    for _ in range(2):
+        p = doc.add_paragraph()
+        p.paragraph_format.line_spacing = Pt(12)
+        p.paragraph_format.space_before = Pt(2)
+        p.paragraph_format.space_after = Pt(3)
+    table(doc, "C", 2, "A", width=35)
+    # Espacio después de TABLE y antes de su tabla: pertenece a la tabla pendiente.
+    tag = doc.tables[-1]._tbl.getprevious()
+    p = OxmlElement("w:p")
+    tag.addnext(p)
+    if not native:
+        doc.add_paragraph("{{COLUMNS_END}}")
+    template, diagnostics = read(doc, tmp_path)
+    assert template is not None, diagnostics.to_dict()
+    a, b, c = template.layout["body"]
+    assert "before" not in a["side"] and "before" not in b["side"]
+    assert c["side"]["before"] > 34 * 25.4 / 72  # dos líneas de 17 pt más otra línea vacía
+    assert c["side"]["lane"] == 2 and c["side"]["after"] == "A"
+    assert "tail" not in a["side"]
+
+
 def native_example(*, width=65):
     doc = base_document()
     doc.add_paragraph("Antes")
     doc.add_section(WD_SECTION_START.CONTINUOUS)
     word_columns(doc.sections[-1], widths=[70, 70], gaps=[5])
     native_table(doc, "A", width=width, marker="{{COLUMN:QA.N}}")
+    doc.add_paragraph()
     column_break(doc)
     native_table(doc, "B", width=width)
     native_table(doc, "C", "A", width=width)
