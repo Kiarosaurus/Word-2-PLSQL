@@ -689,38 +689,38 @@ class LayoutEngineStaticTests(unittest.TestCase):
     def test_draw_rows_keeps_kr_rows_together_before_drawing(self) -> None:
         body = (Path(__file__).resolve().parents[1] / "sql/modo_layout/rpt_layout.pkb").read_text(encoding="utf-8")
         draw = body[body.index("p_flow IN BOOLEAN DEFAULT TRUE) IS"):body.index("END draw_rows;")]
-        keep = draw.index("l_row.has('kr')")
-        self.assertLess(keep, draw.index("table_row(p_table, plain_row(l_row)"))
+        keep = draw.index("g_trows(l_row).kr")
+        self.assertLess(keep, draw.index("table_row(p_table, l_row, g_y, TRUE, l_heights(i), p_mode => c_row_plain)"))
         self.assertIn("IF l_keep_h <= g_limit - g_top THEN", draw)
         self.assertIn("ensure(l_keep_h);", draw)
 
     def test_group_close_page_break_repeats_only_group_repeat_titles(self) -> None:
         body = (Path(__file__).resolve().parents[1] / "sql/modo_layout/rpt_layout.pkb").read_text(encoding="utf-8")
         # draw_rows se usa en next_flow_page, antes de su definición.
-        self.assertLess(body.index("PROCEDURE draw_rows(p_table IN JSON_OBJECT_T, p_rows IN JSON_ARRAY_T, "
+        self.assertLess(body.index("PROCEDURE draw_rows(p_table IN PLS_INTEGER, p_rows IN t_list, "
                                    "p_flow IN BOOLEAN DEFAULT TRUE);"), body.index("PROCEDURE next_flow_page IS"))
         page = body[body.index("PROCEDURE next_flow_page IS"):body.index("END next_flow_page;")]
-        self.assertLess(page.index("g_repeat_rows := NULL;"), page.index("draw_rows(l_table, l_rows);"))
+        self.assertLess(page.index("g_repeat_rows.DELETE;"), page.index("draw_rows(l_table, l_rows);"))
         table = body[body.index("PROCEDURE data_table("):body.index("END data_table;")]
-        start = table.index("g_repeat_rows := close_titles(l_page_header, l_gfooter_def.get_array('g'));")
+        start = table.index("g_repeat_rows := close_titles(l_page_header, g_footers(l_gfooter_def).g);")
         titles = body[body.index("FUNCTION close_titles("):body.index("END close_titles;")]
-        self.assertIn("CONTINUE WHEN NOT l_row.has('gr')", titles)   # solo GROUP_REPEAT, no títulos de columna
-        self.assertLess(start, table.index("draw_rows(p_table, l_gfooter_def.get_array('rs'));"))
-        self.assertLess(table.index("draw_rows(l_gbottom, l_gbottom.get_array('rs'), FALSE);"),
-                        table.index("g_repeat_rows := NULL;", start))
+        self.assertIn("CONTINUE WHEN NOT g_trows(l_row).gr", titles)   # solo GROUP_REPEAT, no títulos de columna
+        self.assertLess(start, table.index("draw_rows(p_table, g_footers(l_gfooter_def).rs);"))
+        self.assertLess(table.index("draw_rows(l_gbottom, g_tables(l_gbottom).rs, FALSE);"),
+                        table.index("g_repeat_rows.DELETE;", start))
         init = body[body.index("g_fresh.DELETE;"):]
-        self.assertLess(init.index("g_repeat_rows := NULL;"), init.index("g_formula_calls := 0;"))
+        self.assertLess(init.index("g_repeat_rows.DELETE;"), init.index("g_formula_calls := 0;"))
 
     def test_group_close_draws_the_blocks_that_follow_the_table(self) -> None:
         body = (Path(__file__).resolve().parents[1] / "sql/modo_layout/rpt_layout.pkb").read_text(encoding="utf-8")
         # blocks se usa dentro de data_table, antes de su definición: necesita declaración previa.
-        self.assertLess(body.index("PROCEDURE blocks(p_blocks IN JSON_ARRAY_T, p_flow IN BOOLEAN);"),
+        self.assertLess(body.index("PROCEDURE blocks(p_list IN PLS_INTEGER, p_flow IN BOOLEAN);"),
                         body.index("PROCEDURE data_table("))
         table = body[body.index("PROCEDURE data_table("):body.index("END data_table;")]
-        rows = table.index("draw_rows(p_table, l_gfooter_def.get_array('rs'));")
-        section = table.index("blocks(l_gfooter_def.get_array('bl'), TRUE);")
+        rows = table.index("draw_rows(p_table, g_footers(l_gfooter_def).rs);")
+        section = table.index("blocks(g_footers(l_gfooter_def).bln, TRUE);")
         self.assertLess(rows, section)
-        self.assertLess(section, table.index("draw_rows(l_gbottom, l_gbottom.get_array('rs'), FALSE);"))
+        self.assertLess(section, table.index("draw_rows(l_gbottom, g_tables(l_gbottom).rs, FALSE);"))
 
     def test_running_totals_are_available_before_eager_row_formulas(self) -> None:
         body = (Path(__file__).resolve().parents[1] / "sql/modo_layout/rpt_layout.pkb").read_text(encoding="utf-8")
@@ -756,7 +756,7 @@ class LayoutEngineStaticTests(unittest.TestCase):
         self.assertEqual(row.count("paragraphs_height("), 1)
         # Cada texto del párrafo se resuelve una vez.
         para = body[body.index("FUNCTION paragraph("):body.index("END paragraph;")]
-        self.assertEqual(para.count("resolve(l_run.get_string('t'))"), 2)   # revisión y respaldo
+        self.assertEqual(para.count("resolve(g_runs(l_run).t)"), 2)   # revisión y respaldo
         self.assertIn("l_text := l_resolved(i * 10000 + j);", para)
         # Las fórmulas se preparan una vez y los cursores se cierran al empezar y al terminar.
         formula = body[body.index("FUNCTION eval_formula("):body.index("END eval_formula;")]
@@ -819,11 +819,11 @@ class LayoutEngineStaticTests(unittest.TestCase):
         self.assertIn("ELSIF l_token LIKE 'AVG:%' OR l_token LIKE 'COUNT:%' THEN", resolver)
         self.assertIn("add_total(l_key || c_cnt, CASE WHEN value_is_null(g_row(l_key)) THEN 0 ELSE 1 END);", body)
         # GROUP_END_NO_BREAK no salta de página; con grupos ocultos, sus cierres tampoco se imprimen.
-        self.assertIn("IF l_gfooter IS NOT NULL AND NOT l_gfooter.has('nb') AND r > 1 AND", body)
+        self.assertIn("IF l_gfooter IS NOT NULL AND NOT g_footers(l_gfooter).nb AND r > 1 AND", body)
         # {{SHOW_IF}} de grupo (alguna suma <> 0) y {{HIDE_EMPTY}} por fila de grupo ('hx').
         self.assertIn("IF l_gt_rule.has('ss') THEN", body)
-        self.assertIn("IF NOT (p_table.has('vg') OR l_row.has('hx')) OR l_vcounts.EXISTS(l_j || CHR(2) || l_gkey) THEN", body)
-        self.assertIn("IF p_table.has('vg') OR p_table.has('vh') THEN", body)
+        self.assertIn("IF NOT (l_vg OR g_trows(l_row).hx) OR l_vcounts.EXISTS(l_j || CHR(2) || l_gkey) THEN", body)
+        self.assertIn("IF g_tables(p_table).vg OR g_tables(p_table).vh THEN", body)
         # {{SHOW_EMPTY}}: filas padre sin hijas como filas fantasma, ordenadas en su lugar.
         self.assertIn("cache_query_rows(l_ph_q);", body)
         self.assertIn("CONTINUE WHEN NOT inherit_links(l_query, g_row);   -- su propio padre debe existir", body)
@@ -833,9 +833,90 @@ class LayoutEngineStaticTests(unittest.TestCase):
         self.assertIn("ELSE p_x + l_li + CASE WHEN l_first THEN l_fi ELSE 0 END", body)
         self.assertLess(body.index("cache_query_rows(l_ph_q);"),
                         body.index("IF l_buffer AND l_sortkey.COUNT = l_n AND l_n > 1 THEN"))
-        self.assertIn("OR l_vcounts.EXISTS('F' || f || CHR(2) || group_key(g_row, l_gfooter_def.get_array('g')))", body)
+        self.assertIn("OR l_vcounts.EXISTS('F' || f || CHR(2) || group_key(g_row, g_footers(l_gfooter_def).g)))", body)
         # Disparador de grupo con cualquier operador.
         self.assertIn("WHEN '<>' THEN l_gt_values(l_gt_key) <> l_gt_rule.get_number('v')", body)
+
+    def test_layout_is_loaded_once_into_records_before_drawing(self) -> None:
+        # Rendimiento: el layout JSON se convierte en registros una vez por render.
+        root = Path(__file__).resolve().parents[1] / "sql" / "modo_layout"
+        body = (root / "rpt_layout.pkb").read_text(encoding="utf-8")
+        render = body[body.index("    FUNCTION render("):body.index("END render;")]
+        self.assertLess(render.index("clear_layout;"), render.index("l_body_list   := load_blocks("))
+        self.assertLess(render.index("l_header_list := load_blocks(l_header);"),
+                        render.index("l_header_h := blocks_height(l_header_list);"))
+        self.assertIn("blocks(l_body_list, TRUE);", render)
+        self.assertEqual(render.count("clear_layout;"), 3)       # al empezar, al terminar y si falla
+        # La firma pública no cambia: los packages de reportes instalados siguen funcionando.
+        spec = (root / "rpt_layout.pks").read_text(encoding="utf-8")
+        self.assertIn("FUNCTION render(\n        p_layout  IN CLOB,\n        p_queries IN CLOB,\n"
+                      "        p_values  IN CLOB,\n        p_binds   IN t_binds,\n"
+                      "        p_model   IN CLOB DEFAULT NULL\n    ) RETURN BLOB;", spec)
+
+    def test_measuring_and_drawing_do_not_call_json_methods(self) -> None:
+        body = (Path(__file__).resolve().parents[1] / "sql" / "modo_layout" / "rpt_layout.pkb").read_text(
+            encoding="utf-8")
+
+        def section(start: str, end: str) -> str:
+            return body[body.index(start):body.index(end)]
+
+        hot = {
+            "line_height": section("FUNCTION line_height(", "END line_height;"),
+            "paragraph": section("FUNCTION paragraph(", "END paragraph;"),
+            "paragraphs_height": section("FUNCTION paragraphs_height(", "END paragraphs_height;"),
+            "cell_x": section("FUNCTION cell_x(", "END cell_x;"),
+            "cell_w": section("FUNCTION cell_w(", "END cell_w;"),
+            "border": section("PROCEDURE border(", "END border;"),
+            "table_row": section("FUNCTION table_row(", "END table_row;"),
+            "next_flow_page": section("PROCEDURE next_flow_page IS", "END next_flow_page;"),
+            "measure_rows": section("PROCEDURE measure_rows(", "END measure_rows;"),
+            "draw_rows": section("PROCEDURE draw_rows(p_table IN PLS_INTEGER, p_rows IN t_list, "
+                                 "p_flow IN BOOLEAN DEFAULT TRUE) IS", "END draw_rows;"),
+            "close_titles": section("FUNCTION close_titles(", "END close_titles;"),
+            "data_row": section("PROCEDURE data_row(", "END data_row;"),
+            "range_height": section("FUNCTION range_height(", "END range_height;"),
+            "blocks": section("PROCEDURE blocks(p_list IN PLS_INTEGER, p_flow IN BOOLEAN) IS", "END blocks;"),
+            "blocks_height": section("FUNCTION blocks_height(", "END blocks_height;"),
+        }
+        for name, code in hot.items():
+            for json_call in ("JSON_", "TREAT(", ".get(", ".get_number(", ".get_string(", ".get_array(",
+                              ".get_object(", ".get_size", ".has("):
+                self.assertNotIn(json_call, code, f"{name} usa {json_call}")
+        # La tabla de datos: claves de grupo de cada fila una sola vez y combinaciones verticales
+        # de las filas de grupo calculadas al dibujar la primera fila.
+        table = section("PROCEDURE data_table(", "END data_table;")
+        self.assertIn("l_row_gkeys(j) := group_key(g_row, g_trows(l_groups(j)).g);", table)
+        self.assertIn("l_akey := j || CHR(2) || p_key || CHR(2) || l_row_gkeys(j);", table)
+        self.assertLess(table.index("IF r = 1 THEN"), table.index("l_cluster_end(l_j) := l_last;"))
+        self.assertIn("l_last := l_cluster_end(l_j);", table)
+        self.assertNotIn("get_array('cs')", table)
+        self.assertNotIn("get_array('g'))", table.replace("l_gt_rule.get_array('g'))", ""))
+        # Como el arreglo JSON recibido por referencia: 'gf' se agrega a la lista 'gfs' de la tabla
+        # y los títulos anteriores al primer grupo quedan marcados como del grupo.
+        self.assertIn("g_tables(p_table).gfs(g_tables(p_table).gfs.COUNT) := l_gfooter;", table)
+        self.assertIn("g_trows(l_row).g := l_first_keys;", table)
+
+    def test_layout_loader_reads_each_value_like_the_old_json_code(self) -> None:
+        body = (Path(__file__).resolve().parents[1] / "sql" / "modo_layout" / "rpt_layout.pkb").read_text(
+            encoding="utf-8")
+        loader = body[body.index("FUNCTION to_keys("):body.index("END clear_layout;")]
+        # Mismo método JSON y misma regla que antes al medir y dibujar (NULL incluido).
+        for expected in (
+            "l.li := CASE WHEN p_para.has('li') THEN p_para.get_number('li') ELSE 0 END;",
+            "l.bf := p_para.get_number('bf');",
+            "l.fl   := p_cell.has('fl') AND NOT p_cell.get('fl').is_null;",
+            "l.ok := l_spec IS NOT NULL AND l_spec.get_size IN (2, 3);",
+            "l.st := CASE WHEN l_spec.get_size = 3 THEN l_spec.get_string(2) ELSE 'single' END;",
+            "l.u := l_item.has('u');",
+            "l.skip := p_block.has('bottom_only') OR p_block.has('group_only');",
+            "l.vis := CASE WHEN p_table.has('vis') THEN p_table.get_array('vis') END;",
+        ):
+            self.assertIn(expected.replace("l.u :=", "l_run.u :="), loader)
+        # Fuera del arreglo de anchos, NULL como get_number(i).
+        self.assertIn("CASE WHEN g_tables(p_table).w.EXISTS(i) THEN g_tables(p_table).w(i) END", body)
+        # Una sola lógica de dibujo: no quedan versiones JSON de las vistas de filas.
+        for removed in ("FUNCTION plain_row(", "FUNCTION single_cell_row(", "JSON_OBJECT_T, p_rows IN JSON_ARRAY_T"):
+            self.assertNotIn(removed, body)
 
     def test_formulas_of_a_master_group_without_rows_are_not_computed(self) -> None:
         # Como Reports: sin filas en la consulta maestra, sus fórmulas no fallan con columnas NULL.

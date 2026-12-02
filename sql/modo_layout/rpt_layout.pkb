@@ -24,6 +24,9 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     TYPE t_num_map   IS TABLE OF NUMBER INDEX BY VARCHAR2(4000);       -- subtotales por grupo
     TYPE t_keys      IS TABLE OF VARCHAR2(4000) INDEX BY PLS_INTEGER;
     TYPE t_text_map  IS TABLE OF VARCHAR2(4000) INDEX BY VARCHAR2(128);
+    -- Columnas de un grupo (claves 'g' del layout o 'rk' de un acumulado), desde 0.
+    -- ok FALSE equivale al arreglo JSON ausente (NULL).
+    TYPE r_keys IS RECORD (ok BOOLEAN, k t_keys);
     TYPE t_big_map   IS TABLE OF t_value INDEX BY VARCHAR2(4300);         -- total + fila padre
     TYPE t_big_flags IS TABLE OF BOOLEAN INDEX BY VARCHAR2(4300);
     TYPE t_query_rows IS TABLE OF t_rows INDEX BY VARCHAR2(128);       -- filas de una consulta en memoria
@@ -35,7 +38,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         name   VARCHAR2(128),
         source VARCHAR2(128),
         fn     VARCHAR2(30),
-        keys   JSON_ARRAY_T,     -- columnas del grupo que lo vuelve a cero (vacío: nunca)
+        keys   r_keys,           -- columnas del grupo que lo vuelve a cero (vacío: nunca)
         each   BOOLEAN,          -- vuelve a cero en cada fila
         prev   VARCHAR2(4000),
         total  NUMBER,
@@ -43,6 +46,63 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         result t_value
     );
     TYPE t_accs IS TABLE OF t_acc INDEX BY PLS_INTEGER;
+
+    -- Diseño en memoria. Rendimiento: el layout JSON se lee una vez por render y queda en
+    -- estos registros con índices numéricos (colecciones desde 0, como los arreglos JSON).
+    -- Medir y dibujar una fila ya no llama a JSON_OBJECT_T / JSON_ARRAY_T: cada llamada cuesta
+    -- microsegundos y una tabla de miles de filas hacía cientos de millones.
+    TYPE t_list IS TABLE OF PLS_INTEGER INDEX BY PLS_INTEGER;     -- índices de filas o bloques
+    TYPE t_nums IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+    TYPE r_run IS RECORD (                     -- texto con un solo formato ('ln' de un párrafo)
+        t VARCHAR2(32767), f NUMBER, s NUMBER, c VARCHAR2(4000), u BOOLEAN, x BOOLEAN);
+    TYPE r_line IS RECORD (ini PLS_INTEGER, cnt PLS_INTEGER);       -- g_runs(ini .. ini + cnt - 1)
+    TYPE r_para IS RECORD (
+        al VARCHAR2(4000), bf NUMBER, af NUMBER, es NUMBER, li NUMBER, ri NUMBER, fi NUMBER,
+        ini PLS_INTEGER, cnt PLS_INTEGER);                           -- g_lines(ini ..)
+    TYPE r_side IS RECORD (ok BOOLEAN, w NUMBER, c VARCHAR2(4000), st VARCHAR2(4000));
+    TYPE r_cell IS RECORD (
+        c NUMBER, sp NUMBER, fl BOOLEAN, flc VARCHAR2(4000), va VARCHAR2(4000), clip BOOLEAN,
+        rs BOOLEAN, rsn NUMBER, b BOOLEAN, bt r_side, bb r_side, bl r_side, br r_side,
+        ini PLS_INTEGER, cnt PLS_INTEGER);                           -- párrafos: g_paras(ini ..)
+    TYPE r_trow IS RECORD (                    -- fila de una tabla del diseño
+        h NUMBER, hr VARCHAR2(4000), kr BOOLEAN, krn NUMBER, hg BOOLEAN, g r_keys,
+        gh BOOLEAN, gr BOOLEAN, ho BOOLEAN, hx BOOLEAN, se BOOLEAN, sen VARCHAR2(4000),
+        ini PLS_INTEGER, cnt PLS_INTEGER);                           -- celdas: g_cells(ini ..)
+    TYPE r_footer IS RECORD (                  -- cierre de grupo; tb y bb son tablas
+        g r_keys, nb BOOLEAN, hx BOOLEAN, rs t_list, bl BOOLEAN, bln PLS_INTEGER,
+        tb PLS_INTEGER, bb PLS_INTEGER);
+    TYPE r_table IS RECORD (
+        x NUMBER, w t_nums, pd t_nums, q VARCHAR2(4000), rs t_list, hd t_list, ft t_list,
+        bd PLS_INTEGER, sm t_keys, he BOOLEAN, hs BOOLEAN, vb BOOLEAN, vg BOOLEAN, vh BOOLEAN,
+        vis JSON_ARRAY_T, gt JSON_ARRAY_T,     -- reglas poco frecuentes: siguen en JSON
+        gf PLS_INTEGER, hgfs BOOLEAN, gfs t_list);
+    TYPE r_block IS RECORD (
+        k VARCHAR2(4000), skip BOOLEAN, kg BOOLEAN, kgn NUMBER, side BOOLEAN,
+        s_start BOOLEAN, s_end BOOLEAN, s_lane NUMBER, s_id VARCHAR2(4000), s_after VARCHAR2(4000),
+        s_x NUMBER, s_width NUMBER, s_before NUMBER, s_tail NUMBER,
+        para PLS_INTEGER, tbl PLS_INTEGER);
+    TYPE t_runs    IS TABLE OF r_run    INDEX BY PLS_INTEGER;
+    TYPE t_lines   IS TABLE OF r_line   INDEX BY PLS_INTEGER;
+    TYPE t_paras   IS TABLE OF r_para   INDEX BY PLS_INTEGER;
+    TYPE t_cells   IS TABLE OF r_cell   INDEX BY PLS_INTEGER;
+    TYPE t_trows   IS TABLE OF r_trow   INDEX BY PLS_INTEGER;
+    TYPE t_footers IS TABLE OF r_footer INDEX BY PLS_INTEGER;
+    TYPE t_tables  IS TABLE OF r_table  INDEX BY PLS_INTEGER;
+    TYPE t_blocks  IS TABLE OF r_block  INDEX BY PLS_INTEGER;
+    TYPE t_blists  IS TABLE OF t_list   INDEX BY PLS_INTEGER;      -- listas de bloques
+    g_runs    t_runs;
+    g_lines   t_lines;
+    g_paras   t_paras;
+    g_cells   t_cells;
+    g_trows   t_trows;
+    g_footers t_footers;
+    g_tables  t_tables;
+    g_blocks  t_blocks;
+    g_blists  t_blists;
+    -- Celdas que mide o dibuja table_row.
+    c_row_all   CONSTANT PLS_INTEGER := 0;     -- todas las de la fila
+    c_row_plain CONSTANT PLS_INTEGER := 1;     -- sin las de combinación vertical (van aparte)
+    c_row_cell  CONSTANT PLS_INTEGER := 2;     -- una sola celda, con alto automático
 
     g_queries  JSON_OBJECT_T;
     g_values   JSON_OBJECT_T;
@@ -91,8 +151,8 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     g_y        NUMBER;
     -- Mientras se dibuja el cierre de un grupo: si salta de página, la hoja nueva repite solo los
     -- títulos {{GROUP_REPEAT}} del grupo (no los títulos de columna: no hay detalle debajo).
-    g_repeat_table JSON_OBJECT_T;
-    g_repeat_rows  JSON_ARRAY_T;
+    g_repeat_table PLS_INTEGER;
+    g_repeat_rows  t_list;
     -- Rendimiento: alto de cada celda y de la fila que table_row acaba de medir, para dibujar
     -- la misma fila sin volver a medirla (data_row mide, comprueba si cabe y luego dibuja).
     g_measured_cells t_heights;
@@ -142,8 +202,8 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
 
     FUNCTION value_of(p_name IN VARCHAR2) RETURN t_value;
     PROCEDURE forget_query(p_name IN VARCHAR2);
-    PROCEDURE blocks(p_blocks IN JSON_ARRAY_T, p_flow IN BOOLEAN);
-    PROCEDURE draw_rows(p_table IN JSON_OBJECT_T, p_rows IN JSON_ARRAY_T, p_flow IN BOOLEAN DEFAULT TRUE);
+    PROCEDURE blocks(p_list IN PLS_INTEGER, p_flow IN BOOLEAN);
+    PROCEDURE draw_rows(p_table IN PLS_INTEGER, p_rows IN t_list, p_flow IN BOOLEAN DEFAULT TRUE);
 
     FUNCTION open_query(p_name IN VARCHAR2) RETURN INTEGER IS
         l_query  JSON_OBJECT_T;
@@ -1393,12 +1453,333 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         RETURN l_result || SUBSTR(p_text, l_pos);
     END resolve;
 
+    -- ------------------------------------------------------------ carga del diseño
+    -- El layout JSON se convierte una vez por render en los registros g_runs .. g_blists.
+    -- Cada campo se lee con el mismo método JSON que antes se usaba al medir o dibujar
+    -- (get_number, get_string o has): los valores, NULL incluido, son los mismos y el PDF
+    -- sale igual. Desde aquí, medir y dibujar no vuelve a llamar a JSON_OBJECT_T/JSON_ARRAY_T.
+    FUNCTION to_keys(p_cols IN JSON_ARRAY_T) RETURN r_keys IS
+        l r_keys;
+    BEGIN
+        l.ok := p_cols IS NOT NULL;
+        IF l.ok THEN
+            FOR i IN 0 .. p_cols.get_size - 1 LOOP
+                l.k(i) := p_cols.get_string(i);
+            END LOOP;
+        END IF;
+        RETURN l;
+    END to_keys;
+
+    FUNCTION to_nums(p_list IN JSON_ARRAY_T) RETURN t_nums IS
+        l t_nums;
+    BEGIN
+        IF p_list IS NOT NULL THEN
+            FOR i IN 0 .. p_list.get_size - 1 LOOP
+                l(i) := p_list.get_number(i);
+            END LOOP;
+        END IF;
+        RETURN l;
+    END to_nums;
+
+    -- Como get_number(i) de un arreglo JSON: fuera del arreglo es NULL.
+    FUNCTION num_at(p_list IN t_nums, p_index IN PLS_INTEGER) RETURN NUMBER IS
+    BEGIN
+        IF p_list.EXISTS(p_index) THEN
+            RETURN p_list(p_index);
+        END IF;
+        RETURN NULL;
+    END num_at;
+
+    FUNCTION side(p_borders IN JSON_OBJECT_T, p_key IN VARCHAR2) RETURN JSON_ARRAY_T IS
+    BEGIN
+        IF p_borders IS NULL OR NOT p_borders.has(p_key) OR p_borders.get(p_key).is_null THEN
+            RETURN NULL;
+        END IF;
+        RETURN p_borders.get_array(p_key);
+    END side;
+
+    -- Un lado del borde de una celda, con las mismas condiciones con que se dibuja.
+    FUNCTION load_side(p_borders IN JSON_OBJECT_T, p_key IN VARCHAR2) RETURN r_side IS
+        l_spec JSON_ARRAY_T := side(p_borders, p_key);
+        l      r_side;
+    BEGIN
+        l.ok := l_spec IS NOT NULL AND l_spec.get_size IN (2, 3);
+        IF l.ok THEN
+            l.w  := l_spec.get_number(0);
+            l.c  := l_spec.get_string(1);
+            l.st := CASE WHEN l_spec.get_size = 3 THEN l_spec.get_string(2) ELSE 'single' END;
+        END IF;
+        RETURN l;
+    END load_side;
+
+    -- Párrafo: sus líneas quedan seguidas en g_lines y los textos de cada línea en g_runs.
+    FUNCTION load_para(p_para IN JSON_OBJECT_T) RETURN PLS_INTEGER IS
+        l_lines JSON_ARRAY_T := p_para.get_array('ln');
+        l_line  JSON_ARRAY_T;
+        l_item  JSON_OBJECT_T;
+        l       r_para;
+        l_ln    r_line;
+        l_run   r_run;
+        l_id    PLS_INTEGER;
+    BEGIN
+        l.al := p_para.get_string('al');
+        l.bf := p_para.get_number('bf');
+        l.af := p_para.get_number('af');
+        l.es := p_para.get_number('es');
+        -- Sangría de Word (mm): sin la clave, 0.
+        l.li := CASE WHEN p_para.has('li') THEN p_para.get_number('li') ELSE 0 END;
+        l.ri := CASE WHEN p_para.has('ri') THEN p_para.get_number('ri') ELSE 0 END;
+        l.fi := CASE WHEN p_para.has('fi') THEN p_para.get_number('fi') ELSE 0 END;
+        l.ini := g_lines.COUNT;
+        l.cnt := CASE WHEN l_lines IS NULL THEN 0 ELSE l_lines.get_size END;
+        FOR i IN 0 .. l.cnt - 1 LOOP
+            l_line := TREAT(l_lines.get(i) AS JSON_ARRAY_T);
+            l_ln.ini := g_runs.COUNT;
+            l_ln.cnt := l_line.get_size;
+            FOR j IN 0 .. l_ln.cnt - 1 LOOP
+                l_item := TREAT(l_line.get(j) AS JSON_OBJECT_T);
+                l_run.t := l_item.get_string('t');
+                l_run.f := l_item.get_number('f');
+                l_run.s := l_item.get_number('s');
+                l_run.c := l_item.get_string('c');
+                l_run.u := l_item.has('u');
+                l_run.x := l_item.has('x');
+                g_runs(g_runs.COUNT) := l_run;
+            END LOOP;
+            g_lines(g_lines.COUNT) := l_ln;
+        END LOOP;
+        l_id := g_paras.COUNT;
+        g_paras(l_id) := l;
+        RETURN l_id;
+    END load_para;
+
+    -- Celda: sus párrafos quedan seguidos en g_paras.
+    FUNCTION load_cell(p_cell IN JSON_OBJECT_T) RETURN r_cell IS
+        l        r_cell;
+        l_paras  JSON_ARRAY_T := p_cell.get_array('ps');
+        l_border JSON_OBJECT_T;
+        l_ignore PLS_INTEGER;
+    BEGIN
+        l.c    := p_cell.get_number('c');
+        l.sp   := p_cell.get_number('sp');
+        l.fl   := p_cell.has('fl') AND NOT p_cell.get('fl').is_null;
+        IF l.fl THEN
+            l.flc := p_cell.get_string('fl');
+        END IF;
+        l.va   := p_cell.get_string('va');
+        l.clip := p_cell.has('clip');
+        l.rs   := p_cell.has('rs');
+        IF l.rs THEN
+            l.rsn := p_cell.get_number('rs');
+        END IF;
+        l.b    := p_cell.has('b');
+        IF l.b THEN
+            l_border := p_cell.get_object('b');
+            l.bt := load_side(l_border, 't');
+            l.bb := load_side(l_border, 'b');
+            l.bl := load_side(l_border, 'l');
+            l.br := load_side(l_border, 'r');
+        END IF;
+        l.ini := g_paras.COUNT;
+        l.cnt := CASE WHEN l_paras IS NULL THEN 0 ELSE l_paras.get_size END;
+        FOR k IN 0 .. l.cnt - 1 LOOP
+            l_ignore := load_para(TREAT(l_paras.get(k) AS JSON_OBJECT_T));
+        END LOOP;
+        RETURN l;
+    END load_cell;
+
+    -- Fila: sus celdas quedan seguidas en g_cells.
+    FUNCTION load_row(p_row IN JSON_OBJECT_T) RETURN PLS_INTEGER IS
+        l       r_trow;
+        l_cells JSON_ARRAY_T := p_row.get_array('cs');
+        l_cell  r_cell;
+        l_id    PLS_INTEGER;
+    BEGIN
+        l.h  := p_row.get_number('h');
+        l.hr := p_row.get_string('hr');
+        l.kr := p_row.has('kr');
+        IF l.kr THEN
+            l.krn := p_row.get_number('kr');
+        END IF;
+        l.hg := p_row.has('g');
+        l.g  := to_keys(CASE WHEN l.hg THEN p_row.get_array('g') END);
+        l.gh := p_row.has('gh');
+        l.gr := p_row.has('gr');
+        l.ho := p_row.has('ho');
+        l.hx := p_row.has('hx');
+        l.se := p_row.has('se');
+        IF l.se THEN
+            l.sen := p_row.get_string('se');
+        END IF;
+        l.ini := g_cells.COUNT;
+        l.cnt := CASE WHEN l_cells IS NULL THEN 0 ELSE l_cells.get_size END;
+        FOR i IN 0 .. l.cnt - 1 LOOP
+            l_cell := load_cell(TREAT(l_cells.get(i) AS JSON_OBJECT_T));
+            g_cells(g_cells.COUNT) := l_cell;
+        END LOOP;
+        l_id := g_trows.COUNT;
+        g_trows(l_id) := l;
+        RETURN l_id;
+    END load_row;
+
+    FUNCTION load_rows(p_rows IN JSON_ARRAY_T) RETURN t_list IS
+        l t_list;
+    BEGIN
+        IF p_rows IS NOT NULL THEN
+            FOR i IN 0 .. p_rows.get_size - 1 LOOP
+                l(i) := load_row(TREAT(p_rows.get(i) AS JSON_OBJECT_T));
+            END LOOP;
+        END IF;
+        RETURN l;
+    END load_rows;
+
+    FUNCTION load_table(p_table IN JSON_OBJECT_T) RETURN PLS_INTEGER;
+    FUNCTION load_blocks(p_blocks IN JSON_ARRAY_T) RETURN PLS_INTEGER;
+
+    -- Cierre de grupo ('gf' o cada uno de 'gfs').
+    FUNCTION load_footer(p_def IN JSON_OBJECT_T) RETURN PLS_INTEGER IS
+        l    r_footer;
+        l_id PLS_INTEGER;
+    BEGIN
+        l.g  := to_keys(p_def.get_array('g'));
+        l.nb := p_def.has('nb');
+        l.hx := p_def.has('hx');
+        l.rs := load_rows(p_def.get_array('rs'));
+        l.bl := p_def.has('bl');
+        IF l.bl THEN
+            l.bln := load_blocks(p_def.get_array('bl'));
+        END IF;
+        IF p_def.has('tb') THEN
+            l.tb := load_table(p_def.get_object('tb'));
+        END IF;
+        IF p_def.has('before_bottom') THEN
+            l.bb := load_table(p_def.get_object('before_bottom'));
+        END IF;
+        l_id := g_footers.COUNT;
+        g_footers(l_id) := l;
+        RETURN l_id;
+    END load_footer;
+
+    -- Tabla de maquetación ('G'), tabla de datos ('D') o bloque de filas de un cierre.
+    FUNCTION load_table(p_table IN JSON_OBJECT_T) RETURN PLS_INTEGER IS
+        l      r_table;
+        l_obj  JSON_OBJECT_T;
+        l_list JSON_ARRAY_T;
+        l_id   PLS_INTEGER;
+    BEGIN
+        IF p_table IS NULL THEN
+            RETURN NULL;
+        END IF;
+        l.x  := p_table.get_number('x');
+        l.w  := to_nums(p_table.get_array('w'));
+        l.pd := to_nums(p_table.get_array('pd'));
+        l.q  := p_table.get_string('q');
+        l.rs := load_rows(p_table.get_array('rs'));
+        l.hd := load_rows(p_table.get_array('hd'));
+        l.ft := load_rows(p_table.get_array('ft'));
+        l_obj := p_table.get_object('bd');
+        IF l_obj IS NOT NULL THEN
+            l.bd := load_row(l_obj);
+        END IF;
+        l_list := p_table.get_array('sm');
+        IF l_list IS NOT NULL THEN
+            FOR i IN 0 .. l_list.get_size - 1 LOOP
+                l.sm(i) := l_list.get_string(i);
+            END LOOP;
+        END IF;
+        l.he := p_table.has('he');
+        l.hs := p_table.has('hs');
+        l.vb := p_table.has('vb');
+        l.vg := p_table.has('vg');
+        l.vh := p_table.has('vh');
+        l.vis := CASE WHEN p_table.has('vis') THEN p_table.get_array('vis') END;
+        l.gt  := CASE WHEN p_table.has('gt') THEN p_table.get_array('gt') END;
+        IF p_table.has('gf') THEN
+            l_obj := p_table.get_object('gf');
+            IF l_obj IS NOT NULL THEN
+                l.gf := load_footer(l_obj);
+            END IF;
+        END IF;
+        l.hgfs := p_table.has('gfs');
+        l_list := CASE WHEN l.hgfs THEN p_table.get_array('gfs') END;
+        IF l_list IS NOT NULL THEN
+            FOR i IN 0 .. l_list.get_size - 1 LOOP
+                l.gfs(i) := load_footer(TREAT(l_list.get(i) AS JSON_OBJECT_T));
+            END LOOP;
+        END IF;
+        l_id := g_tables.COUNT;
+        g_tables(l_id) := l;
+        RETURN l_id;
+    END load_table;
+
+    FUNCTION load_block(p_block IN JSON_OBJECT_T) RETURN PLS_INTEGER IS
+        l      r_block;
+        l_side JSON_OBJECT_T;
+        l_id   PLS_INTEGER;
+    BEGIN
+        l.k    := p_block.get_string('k');
+        l.skip := p_block.has('bottom_only') OR p_block.has('group_only');
+        l.kg   := p_block.has('kg');
+        IF l.kg THEN
+            l.kgn := p_block.get_number('kg');
+        END IF;
+        l.side := p_block.has('side');
+        IF l.side THEN
+            l_side := p_block.get_object('side');
+            l.s_start  := l_side.has('start');
+            l.s_end    := l_side.has('end');
+            l.s_lane   := l_side.get_number('lane');
+            l.s_id     := l_side.get_string('id');
+            l.s_after  := l_side.get_string('after');
+            l.s_x      := l_side.get_number('x');
+            l.s_width  := l_side.get_number('width');
+            l.s_before := l_side.get_number('before');
+            l.s_tail   := l_side.get_number('tail');
+        END IF;
+        IF l.k = 'P' THEN
+            l.para := load_para(p_block);
+        ELSIF l.k IN ('G', 'D') THEN
+            l.tbl := load_table(p_block);
+        END IF;
+        l_id := g_blocks.COUNT;
+        g_blocks(l_id) := l;
+        RETURN l_id;
+    END load_block;
+
+    -- Lista de bloques (encabezado, cuerpo, pie, bloque inferior o 'bl' de un cierre).
+    FUNCTION load_blocks(p_blocks IN JSON_ARRAY_T) RETURN PLS_INTEGER IS
+        l    t_list;
+        l_id PLS_INTEGER;
+    BEGIN
+        IF p_blocks IS NOT NULL THEN
+            FOR i IN 0 .. p_blocks.get_size - 1 LOOP
+                l(i) := load_block(TREAT(p_blocks.get(i) AS JSON_OBJECT_T));
+            END LOOP;
+        END IF;
+        l_id := g_blists.COUNT;
+        g_blists(l_id) := l;
+        RETURN l_id;
+    END load_blocks;
+
+    PROCEDURE clear_layout IS
+    BEGIN
+        g_runs.DELETE;
+        g_lines.DELETE;
+        g_paras.DELETE;
+        g_cells.DELETE;
+        g_trows.DELETE;
+        g_footers.DELETE;
+        g_tables.DELETE;
+        g_blocks.DELETE;
+        g_blists.DELETE;
+    END clear_layout;
+
     -- ------------------------------------------------------------ medidas y dibujo
-    FUNCTION line_height(p_line IN JSON_ARRAY_T, p_empty_size IN NUMBER) RETURN NUMBER IS
+    FUNCTION line_height(p_line IN PLS_INTEGER, p_empty_size IN NUMBER) RETURN NUMBER IS
         l_max NUMBER := 0;
     BEGIN
-        FOR i IN 0 .. p_line.get_size - 1 LOOP
-            l_max := GREATEST(l_max, TREAT(p_line.get(i) AS JSON_OBJECT_T).get_number('s'));
+        FOR i IN 0 .. g_lines(p_line).cnt - 1 LOOP
+            l_max := GREATEST(l_max, g_runs(g_lines(p_line).ini + i).s);
         END LOOP;
         IF l_max = 0 THEN
             l_max := NVL(p_empty_size, 8);
@@ -1408,7 +1789,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
 
     -- Párrafo: ajusta el texto ya resuelto al ancho disponible antes de medirlo o dibujarlo.
     FUNCTION paragraph(
-        p_para IN JSON_OBJECT_T, p_x IN NUMBER, p_y IN NUMBER, p_w IN NUMBER, p_draw IN BOOLEAN,
+        p_para IN PLS_INTEGER, p_x IN NUMBER, p_y IN NUMBER, p_w IN NUMBER, p_draw IN BOOLEAN,
         p_clip IN BOOLEAN DEFAULT FALSE
     ) RETURN NUMBER IS
         TYPE t_fragment IS RECORD (
@@ -1417,19 +1798,20 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             width_mm NUMBER
         );
         TYPE t_fragments IS TABLE OF t_fragment INDEX BY PLS_INTEGER;
-        l_lines       JSON_ARRAY_T := p_para.get_array('ln');
-        l_line        JSON_ARRAY_T;
-        l_run         JSON_OBJECT_T;
+        l_first_line  PLS_INTEGER := g_paras(p_para).ini;
+        l_line_count  PLS_INTEGER := g_paras(p_para).cnt;
+        l_line        PLS_INTEGER;                 -- línea actual (g_lines)
+        l_run         PLS_INTEGER;                 -- texto actual (g_runs)
         l_fragments   t_fragments;
         l_count       PLS_INTEGER := 0;
-        l_y           NUMBER := p_y + NVL(p_para.get_number('bf'), 0);
+        l_y           NUMBER := p_y + NVL(g_paras(p_para).bf, 0);
         l_h           NUMBER;
         l_x           NUMBER;
         l_w           NUMBER := 0;
         -- Sangría de Word (mm): antes del texto, después del texto y de la primera línea.
-        l_li          NUMBER := CASE WHEN p_para.has('li') THEN p_para.get_number('li') ELSE 0 END;
-        l_ri          NUMBER := CASE WHEN p_para.has('ri') THEN p_para.get_number('ri') ELSE 0 END;
-        l_fi          NUMBER := CASE WHEN p_para.has('fi') THEN p_para.get_number('fi') ELSE 0 END;
+        l_li          NUMBER := g_paras(p_para).li;
+        l_ri          NUMBER := g_paras(p_para).ri;
+        l_fi          NUMBER := g_paras(p_para).fi;
         l_first       BOOLEAN := TRUE;
         l_limit       NUMBER := GREATEST(NVL(p_w, 0) - l_li - l_ri - l_fi, 0.1);
         l_text        VARCHAR2(32767);
@@ -1448,9 +1830,9 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         TYPE t_texts IS TABLE OF VARCHAR2(32767) INDEX BY PLS_INTEGER;
         l_resolved    t_texts;
 
-        FUNCTION width_of(p_run IN JSON_OBJECT_T, p_text IN VARCHAR2) RETURN NUMBER IS
+        FUNCTION width_of(p_run IN PLS_INTEGER, p_text IN VARCHAR2) RETURN NUMBER IS
         BEGIN
-            rpt_pdf.set_font(p_run.get_number('f'), p_run.get_number('s'));
+            rpt_pdf.set_font(g_runs(p_run).f, g_runs(p_run).s);
             RETURN rpt_pdf.text_width_mm(p_text);
         END width_of;
 
@@ -1470,30 +1852,30 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         END add_piece;
 
         PROCEDURE finish_line IS
-            l_part JSON_OBJECT_T;
+            l_part PLS_INTEGER;
             l_part_w NUMBER;
         BEGIN
             IF p_draw AND l_count > 0 THEN
-                l_x := CASE p_para.get_string('al')
+                l_x := CASE g_paras(p_para).al
                     WHEN 'R' THEN p_x + p_w - l_ri - l_w
                     WHEN 'C' THEN p_x + l_li + CASE WHEN l_first THEN l_fi ELSE 0 END + (l_limit - l_w) / 2
                     ELSE p_x + l_li + CASE WHEN l_first THEN l_fi ELSE 0 END
                 END;
                 FOR j IN 1 .. l_count LOOP
-                    l_part := TREAT(l_line.get(l_fragments(j).run_index) AS JSON_OBJECT_T);
-                    rpt_pdf.set_font(l_part.get_number('f'), l_part.get_number('s'));
-                    rpt_pdf.set_text_color(NVL(l_part.get_string('c'), '000000'));
+                    l_part := g_lines(l_line).ini + l_fragments(j).run_index;
+                    rpt_pdf.set_font(g_runs(l_part).f, g_runs(l_part).s);
+                    rpt_pdf.set_text_color(NVL(g_runs(l_part).c, '000000'));
                     rpt_pdf.text(l_x, l_y + l_h * 0.78, l_fragments(j).txt);
                     l_part_w := l_fragments(j).width_mm;
-                    IF l_part_w > 0 AND l_part.has('u') THEN
-                        rpt_pdf.line(l_x, l_y + l_h * 0.78 + l_part.get_number('s') * 0.12 * c_pt_to_mm,
-                                     l_x + l_part_w, l_y + l_h * 0.78 + l_part.get_number('s') * 0.12 * c_pt_to_mm,
-                                     l_part.get_number('s') / 16, NVL(l_part.get_string('c'), '000000'));
+                    IF l_part_w > 0 AND g_runs(l_part).u THEN
+                        rpt_pdf.line(l_x, l_y + l_h * 0.78 + g_runs(l_part).s * 0.12 * c_pt_to_mm,
+                                     l_x + l_part_w, l_y + l_h * 0.78 + g_runs(l_part).s * 0.12 * c_pt_to_mm,
+                                     g_runs(l_part).s / 16, NVL(g_runs(l_part).c, '000000'));
                     END IF;
-                    IF l_part_w > 0 AND l_part.has('x') THEN
-                        rpt_pdf.line(l_x, l_y + l_h * 0.78 - l_part.get_number('s') * 0.3 * c_pt_to_mm,
-                                     l_x + l_part_w, l_y + l_h * 0.78 - l_part.get_number('s') * 0.3 * c_pt_to_mm,
-                                     l_part.get_number('s') / 16, NVL(l_part.get_string('c'), '000000'));
+                    IF l_part_w > 0 AND g_runs(l_part).x THEN
+                        rpt_pdf.line(l_x, l_y + l_h * 0.78 - g_runs(l_part).s * 0.3 * c_pt_to_mm,
+                                     l_x + l_part_w, l_y + l_h * 0.78 - g_runs(l_part).s * 0.3 * c_pt_to_mm,
+                                     g_runs(l_part).s / 16, NVL(g_runs(l_part).c, '000000'));
                     END IF;
                     l_x := l_x + l_part_w;
                 END LOOP;
@@ -1511,14 +1893,14 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         -- Un párrafo de solo marcadores que quedan vacíos no ocupa alto (un campo sin dato no
         -- deja un hueco). Un párrafo en blanco del Word, en cambio, es un espacio a propósito
         -- (por ejemplo entre dos tablas) y conserva su alto.
-        FOR i IN 0 .. l_lines.get_size - 1 LOOP
-            l_line := TREAT(l_lines.get(i) AS JSON_ARRAY_T);
-            FOR j IN 0 .. l_line.get_size - 1 LOOP
-                l_run := TREAT(l_line.get(j) AS JSON_OBJECT_T);
-                IF INSTR(l_run.get_string('t'), '{{') > 0 THEN
+        FOR i IN 0 .. l_line_count - 1 LOOP
+            l_line := l_first_line + i;
+            FOR j IN 0 .. g_lines(l_line).cnt - 1 LOOP
+                l_run := g_lines(l_line).ini + j;
+                IF INSTR(g_runs(l_run).t, '{{') > 0 THEN
                     l_markers := TRUE;
                 END IF;
-                l_resolved(i * 10000 + j) := resolve(l_run.get_string('t'));
+                l_resolved(i * 10000 + j) := resolve(g_runs(l_run).t);
                 IF TRIM(l_resolved(i * 10000 + j)) IS NOT NULL THEN
                     l_visible := TRUE;
                     EXIT;
@@ -1529,18 +1911,18 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         IF NOT l_visible AND l_markers THEN
             RETURN 0;
         END IF;
-        FOR i IN 0 .. l_lines.get_size - 1 LOOP
-            l_line := TREAT(l_lines.get(i) AS JSON_ARRAY_T);
-            l_h := line_height(l_line, p_para.get_number('es'));
+        FOR i IN 0 .. l_line_count - 1 LOOP
+            l_line := l_first_line + i;
+            l_h := line_height(l_line, g_paras(p_para).es);
             l_pending := NULL;
             l_pending_run := NULL;
             l_full := FALSE;
-            FOR j IN 0 .. l_line.get_size - 1 LOOP
-                l_run := TREAT(l_line.get(j) AS JSON_OBJECT_T);
+            FOR j IN 0 .. g_lines(l_line).cnt - 1 LOOP
+                l_run := g_lines(l_line).ini + j;
                 IF l_resolved.EXISTS(i * 10000 + j) THEN
                     l_text := l_resolved(i * 10000 + j);
                 ELSE
-                    l_text := resolve(l_run.get_string('t'));
+                    l_text := resolve(g_runs(l_run).t);
                 END IF;
                 IF p_clip THEN
                     IF l_text IS NOT NULL THEN
@@ -1577,7 +1959,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                         l_piece_w := width_of(l_run, l_piece);
                         l_gap_w := 0;
                         IF l_w > 0 AND l_pending IS NOT NULL THEN
-                            l_gap_w := width_of(TREAT(l_line.get(l_pending_run) AS JSON_OBJECT_T), l_pending);
+                            l_gap_w := width_of(g_lines(l_line).ini + l_pending_run, l_pending);
                         END IF;
                         IF l_w > 0 AND l_w + l_gap_w + l_piece_w > l_limit THEN
                             finish_line;
@@ -1606,87 +1988,96 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             END LOOP;
             finish_line;
         END LOOP;
-        RETURN l_y + NVL(p_para.get_number('af'), 0) - p_y;
+        RETURN l_y + NVL(g_paras(p_para).af, 0) - p_y;
     END paragraph;
 
-    FUNCTION paragraphs_height(p_paras IN JSON_ARRAY_T, p_w IN NUMBER, p_clip IN BOOLEAN DEFAULT FALSE) RETURN NUMBER IS
+    -- Alto de los párrafos de una celda.
+    FUNCTION paragraphs_height(p_cell IN PLS_INTEGER, p_w IN NUMBER, p_clip IN BOOLEAN DEFAULT FALSE) RETURN NUMBER IS
         l_total NUMBER := 0;
     BEGIN
-        FOR i IN 0 .. p_paras.get_size - 1 LOOP
-            l_total := l_total + paragraph(TREAT(p_paras.get(i) AS JSON_OBJECT_T), 0, 0, p_w, FALSE, p_clip);
+        FOR k IN 0 .. g_cells(p_cell).cnt - 1 LOOP
+            l_total := l_total + paragraph(g_cells(p_cell).ini + k, 0, 0, p_w, FALSE, p_clip);
         END LOOP;
         RETURN l_total;
     END paragraphs_height;
 
-    FUNCTION cell_x(p_table IN JSON_OBJECT_T, p_col IN PLS_INTEGER) RETURN NUMBER IS
-        l_widths JSON_ARRAY_T := p_table.get_array('w');
-        l_x      NUMBER := g_left + NVL(p_table.get_number('x'), 0);
+    FUNCTION cell_x(p_table IN PLS_INTEGER, p_col IN PLS_INTEGER) RETURN NUMBER IS
+        l_x NUMBER := g_left + NVL(g_tables(p_table).x, 0);
     BEGIN
         FOR i IN 0 .. p_col - 1 LOOP
-            l_x := l_x + l_widths.get_number(i);
+            l_x := l_x + CASE WHEN g_tables(p_table).w.EXISTS(i) THEN g_tables(p_table).w(i) END;
         END LOOP;
         RETURN l_x;
     END cell_x;
 
-    FUNCTION cell_w(p_table IN JSON_OBJECT_T, p_col IN PLS_INTEGER, p_span IN PLS_INTEGER) RETURN NUMBER IS
-        l_widths JSON_ARRAY_T := p_table.get_array('w');
-        l_w      NUMBER := 0;
+    FUNCTION cell_w(p_table IN PLS_INTEGER, p_col IN PLS_INTEGER, p_span IN PLS_INTEGER) RETURN NUMBER IS
+        l_w NUMBER := 0;
     BEGIN
         FOR i IN p_col .. p_col + p_span - 1 LOOP
-            l_w := l_w + l_widths.get_number(i);
+            l_w := l_w + CASE WHEN g_tables(p_table).w.EXISTS(i) THEN g_tables(p_table).w(i) END;
         END LOOP;
         RETURN l_w;
     END cell_w;
 
-    PROCEDURE border(p_spec IN JSON_ARRAY_T, p_x1 IN NUMBER, p_y1 IN NUMBER, p_x2 IN NUMBER, p_y2 IN NUMBER) IS
+    PROCEDURE border(p_side IN r_side, p_x1 IN NUMBER, p_y1 IN NUMBER, p_x2 IN NUMBER, p_y2 IN NUMBER) IS
     BEGIN
-        IF p_spec IS NOT NULL AND p_spec.get_size IN (2, 3) THEN
-            rpt_pdf.line(p_x1, p_y1, p_x2, p_y2, p_spec.get_number(0), p_spec.get_string(1),
-                         CASE WHEN p_spec.get_size = 3 THEN p_spec.get_string(2) ELSE 'single' END);
+        IF p_side.ok THEN
+            rpt_pdf.line(p_x1, p_y1, p_x2, p_y2, p_side.w, p_side.c, p_side.st);
         END IF;
     END border;
 
-    FUNCTION side(p_borders IN JSON_OBJECT_T, p_key IN VARCHAR2) RETURN JSON_ARRAY_T IS
-    BEGIN
-        IF p_borders IS NULL OR NOT p_borders.has(p_key) OR p_borders.get(p_key).is_null THEN
-            RETURN NULL;
-        END IF;
-        RETURN p_borders.get_array(p_key);
-    END side;
-
     -- Fila de una tabla (maquetación o datos): devuelve la altura; dibuja si p_draw.
-    FUNCTION table_row(p_table IN JSON_OBJECT_T, p_row IN JSON_OBJECT_T, p_y IN NUMBER, p_draw IN BOOLEAN,
-                       p_fixed_height IN NUMBER DEFAULT NULL, p_measured IN BOOLEAN DEFAULT FALSE)
+    -- p_mode: c_row_all todas sus celdas; c_row_plain sin las celdas con combinación vertical
+    -- (se dibujan aparte); c_row_cell solo la celda p_cell, con alto automático.
+    FUNCTION table_row(p_table IN PLS_INTEGER, p_row IN PLS_INTEGER, p_y IN NUMBER, p_draw IN BOOLEAN,
+                       p_fixed_height IN NUMBER DEFAULT NULL, p_measured IN BOOLEAN DEFAULT FALSE,
+                       p_mode IN PLS_INTEGER DEFAULT c_row_all, p_cell IN PLS_INTEGER DEFAULT NULL)
         RETURN NUMBER
     IS
-        l_cells   JSON_ARRAY_T := p_row.get_array('cs');
-        l_pad     JSON_ARRAY_T := p_table.get_array('pd');
-        l_cell    JSON_OBJECT_T;
-        l_borders JSON_OBJECT_T;
+        l_cells   t_list;                       -- celdas de la fila (g_cells), en orden
+        l_n       PLS_INTEGER := 0;
+        l_cell    PLS_INTEGER;
+        l_pad0    NUMBER := num_at(g_tables(p_table).pd, 0);
+        l_pad1    NUMBER := num_at(g_tables(p_table).pd, 1);
+        l_pad2    NUMBER := num_at(g_tables(p_table).pd, 2);
+        l_pad3    NUMBER := num_at(g_tables(p_table).pd, 3);
         l_h       NUMBER := 0;
         l_content NUMBER;
-        l_x       NUMBER;
         l_w       NUMBER;
         l_y       NUMBER;
-        l_rule    VARCHAR2(10) := NVL(p_row.get_string('hr'), 'auto');
+        l_rule    VARCHAR2(10);
         l_heights t_heights;                    -- alto del contenido de cada celda
+        l_xs      t_heights;                    -- posición y ancho de cada celda
+        l_ws      t_heights;
     BEGIN
+        IF p_mode = c_row_cell THEN
+            l_cells(0) := p_cell;
+            l_n := 1;
+            l_rule := 'auto';
+        ELSE
+            FOR i IN 0 .. g_trows(p_row).cnt - 1 LOOP
+                IF p_mode = c_row_all OR NOT g_cells(g_trows(p_row).ini + i).rs THEN
+                    l_cells(l_n) := g_trows(p_row).ini + i;
+                    l_n := l_n + 1;
+                END IF;
+            END LOOP;
+            l_rule := NVL(g_trows(p_row).hr, 'auto');
+        END IF;
         IF p_measured AND p_draw THEN
             -- La misma fila se acaba de medir (data_row) y nada se dibujó entre medio.
             l_heights := g_measured_cells;
             l_h := g_measured_h;
         ELSE
-            FOR i IN 0 .. l_cells.get_size - 1 LOOP
-                l_cell := TREAT(l_cells.get(i) AS JSON_OBJECT_T);
-                l_w := cell_w(p_table, l_cell.get_number('c'), NVL(l_cell.get_number('sp'), 1))
-                       - l_pad.get_number(0) - l_pad.get_number(2);
-                l_heights(i) := paragraphs_height(l_cell.get_array('ps'), l_w, l_cell.has('clip'));
-                l_h := GREATEST(l_h, l_heights(i) + l_pad.get_number(1) + l_pad.get_number(3));
+            FOR i IN 0 .. l_n - 1 LOOP
+                l_cell := l_cells(i);
+                l_w := cell_w(p_table, g_cells(l_cell).c, NVL(g_cells(l_cell).sp, 1)) - l_pad0 - l_pad2;
+                l_heights(i) := paragraphs_height(l_cell, l_w, g_cells(l_cell).clip);
+                l_h := GREATEST(l_h, l_heights(i) + l_pad1 + l_pad3);
             END LOOP;
             -- Incluso una altura exacta de Word debe crecer si el valor real ocupa más líneas:
             -- el PDF no recorta texto y, de lo contrario, invadiría la fila siguiente.
             IF l_rule IN ('exact', 'atLeast') THEN
-                l_h := GREATEST(l_h, p_row.get_number('h'));
+                l_h := GREATEST(l_h, g_trows(p_row).h);
             END IF;
             g_measured_cells := l_heights;
             g_measured_h := l_h;
@@ -1696,32 +2087,33 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             RETURN l_h;
         END IF;
 
+        FOR i IN 0 .. l_n - 1 LOOP              -- la posición no cambia entre pasadas
+            l_cell := l_cells(i);
+            l_xs(i) := cell_x(p_table, g_cells(l_cell).c);
+            l_ws(i) := cell_w(p_table, g_cells(l_cell).c, NVL(g_cells(l_cell).sp, 1));
+        END LOOP;
         FOR pass IN 1 .. 3 LOOP                 -- 1 rellenos, 2 textos, 3 bordes
-            FOR i IN 0 .. l_cells.get_size - 1 LOOP
-                l_cell := TREAT(l_cells.get(i) AS JSON_OBJECT_T);
-                l_x := cell_x(p_table, l_cell.get_number('c'));
-                l_w := cell_w(p_table, l_cell.get_number('c'), NVL(l_cell.get_number('sp'), 1));
-                IF pass = 1 AND l_cell.has('fl') AND NOT l_cell.get('fl').is_null THEN
-                    rpt_pdf.rect(l_x, p_y, l_w, l_h, l_cell.get_string('fl'), NULL);
+            FOR i IN 0 .. l_n - 1 LOOP
+                l_cell := l_cells(i);
+                IF pass = 1 AND g_cells(l_cell).fl THEN
+                    rpt_pdf.rect(l_xs(i), p_y, l_ws(i), l_h, g_cells(l_cell).flc, NULL);
                 ELSIF pass = 2 THEN
                     l_content := l_heights(i);          -- medido arriba con el mismo ancho
-                    l_y := p_y + l_pad.get_number(1);
-                    IF l_cell.get_string('va') = 'C' THEN
+                    l_y := p_y + l_pad1;
+                    IF g_cells(l_cell).va = 'C' THEN
                         l_y := p_y + (l_h - l_content) / 2;
-                    ELSIF l_cell.get_string('va') = 'B' THEN
-                        l_y := p_y + l_h - l_pad.get_number(3) - l_content;
+                    ELSIF g_cells(l_cell).va = 'B' THEN
+                        l_y := p_y + l_h - l_pad3 - l_content;
                     END IF;
-                    FOR k IN 0 .. l_cell.get_array('ps').get_size - 1 LOOP
-                        l_y := l_y + paragraph(TREAT(l_cell.get_array('ps').get(k) AS JSON_OBJECT_T),
-                            l_x + l_pad.get_number(0), l_y, l_w - l_pad.get_number(0) - l_pad.get_number(2), TRUE,
-                            l_cell.has('clip'));
+                    FOR k IN 0 .. g_cells(l_cell).cnt - 1 LOOP
+                        l_y := l_y + paragraph(g_cells(l_cell).ini + k,
+                            l_xs(i) + l_pad0, l_y, l_ws(i) - l_pad0 - l_pad2, TRUE, g_cells(l_cell).clip);
                     END LOOP;
-                ELSIF pass = 3 AND l_cell.has('b') THEN
-                    l_borders := l_cell.get_object('b');
-                    border(side(l_borders, 't'), l_x, p_y, l_x + l_w, p_y);
-                    border(side(l_borders, 'b'), l_x, p_y + l_h, l_x + l_w, p_y + l_h);
-                    border(side(l_borders, 'l'), l_x, p_y, l_x, p_y + l_h);
-                    border(side(l_borders, 'r'), l_x + l_w, p_y, l_x + l_w, p_y + l_h);
+                ELSIF pass = 3 AND g_cells(l_cell).b THEN
+                    border(g_cells(l_cell).bt, l_xs(i), p_y, l_xs(i) + l_ws(i), p_y);
+                    border(g_cells(l_cell).bb, l_xs(i), p_y + l_h, l_xs(i) + l_ws(i), p_y + l_h);
+                    border(g_cells(l_cell).bl, l_xs(i), p_y, l_xs(i), p_y + l_h);
+                    border(g_cells(l_cell).br, l_xs(i) + l_ws(i), p_y, l_xs(i) + l_ws(i), p_y + l_h);
                 END IF;
             END LOOP;
         END LOOP;
@@ -1733,8 +2125,8 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     -- Nunca anexar una hoja nueva si la siguiente ya existe.
     PROCEDURE next_flow_page IS
         l_next  PLS_INTEGER := rpt_pdf.current_page + 1;
-        l_table JSON_OBJECT_T := g_repeat_table;
-        l_rows  JSON_ARRAY_T := g_repeat_rows;
+        l_table PLS_INTEGER := g_repeat_table;
+        l_rows  t_list := g_repeat_rows;
     BEGIN
         IF l_next <= rpt_pdf.page_count THEN
             rpt_pdf.set_page(l_next);
@@ -1742,11 +2134,11 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             rpt_pdf.new_page;
         END IF;
         g_y := g_top;
-        IF l_rows IS NOT NULL AND l_rows.get_size > 0 THEN
+        IF l_rows.COUNT > 0 THEN
             -- Cierre de grupo partido: la hoja nueva repite los títulos GROUP_REPEAT del grupo.
             -- Se desactiva mientras tanto para no repetirlos otra vez si ellos mismos saltan.
             g_repeat_table := NULL;
-            g_repeat_rows := NULL;
+            g_repeat_rows.DELETE;
             draw_rows(l_table, l_rows);
             g_repeat_table := l_table;
             g_repeat_rows := l_rows;
@@ -1760,38 +2152,9 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         END IF;
     END ensure;
 
-    FUNCTION plain_row(p_row IN JSON_OBJECT_T) RETURN JSON_OBJECT_T IS
-        l_result JSON_OBJECT_T := JSON_OBJECT_T();
-        l_cells  JSON_ARRAY_T := JSON_ARRAY_T();
-        l_cell   JSON_OBJECT_T;
-        l_all    JSON_ARRAY_T := p_row.get_array('cs');
-    BEGIN
-        FOR i IN 0 .. l_all.get_size - 1 LOOP
-            l_cell := TREAT(l_all.get(i) AS JSON_OBJECT_T);
-            IF NOT l_cell.has('rs') THEN l_cells.append(l_cell); END IF;
-        END LOOP;
-        l_result.put('cs', l_cells);
-        l_result.put('h', p_row.get_number('h'));
-        l_result.put('hr', p_row.get_string('hr'));
-        RETURN l_result;
-    END plain_row;
-
-    FUNCTION single_cell_row(p_cell IN JSON_OBJECT_T) RETURN JSON_OBJECT_T IS
-        l_result JSON_OBJECT_T := JSON_OBJECT_T();
-        l_cells  JSON_ARRAY_T := JSON_ARRAY_T();
-    BEGIN
-        l_cells.append(p_cell);
-        l_result.put('cs', l_cells);
-        l_result.put('h', 0);
-        l_result.put('hr', 'auto');
-        RETURN l_result;
-    END single_cell_row;
-
-    PROCEDURE measure_rows(p_table IN JSON_OBJECT_T, p_rows IN JSON_ARRAY_T,
+    PROCEDURE measure_rows(p_table IN PLS_INTEGER, p_rows IN t_list,
                            p_heights OUT t_heights, p_total OUT NUMBER) IS
-        l_row     JSON_OBJECT_T;
-        l_cell    JSON_OBJECT_T;
-        l_cells   JSON_ARRAY_T;
+        l_cell    PLS_INTEGER;
         l_span    PLS_INTEGER;
         l_needed  NUMBER;
         l_have    NUMBER;
@@ -1799,22 +2162,18 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     BEGIN
         p_heights.DELETE;
         p_total := 0;
-        IF p_rows IS NULL THEN RETURN; END IF;
-        FOR i IN 0 .. p_rows.get_size - 1 LOOP
-            l_row := TREAT(p_rows.get(i) AS JSON_OBJECT_T);
-            p_heights(i) := GREATEST(table_row(p_table, plain_row(l_row), 0, FALSE), 0.5);
+        FOR i IN 0 .. p_rows.COUNT - 1 LOOP
+            p_heights(i) := GREATEST(table_row(p_table, p_rows(i), 0, FALSE, p_mode => c_row_plain), 0.5);
         END LOOP;
-        FOR i IN 0 .. p_rows.get_size - 1 LOOP
-            l_row := TREAT(p_rows.get(i) AS JSON_OBJECT_T);
-            l_cells := l_row.get_array('cs');
-            FOR j IN 0 .. l_cells.get_size - 1 LOOP
-                l_cell := TREAT(l_cells.get(j) AS JSON_OBJECT_T);
-                IF l_cell.has('rs') THEN
-                    l_span := l_cell.get_number('rs');
-                    IF l_span < 2 OR i + l_span > p_rows.get_size THEN
+        FOR i IN 0 .. p_rows.COUNT - 1 LOOP
+            FOR j IN 0 .. g_trows(p_rows(i)).cnt - 1 LOOP
+                l_cell := g_trows(p_rows(i)).ini + j;
+                IF g_cells(l_cell).rs THEN
+                    l_span := g_cells(l_cell).rsn;
+                    IF l_span < 2 OR i + l_span > p_rows.COUNT THEN
                         RAISE_APPLICATION_ERROR(-20735, 'RPT_LAYOUT: combinación vertical fuera de la tabla.');
                     END IF;
-                    l_needed := table_row(p_table, single_cell_row(l_cell), 0, FALSE);
+                    l_needed := table_row(p_table, NULL, 0, FALSE, p_mode => c_row_cell, p_cell => l_cell);
                     l_have := 0;
                     FOR k IN i .. i + l_span - 1 LOOP l_have := l_have + p_heights(k); END LOOP;
                     IF l_needed > l_have THEN
@@ -1824,10 +2183,10 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                 END IF;
             END LOOP;
         END LOOP;
-        FOR i IN 0 .. p_rows.get_size - 1 LOOP p_total := p_total + p_heights(i); END LOOP;
+        FOR i IN 0 .. p_rows.COUNT - 1 LOOP p_total := p_total + p_heights(i); END LOOP;
     END measure_rows;
 
-    PROCEDURE draw_rows(p_table IN JSON_OBJECT_T, p_rows IN JSON_ARRAY_T, p_flow IN BOOLEAN DEFAULT TRUE) IS
+    PROCEDURE draw_rows(p_table IN PLS_INTEGER, p_rows IN t_list, p_flow IN BOOLEAN DEFAULT TRUE) IS
         l_heights t_heights;
         l_total   NUMBER;
         l_cluster NUMBER;
@@ -1835,21 +2194,20 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         l_first   PLS_INTEGER := 0;
         l_last    PLS_INTEGER;
         l_scan    PLS_INTEGER;
-        l_row     JSON_OBJECT_T;
-        l_cell    JSON_OBJECT_T;
-        l_cells   JSON_ARRAY_T;
+        l_row     PLS_INTEGER;
+        l_cell    PLS_INTEGER;
         l_unused  NUMBER;
         l_keep_h  NUMBER;
     BEGIN
-        IF p_rows IS NULL THEN RETURN; END IF;
+        IF p_rows.COUNT = 0 THEN RETURN; END IF;
         measure_rows(p_table, p_rows, l_heights, l_total);
-        WHILE l_first < p_rows.get_size LOOP
+        WHILE l_first < p_rows.COUNT LOOP
             -- {{KEEP}} ... {{KEEP_END}} entre filas: 'kr' = filas que van juntas. Si no caben
             -- en lo que queda de la hoja pero sí en una hoja vacía, salta de página antes.
-            l_row := TREAT(p_rows.get(l_first) AS JSON_OBJECT_T);
-            IF p_flow AND l_row.has('kr') THEN
+            l_row := p_rows(l_first);
+            IF p_flow AND g_trows(l_row).kr THEN
                 l_keep_h := 0;
-                FOR i IN l_first .. LEAST(l_first + l_row.get_number('kr') - 1, p_rows.get_size - 1) LOOP
+                FOR i IN l_first .. LEAST(l_first + g_trows(l_row).krn - 1, p_rows.COUNT - 1) LOOP
                     l_keep_h := l_keep_h + l_heights(i);
                 END LOOP;
                 IF l_keep_h <= g_limit - g_top THEN
@@ -1859,12 +2217,11 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             l_last := l_first;
             l_scan := l_first;
             WHILE l_scan <= l_last LOOP
-                l_row := TREAT(p_rows.get(l_scan) AS JSON_OBJECT_T);
-                l_cells := l_row.get_array('cs');
-                FOR j IN 0 .. l_cells.get_size - 1 LOOP
-                    l_cell := TREAT(l_cells.get(j) AS JSON_OBJECT_T);
-                    IF l_cell.has('rs') THEN
-                        l_last := GREATEST(l_last, l_scan + l_cell.get_number('rs') - 1);
+                l_row := p_rows(l_scan);
+                FOR j IN 0 .. g_trows(l_row).cnt - 1 LOOP
+                    l_cell := g_trows(l_row).ini + j;
+                    IF g_cells(l_cell).rs THEN
+                        l_last := GREATEST(l_last, l_scan + g_cells(l_cell).rsn - 1);
                     END IF;
                 END LOOP;
                 l_scan := l_scan + 1;
@@ -1878,17 +2235,16 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                 ensure(l_cluster);
             END IF;
             FOR i IN l_first .. l_last LOOP
-                l_row := TREAT(p_rows.get(i) AS JSON_OBJECT_T);
-                l_unused := table_row(p_table, plain_row(l_row), g_y, TRUE, l_heights(i));
-                l_cells := l_row.get_array('cs');
-                FOR j IN 0 .. l_cells.get_size - 1 LOOP
-                    l_cell := TREAT(l_cells.get(j) AS JSON_OBJECT_T);
-                    IF l_cell.has('rs') THEN
+                l_row := p_rows(i);
+                l_unused := table_row(p_table, l_row, g_y, TRUE, l_heights(i), p_mode => c_row_plain);
+                FOR j IN 0 .. g_trows(l_row).cnt - 1 LOOP
+                    l_cell := g_trows(l_row).ini + j;
+                    IF g_cells(l_cell).rs THEN
                         l_span_h := 0;
-                        FOR k IN i .. i + l_cell.get_number('rs') - 1 LOOP
+                        FOR k IN i .. i + g_cells(l_cell).rsn - 1 LOOP
                             l_span_h := l_span_h + l_heights(k);
                         END LOOP;
-                        l_unused := table_row(p_table, single_cell_row(l_cell), g_y, TRUE, l_span_h);
+                        l_unused := table_row(p_table, NULL, g_y, TRUE, l_span_h, p_mode => c_row_cell, p_cell => l_cell);
                     END IF;
                 END LOOP;
                 g_y := g_y + l_heights(i);
@@ -1897,7 +2253,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         END LOOP;
     END draw_rows;
 
-    FUNCTION rows_height(p_table IN JSON_OBJECT_T, p_rows IN JSON_ARRAY_T) RETURN NUMBER IS
+    FUNCTION rows_height(p_table IN PLS_INTEGER, p_rows IN t_list) RETURN NUMBER IS
         l_heights t_heights;
         l_total   NUMBER;
     BEGIN
@@ -1905,28 +2261,33 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         RETURN l_total;
     END rows_height;
 
-    FUNCTION row_slice(p_rows IN JSON_ARRAY_T, p_first IN PLS_INTEGER, p_last IN PLS_INTEGER)
-        RETURN JSON_ARRAY_T IS
-        l_result JSON_ARRAY_T := JSON_ARRAY_T();
+    FUNCTION row_slice(p_rows IN t_list, p_first IN PLS_INTEGER, p_last IN PLS_INTEGER) RETURN t_list IS
+        l_result t_list;
     BEGIN
         FOR i IN p_first .. p_last LOOP
-            l_result.append(p_rows.get(i));
+            l_result(l_result.COUNT) := p_rows(i);
         END LOOP;
         RETURN l_result;
     END row_slice;
 
     -- Clave de un grupo de ruptura: valores de sus columnas en la fila.
-    FUNCTION group_key(p_row IN t_value_map, p_cols IN JSON_ARRAY_T) RETURN VARCHAR2 IS
+    FUNCTION group_key(p_row IN t_value_map, p_cols IN r_keys) RETURN VARCHAR2 IS
         l_key VARCHAR2(4000);
     BEGIN
-        IF p_cols IS NULL THEN
+        IF NOT NVL(p_cols.ok, FALSE) THEN
             RETURN NULL;
         END IF;
-        FOR i IN 0 .. p_cols.get_size - 1 LOOP
-            l_key := SUBSTR(l_key || CASE WHEN p_row.EXISTS(p_cols.get_string(i))
-                                          THEN as_text(p_row(p_cols.get_string(i))) END || CHR(1), 1, 3800);
+        FOR i IN 0 .. p_cols.k.COUNT - 1 LOOP
+            l_key := SUBSTR(l_key || CASE WHEN p_row.EXISTS(p_cols.k(i))
+                                          THEN as_text(p_row(p_cols.k(i))) END || CHR(1), 1, 3800);
         END LOOP;
         RETURN l_key;
+    END group_key;
+
+    -- Columnas de grupo que siguen en JSON (reglas 'gt' de la tabla).
+    FUNCTION group_key(p_row IN t_value_map, p_cols IN JSON_ARRAY_T) RETURN VARCHAR2 IS
+    BEGIN
+        RETURN group_key(p_row, to_keys(p_cols));
     END group_key;
 
     -- Cada lista exige al menos una columna distinta de cero; todas las listas
@@ -1991,37 +2352,35 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
 
     -- Títulos {{GROUP_REPEAT}} ('gr') de los grupos que contienen al que cierra (sus claves son
     -- un prefijo de las del cierre): lo único que se repite arriba de una hoja con solo el cierre.
-    FUNCTION close_titles(p_rows IN JSON_ARRAY_T, p_keys IN JSON_ARRAY_T) RETURN JSON_ARRAY_T IS
-        l_result JSON_ARRAY_T := JSON_ARRAY_T();
-        l_row    JSON_OBJECT_T;
-        l_keys   JSON_ARRAY_T;
+    FUNCTION close_titles(p_rows IN t_list, p_keys IN r_keys) RETURN t_list IS
+        l_result t_list;
+        l_row    PLS_INTEGER;
         l_inside BOOLEAN;
     BEGIN
-        IF p_rows IS NULL OR p_keys IS NULL THEN
+        IF NOT NVL(p_keys.ok, FALSE) THEN
             RETURN l_result;
         END IF;
-        FOR i IN 0 .. p_rows.get_size - 1 LOOP
-            l_row := TREAT(p_rows.get(i) AS JSON_OBJECT_T);
-            CONTINUE WHEN NOT l_row.has('gr') OR NOT l_row.has('g');
-            l_keys := l_row.get_array('g');
-            l_inside := l_keys.get_size <= p_keys.get_size;
+        FOR i IN 0 .. p_rows.COUNT - 1 LOOP
+            l_row := p_rows(i);
+            CONTINUE WHEN NOT g_trows(l_row).gr OR NOT g_trows(l_row).hg;
+            l_inside := g_trows(l_row).g.k.COUNT <= p_keys.k.COUNT;
             IF l_inside THEN
-                FOR k IN 0 .. l_keys.get_size - 1 LOOP
-                    IF UPPER(l_keys.get_string(k)) <> UPPER(p_keys.get_string(k)) THEN
+                FOR k IN 0 .. g_trows(l_row).g.k.COUNT - 1 LOOP
+                    IF UPPER(g_trows(l_row).g.k(k)) <> UPPER(p_keys.k(k)) THEN
                         l_inside := FALSE;
                         EXIT;
                     END IF;
                 END LOOP;
             END IF;
             IF l_inside THEN
-                l_result.append(l_row);
+                l_result(l_result.COUNT) := l_row;
             END IF;
         END LOOP;
         RETURN l_result;
     END close_titles;
 
     -- Fila que se repite: si no cabe, salta de página y repite los encabezados.
-    PROCEDURE data_row(p_table IN JSON_OBJECT_T, p_row IN JSON_OBJECT_T, p_header IN JSON_ARRAY_T,
+    PROCEDURE data_row(p_table IN PLS_INTEGER, p_row IN PLS_INTEGER, p_header IN t_list,
                        p_follow_height IN NUMBER DEFAULT 0) IS
         l_h NUMBER := table_row(p_table, p_row, g_y, FALSE);
         l_measured BOOLEAN := TRUE;
@@ -2039,21 +2398,22 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     -- Tabla de datos: encabezados, filas de grupo, una fila por registro de la consulta, totales.
     -- Las filas se leen primero en memoria cuando hacen falta antes de dibujar: totales arriba de
     -- las filas ("hs"), filas de grupo con subtotal ("g") u ocultar la tabla si no hay filas ("he").
-    PROCEDURE data_table(p_table IN JSON_OBJECT_T) IS
-        l_all    JSON_ARRAY_T  := p_table.get_array('hd');
-        l_header JSON_ARRAY_T  := JSON_ARRAY_T();   -- encabezados (se repiten en cada página)
-        l_groups JSON_ARRAY_T  := JSON_ARRAY_T();   -- filas de grupo, en orden
-        l_page_header JSON_ARRAY_T := JSON_ARRAY_T(); -- encabezados y títulos del grupo al paginar
-        l_body   JSON_OBJECT_T := p_table.get_object('bd');
-        l_footer JSON_ARRAY_T  := p_table.get_array('ft');
-        l_gfooter JSON_OBJECT_T := CASE WHEN p_table.has('gf') THEN p_table.get_object('gf') END;
-        l_gfooters JSON_ARRAY_T := CASE WHEN p_table.has('gfs') THEN p_table.get_array('gfs') ELSE JSON_ARRAY_T() END;
-        l_gfooter_def JSON_OBJECT_T;
-        l_gbottom JSON_OBJECT_T;
-        l_before_bottom JSON_OBJECT_T;
-        l_sums   JSON_ARRAY_T  := p_table.get_array('sm');
-        l_query  VARCHAR2(128) := p_table.get_string('q');
-        l_hide   BOOLEAN := p_table.has('he');
+    PROCEDURE data_table(p_table IN PLS_INTEGER) IS
+        l_all    t_list := g_tables(p_table).hd;
+        l_header t_list;                              -- encabezados (se repiten en cada página)
+        l_groups t_list;                              -- filas de grupo, en orden
+        l_page_header t_list;                         -- encabezados y títulos del grupo al paginar
+        l_body   PLS_INTEGER := g_tables(p_table).bd;
+        l_footer t_list := g_tables(p_table).ft;
+        l_gfooter PLS_INTEGER := g_tables(p_table).gf;
+        l_gfooters t_list := g_tables(p_table).gfs;
+        l_gfooter_def PLS_INTEGER;
+        l_gbottom PLS_INTEGER;
+        l_before_bottom PLS_INTEGER;
+        l_sums   t_keys := g_tables(p_table).sm;
+        l_query  VARCHAR2(128) := g_tables(p_table).q;
+        l_hide   BOOLEAN := g_tables(p_table).he;
+        l_vg     BOOLEAN := g_tables(p_table).vg;
         l_buffer BOOLEAN;
         l_cursor INTEGER;
         l_desc   DBMS_SQL.DESC_TAB3;
@@ -2063,8 +2423,8 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         l_rows   t_rows;
         l_visible t_row_flags;
         l_vcounts t_num_map;
-        l_rules  JSON_ARRAY_T := CASE WHEN p_table.has('vis') THEN p_table.get_array('vis') END;
-        l_gt_rules JSON_ARRAY_T := CASE WHEN p_table.has('gt') THEN p_table.get_array('gt') END;
+        l_rules  JSON_ARRAY_T := g_tables(p_table).vis;
+        l_gt_rules JSON_ARRAY_T := g_tables(p_table).gt;
         l_gt_values t_num_map;
         l_gt_rule JSON_OBJECT_T;
         l_gt_key VARCHAR2(4000);
@@ -2079,28 +2439,32 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         l_accs   t_accs;
         l_saved_accs t_accs;
         l_names  JSON_KEY_LIST;
+        l_holder JSON_KEY_LIST;                      -- marcadores de posición del reporte
         l_def    JSON_OBJECT_T;
         l_new    BOOLEAN;
-        l_row    JSON_OBJECT_T;
+        l_row    PLS_INTEGER;
         l_follow NUMBER;
         l_j      PLS_INTEGER;
         l_last   PLS_INTEGER;
         l_scan   PLS_INTEGER;
-        l_cells  JSON_ARRAY_T;
-        l_cell   JSON_OBJECT_T;
-        l_cluster JSON_ARRAY_T;
+        l_cell   PLS_INTEGER;
+        l_cluster t_list;
+        l_cluster_end t_list;                         -- última fila de cada combinación vertical
         l_first_group PLS_INTEGER;
         l_group_start PLS_INTEGER;
-        l_first_keys JSON_ARRAY_T;
+        l_first_keys r_keys;
         l_footer_h NUMBER;
         l_linked BOOLEAN;
         l_fetched PLS_INTEGER := 0;
+        -- Claves de grupo y de cierre de la fila que se está sumando (una vez por fila).
+        l_row_gkeys t_keys;
+        l_row_fkeys t_keys;
         -- Orden de Reports: los marcos anidados recorren las filas de cada consulta padre en el
         -- orden de su SQL y, dentro de cada una, las del detalle. La tabla lee el detalle de una
         -- vez, así que se ordena por la posición de sus filas padre (de la raíz hacia abajo).
         l_chain   t_keys;
         l_sortkey t_keys;
-        l_ph_row  JSON_OBJECT_T;                       -- fila de grupo con {{SHOW_EMPTY}}
+        l_ph_row  PLS_INTEGER;                         -- fila de grupo con {{SHOW_EMPTY}}
         l_ph_q    VARCHAR2(128);
         l_ph_have t_big_flags;
         l_ph_vals t_value_map;
@@ -2122,14 +2486,12 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         BEGIN
             g_sums(p_key).n := NVL(g_sums(p_key).n, 0) + p_amount;
             IF NOT l_buffer THEN RETURN; END IF;
-            FOR j IN 0 .. l_groups.get_size - 1 LOOP
-                l_akey := j || CHR(2) || p_key || CHR(2)
-                          || group_key(g_row, TREAT(l_groups.get(j) AS JSON_OBJECT_T).get_array('g'));
+            FOR j IN 0 .. l_groups.COUNT - 1 LOOP
+                l_akey := j || CHR(2) || p_key || CHR(2) || l_row_gkeys(j);
                 l_gsums(l_akey) := CASE WHEN l_gsums.EXISTS(l_akey) THEN l_gsums(l_akey) ELSE 0 END + p_amount;
             END LOOP;
-            FOR f IN 0 .. l_gfooters.get_size - 1 LOOP
-                l_akey := 'F' || f || CHR(2) || p_key || CHR(2)
-                          || group_key(g_row, TREAT(l_gfooters.get(f) AS JSON_OBJECT_T).get_array('g'));
+            FOR f IN 0 .. l_gfooters.COUNT - 1 LOOP
+                l_akey := 'F' || f || CHR(2) || p_key || CHR(2) || l_row_fkeys(f);
                 l_gsums(l_akey) := CASE WHEN l_gsums.EXISTS(l_akey) THEN l_gsums(l_akey) ELSE 0 END + p_amount;
             END LOOP;
         END add_total;
@@ -2149,19 +2511,24 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         END advance_running;
 
         PROCEDURE take_row IS
-            l_holder JSON_KEY_LIST;
-            l_footer_def JSON_OBJECT_T;
         BEGIN
-            IF g_holders IS NOT NULL THEN            -- marcadores de posición asignados en esta fila
-                l_holder := g_holders.get_keys;
+            IF l_holder IS NOT NULL THEN             -- marcadores de posición asignados en esta fila
                 FOR i IN 1 .. l_holder.COUNT LOOP
                     IF g_ctx.EXISTS(l_holder(i)) AND NOT g_row.EXISTS(l_holder(i)) THEN
                         g_row(l_holder(i)) := g_ctx(l_holder(i));
                     END IF;
                 END LOOP;
             END IF;
-            FOR i IN 0 .. l_sums.get_size - 1 LOOP
-                l_key := UPPER(l_sums.get_string(i));
+            IF l_buffer AND l_sums.COUNT > 0 THEN     -- claves de esta fila para los subtotales
+                FOR j IN 0 .. l_groups.COUNT - 1 LOOP
+                    l_row_gkeys(j) := group_key(g_row, g_trows(l_groups(j)).g);
+                END LOOP;
+                FOR f IN 0 .. l_gfooters.COUNT - 1 LOOP
+                    l_row_fkeys(f) := group_key(g_row, g_footers(l_gfooters(f)).g);
+                END LOOP;
+            END IF;
+            FOR i IN 0 .. l_sums.COUNT - 1 LOOP
+                l_key := UPPER(l_sums(i));
                 IF g_sums.EXISTS(l_key) AND g_row.EXISTS(l_key) THEN
                     add_total(l_key, CASE WHEN g_row(l_key).kind = 'N' THEN NVL(g_row(l_key).n, 0) ELSE 0 END);
                     add_total(l_key || c_cnt, CASE WHEN value_is_null(g_row(l_key)) THEN 0 ELSE 1 END);
@@ -2170,61 +2537,68 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         END take_row;
     BEGIN
         IF l_gfooter IS NOT NULL THEN
-            l_gfooters.append(l_gfooter);
+            -- Como el arreglo 'gfs' del JSON, que se recibía por referencia: el cierre 'gf' se
+            -- agrega al final de la lista de la tabla.
+            IF g_tables(p_table).hgfs THEN
+                g_tables(p_table).gfs(g_tables(p_table).gfs.COUNT) := l_gfooter;
+                l_gfooters := g_tables(p_table).gfs;
+            ELSE
+                l_gfooters(l_gfooters.COUNT) := l_gfooter;
+            END IF;
+            l_gbottom := g_footers(l_gfooter).tb;
+            l_before_bottom := g_footers(l_gfooter).bb;
         END IF;
-        IF l_gfooter IS NOT NULL AND l_gfooter.has('tb') THEN
-            l_gbottom := l_gfooter.get_object('tb');
-        END IF;
-        IF l_gfooter IS NOT NULL AND l_gfooter.has('before_bottom') THEN
-            l_before_bottom := l_gfooter.get_object('before_bottom');
+        IF g_holders IS NOT NULL THEN
+            l_holder := g_holders.get_keys;
         END IF;
         -- Filas de ancho completo inmediatamente anteriores al primer grupo:
         -- acompañan ese encabezado en cada ruptura, sin depender de sus caracteres.
-        FOR i IN 0 .. l_all.get_size - 1 LOOP
-            l_row := TREAT(l_all.get(i) AS JSON_OBJECT_T);
-            IF l_row.has('g') THEN
+        FOR i IN 0 .. l_all.COUNT - 1 LOOP
+            IF g_trows(l_all(i)).hg THEN
                 l_first_group := i;
                 l_group_start := i;
-                l_first_keys := l_row.get_array('g');
+                l_first_keys := g_trows(l_all(i)).g;
                 EXIT;
             END IF;
         END LOOP;
         IF l_first_group IS NOT NULL AND l_first_group > 0 THEN
             FOR i IN REVERSE 0 .. l_first_group - 1 LOOP
-                l_row := TREAT(l_all.get(i) AS JSON_OBJECT_T);
-                l_cells := l_row.get_array('cs');
-                EXIT WHEN l_cells.get_size != 1;
-                l_cell := TREAT(l_cells.get(0) AS JSON_OBJECT_T);
-                EXIT WHEN NVL(l_cell.get_number('c'), -1) != 0
-                       OR NVL(l_cell.get_number('sp'), 1) != p_table.get_array('w').get_size;
+                l_row := l_all(i);
+                EXIT WHEN g_trows(l_row).cnt != 1;
+                l_cell := g_trows(l_row).ini;
+                EXIT WHEN NVL(g_cells(l_cell).c, -1) != 0
+                       OR NVL(g_cells(l_cell).sp, 1) != g_tables(p_table).w.COUNT;
                 l_group_start := i;
             END LOOP;
         END IF;
-        FOR i IN 0 .. l_all.get_size - 1 LOOP
-            l_row := TREAT(l_all.get(i) AS JSON_OBJECT_T);
+        FOR i IN 0 .. l_all.COUNT - 1 LOOP
+            l_row := l_all(i);
             IF l_first_group IS NOT NULL AND i >= l_group_start AND i < l_first_group THEN
-                l_row.put('g', l_first_keys);
-                l_row.put('gh', TRUE);
+                -- Pasan a ser títulos del primer grupo (y quedan así, como en el JSON).
+                g_trows(l_row).hg := TRUE;
+                g_trows(l_row).g := l_first_keys;
+                g_trows(l_row).gh := TRUE;
             END IF;
-            IF l_row.has('g') THEN
-                l_groups.append(l_row);
-                IF l_row.has('gh') THEN l_page_header.append(l_row); END IF;
+            IF g_trows(l_row).hg THEN
+                l_groups(l_groups.COUNT) := l_row;
+                IF g_trows(l_row).gh THEN l_page_header(l_page_header.COUNT) := l_row; END IF;
             ELSE
-                l_header.append(l_row);
-                IF NOT l_row.has('ho') THEN
-                    l_page_header.append(l_row);
+                l_header(l_header.COUNT) := l_row;
+                IF NOT g_trows(l_row).ho THEN
+                    l_page_header(l_page_header.COUNT) := l_row;
                 END IF;
             END IF;
         END LOOP;
-        l_buffer := l_hide OR p_table.has('hs') OR p_table.has('vb') OR l_groups.get_size > 0 OR l_rules IS NOT NULL
+        l_buffer := l_hide OR g_tables(p_table).hs OR g_tables(p_table).vb OR l_groups.COUNT > 0
+                    OR l_rules IS NOT NULL
                     OR l_gt_rules IS NOT NULL
-                    OR l_gfooters.get_size > 0;
+                    OR l_gfooters.COUNT > 0;
         g_sums.DELETE;
         l_zero.kind := 'N'; l_zero.n := 0;
-        FOR i IN 0 .. l_sums.get_size - 1 LOOP
-            IF NOT has_key(g_summaries, UPPER(l_sums.get_string(i))) THEN   -- los CS_ se calculan aparte
-                g_sums(UPPER(l_sums.get_string(i))) := l_zero;
-                g_sums(UPPER(l_sums.get_string(i)) || c_cnt) := l_zero;
+        FOR i IN 0 .. l_sums.COUNT - 1 LOOP
+            IF NOT has_key(g_summaries, UPPER(l_sums(i))) THEN   -- los CS_ se calculan aparte
+                g_sums(UPPER(l_sums(i))) := l_zero;
+                g_sums(UPPER(l_sums(i)) || c_cnt) := l_zero;
             END IF;
         END LOOP;
         IF g_summaries IS NOT NULL THEN               -- acumulados fila a fila de esta consulta
@@ -2235,7 +2609,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                     l_accs(l_accs.COUNT + 1).name := l_names(i);
                     l_accs(l_accs.COUNT).source := l_def.get_string('s');
                     l_accs(l_accs.COUNT).fn := l_def.get_string('f');
-                    l_accs(l_accs.COUNT).keys := CASE WHEN l_def.has('rk') THEN l_def.get_array('rk') END;
+                    l_accs(l_accs.COUNT).keys := to_keys(CASE WHEN l_def.has('rk') THEN l_def.get_array('rk') END);
                     l_accs(l_accs.COUNT).each := l_def.has('each');
                 END IF;
             END LOOP;
@@ -2333,17 +2707,17 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
 
         -- {{SHOW_EMPTY}}: cada fila de la consulta padre sin filas en el detalle se agrega como
         -- fila fantasma (solo sus columnas de enlace), en la posición de su padre.
-        IF l_buffer AND p_table.has('vb') AND l_chain.COUNT > 0 AND l_accs.COUNT = 0 THEN
+        IF l_buffer AND g_tables(p_table).vb AND l_chain.COUNT > 0 AND l_accs.COUNT = 0 THEN
             l_ph_link := query_list(l_query, 'filters');
-            FOR j IN 0 .. l_groups.get_size - 1 LOOP
-                l_ph_row := TREAT(l_groups.get(j) AS JSON_OBJECT_T);
-                CONTINUE WHEN NOT l_ph_row.has('se') OR l_ph_link IS NULL;
-                l_ph_q := l_ph_row.get_string('se');
+            FOR j IN 0 .. l_groups.COUNT - 1 LOOP
+                l_ph_row := l_groups(j);
+                CONTINUE WHEN NOT g_trows(l_ph_row).se OR l_ph_link IS NULL;
+                l_ph_q := g_trows(l_ph_row).sen;
                 CONTINUE WHEN query_list(l_ph_q, 'refs') IS NOT NULL;   -- depende de otra fila: no se lee sola
                 cache_query_rows(l_ph_q);
                 l_ph_have.DELETE;
                 FOR r IN 1 .. l_n LOOP
-                    l_ph_have(NVL(group_key(l_rows(r), l_ph_row.get_array('g')), CHR(0))) := TRUE;
+                    l_ph_have(NVL(group_key(l_rows(r), g_trows(l_ph_row).g), CHR(0))) := TRUE;
                 END LOOP;
                 FOR i IN 1 .. g_qrows(l_ph_q).COUNT LOOP
                     EXIT WHEN NOT g_qrows(l_ph_q).EXISTS(i);
@@ -2355,7 +2729,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                             l_ph_vals(UPPER(l_ph_f.get_string('c'))) := g_qrows(l_ph_q)(i)(UPPER(l_ph_f.get_string('p')));
                         END IF;
                     END LOOP;
-                    l_ph_key := NVL(group_key(l_ph_vals, l_ph_row.get_array('g')), CHR(0));
+                    l_ph_key := NVL(group_key(l_ph_vals, g_trows(l_ph_row).g), CHR(0));
                     CONTINUE WHEN l_ph_have.EXISTS(l_ph_key);
                     l_ph_have(l_ph_key) := TRUE;
                     g_row := l_ph_vals;
@@ -2427,15 +2801,15 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                 END IF;
                 IF l_visible(r) OR l_rows(r).EXISTS(c_ph) THEN
                     l_any_visible := TRUE;
-                    IF p_table.has('vg') OR p_table.has('vh') THEN
-                        FOR j IN 0 .. l_groups.get_size - 1 LOOP
-                            l_gkey := j || CHR(2) || group_key(l_rows(r), TREAT(l_groups.get(j) AS JSON_OBJECT_T).get_array('g'));
+                    IF g_tables(p_table).vg OR g_tables(p_table).vh THEN
+                        FOR j IN 0 .. l_groups.COUNT - 1 LOOP
+                            l_gkey := j || CHR(2) || group_key(l_rows(r), g_trows(l_groups(j)).g);
                             l_vcounts(l_gkey) := CASE WHEN l_vcounts.EXISTS(l_gkey)
                                                       THEN l_vcounts(l_gkey) ELSE 0 END + 1;
                         END LOOP;
-                        FOR f IN 0 .. l_gfooters.get_size - 1 LOOP   -- cierres: tampoco se imprimen si su grupo quedó vacío
+                        FOR f IN 0 .. l_gfooters.COUNT - 1 LOOP   -- cierres: tampoco se imprimen si su grupo quedó vacío
                             l_gkey := 'F' || f || CHR(2)
-                                      || group_key(l_rows(r), TREAT(l_gfooters.get(f) AS JSON_OBJECT_T).get_array('g'));
+                                      || group_key(l_rows(r), g_footers(l_gfooters(f)).g);
                             l_vcounts(l_gkey) := CASE WHEN l_vcounts.EXISTS(l_gkey)
                                                       THEN l_vcounts(l_gkey) ELSE 0 END + 1;
                         END LOOP;
@@ -2461,46 +2835,54 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                 l_linked := inherit_links(l_query, g_row);
                 -- Un solo GROUP_END: cada grupo en hoja nueva (comprobantes). 'nb' =
                 -- {{GROUP_END_NO_BREAK}}: el grupo siguiente continúa en la misma hoja.
-                IF l_gfooter IS NOT NULL AND NOT l_gfooter.has('nb') AND r > 1 AND
-                   group_key(l_rows(r - 1), l_gfooter.get_array('g')) <>
-                   group_key(g_row, l_gfooter.get_array('g'))
-                   AND (NOT (p_table.has('vg') OR l_gfooter.has('hx'))   -- un grupo oculto no abre hoja nueva
-                        OR l_vcounts.EXISTS('F' || (l_gfooters.get_size - 1) || CHR(2)
-                                            || group_key(g_row, l_gfooter.get_array('g')))) THEN
+                IF l_gfooter IS NOT NULL AND NOT g_footers(l_gfooter).nb AND r > 1 AND
+                   group_key(l_rows(r - 1), g_footers(l_gfooter).g) <>
+                   group_key(g_row, g_footers(l_gfooter).g)
+                   AND (NOT (l_vg OR g_footers(l_gfooter).hx)   -- un grupo oculto no abre hoja nueva
+                        OR l_vcounts.EXISTS('F' || (l_gfooters.COUNT - 1) || CHR(2)
+                                            || group_key(g_row, g_footers(l_gfooter).g))) THEN
                     next_flow_page;
                     g_y := g_top;
                     draw_rows(p_table, l_header);
                 END IF;
+                IF r = 1 THEN
+                    -- Una celda vertical une títulos consecutivos del mismo grupo. Las filas de
+                    -- grupo no cambian: el final de cada combinación se calcula una vez.
+                    l_j := 0;
+                    WHILE l_j < l_groups.COUNT LOOP
+                        l_last := l_j;
+                        l_scan := l_j;
+                        WHILE l_scan <= l_last LOOP
+                            l_row := l_groups(l_scan);
+                            FOR c IN 0 .. g_trows(l_row).cnt - 1 LOOP
+                                l_cell := g_trows(l_row).ini + c;
+                                IF g_cells(l_cell).rs THEN
+                                    l_last := GREATEST(l_last, l_scan + g_cells(l_cell).rsn - 1);
+                                    IF l_last >= l_groups.COUNT THEN
+                                        RAISE_APPLICATION_ERROR(-20735, 'RPT_LAYOUT: combinación vertical fuera del grupo.');
+                                    END IF;
+                                END IF;
+                            END LOOP;
+                            l_scan := l_scan + 1;
+                        END LOOP;
+                        l_cluster_end(l_j) := l_last;
+                        l_j := l_last + 1;
+                    END LOOP;
+                END IF;
                 l_new := FALSE;
                 l_j := 0;
-                WHILE l_j < l_groups.get_size LOOP
-                    -- Una celda vertical une títulos consecutivos del mismo grupo.
-                    l_last := l_j;
-                    l_scan := l_j;
-                    WHILE l_scan <= l_last LOOP
-                        l_row := TREAT(l_groups.get(l_scan) AS JSON_OBJECT_T);
-                        l_cells := l_row.get_array('cs');
-                        FOR c IN 0 .. l_cells.get_size - 1 LOOP
-                            l_cell := TREAT(l_cells.get(c) AS JSON_OBJECT_T);
-                            IF l_cell.has('rs') THEN
-                                l_last := GREATEST(l_last, l_scan + l_cell.get_number('rs') - 1);
-                                IF l_last >= l_groups.get_size THEN
-                                    RAISE_APPLICATION_ERROR(-20735, 'RPT_LAYOUT: combinación vertical fuera del grupo.');
-                                END IF;
-                            END IF;
-                        END LOOP;
-                        l_scan := l_scan + 1;
-                    END LOOP;
-                    l_row := TREAT(l_groups.get(l_j) AS JSON_OBJECT_T);
-                    l_gkey := group_key(g_row, l_row.get_array('g'));
+                WHILE l_j < l_groups.COUNT LOOP
+                    l_last := l_cluster_end(l_j);
+                    l_row := l_groups(l_j);
+                    l_gkey := group_key(g_row, g_trows(l_row).g);
                     IF l_new OR NOT l_prev.EXISTS(l_j) OR l_prev(l_j) <> l_gkey THEN
                         l_new := TRUE;                -- cambia este grupo y los de adentro
                         FOR k IN l_j .. l_last LOOP
-                            l_prev(k) := group_key(g_row, TREAT(l_groups.get(k) AS JSON_OBJECT_T).get_array('g'));
+                            l_prev(k) := group_key(g_row, g_trows(l_groups(k)).g);
                         END LOOP;
-                        IF NOT (p_table.has('vg') OR l_row.has('hx')) OR l_vcounts.EXISTS(l_j || CHR(2) || l_gkey) THEN
-                            FOR i IN 0 .. 2 * l_sums.get_size - 1 LOOP   -- subtotales (suma y conteo) del grupo
-                                l_key := UPPER(l_sums.get_string(TRUNC(i / 2))) || CASE WHEN MOD(i, 2) = 1 THEN c_cnt END;
+                        IF NOT (l_vg OR g_trows(l_row).hx) OR l_vcounts.EXISTS(l_j || CHR(2) || l_gkey) THEN
+                            FOR i IN 0 .. 2 * l_sums.COUNT - 1 LOOP   -- subtotales (suma y conteo) del grupo
+                                l_key := UPPER(l_sums(TRUNC(i / 2))) || CASE WHEN MOD(i, 2) = 1 THEN c_cnt END;
                                 IF l_totals.EXISTS(l_key) THEN
                                     g_sums(l_key).n := CASE WHEN l_gsums.EXISTS(l_j || CHR(2) || l_key || CHR(2) || l_gkey)
                                                             THEN l_gsums(l_j || CHR(2) || l_key || CHR(2) || l_gkey) ELSE 0 END;
@@ -2509,7 +2891,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                             l_cluster := row_slice(l_groups, l_j, l_last);
                             l_follow := table_row(p_table, l_body, 0, FALSE);
                             l_follow := l_follow + rows_height(
-                                p_table, row_slice(l_groups, l_last + 1, l_groups.get_size - 1));
+                                p_table, row_slice(l_groups, l_last + 1, l_groups.COUNT - 1));
                             IF g_y + rows_height(p_table, l_cluster) + l_follow > g_limit AND g_y > g_top + 0.01 THEN
                                 next_flow_page;
                                 g_y := g_top;
@@ -2522,19 +2904,19 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                     l_j := l_last + 1;
                 END LOOP;
                 IF l_visible(r) THEN data_row(p_table, l_body, l_page_header); END IF;
-                IF l_gfooters.get_size > 0 THEN
+                IF l_gfooters.COUNT > 0 THEN
                     -- Los cierres se declaran de adentro hacia afuera. En una misma
                     -- fila pueden cerrarse primero la cuenta completa y luego su prefijo.
-                    FOR f IN 0 .. l_gfooters.get_size - 1 LOOP
-                        l_gfooter_def := TREAT(l_gfooters.get(f) AS JSON_OBJECT_T);
+                    FOR f IN 0 .. l_gfooters.COUNT - 1 LOOP
+                        l_gfooter_def := l_gfooters(f);
                         IF (r = l_n OR
-                            group_key(g_row, l_gfooter_def.get_array('g')) <>
-                            group_key(l_rows(r + 1), l_gfooter_def.get_array('g')))
-                           AND (NOT (p_table.has('vg') OR l_gfooter_def.has('hx'))
-                                OR l_vcounts.EXISTS('F' || f || CHR(2) || group_key(g_row, l_gfooter_def.get_array('g')))) THEN
-                            l_gkey := group_key(g_row, l_gfooter_def.get_array('g'));
-                            FOR i IN 0 .. 2 * l_sums.get_size - 1 LOOP   -- suma y conteo del grupo que cierra
-                                l_key := UPPER(l_sums.get_string(TRUNC(i / 2))) || CASE WHEN MOD(i, 2) = 1 THEN c_cnt END;
+                            group_key(g_row, g_footers(l_gfooter_def).g) <>
+                            group_key(l_rows(r + 1), g_footers(l_gfooter_def).g))
+                           AND (NOT (l_vg OR g_footers(l_gfooter_def).hx)
+                                OR l_vcounts.EXISTS('F' || f || CHR(2) || group_key(g_row, g_footers(l_gfooter_def).g))) THEN
+                            l_gkey := group_key(g_row, g_footers(l_gfooter_def).g);
+                            FOR i IN 0 .. 2 * l_sums.COUNT - 1 LOOP   -- suma y conteo del grupo que cierra
+                                l_key := UPPER(l_sums(TRUNC(i / 2))) || CASE WHEN MOD(i, 2) = 1 THEN c_cnt END;
                                 IF l_totals.EXISTS(l_key) THEN
                                     g_sums(l_key).n := CASE WHEN l_gsums.EXISTS('F' || f || CHR(2) || l_key || CHR(2) || l_gkey)
                                                             THEN l_gsums('F' || f || CHR(2) || l_key || CHR(2) || l_gkey) ELSE 0 END;
@@ -2544,19 +2926,19 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                             -- solo desplaza las filas marcadas de la tabla siguiente.
                             -- Si el cierre salta de hoja, la nueva repite solo los títulos GROUP_REPEAT.
                             g_repeat_table := p_table;
-                            g_repeat_rows := close_titles(l_page_header, l_gfooter_def.get_array('g'));
-                            draw_rows(p_table, l_gfooter_def.get_array('rs'));
+                            g_repeat_rows := close_titles(l_page_header, g_footers(l_gfooter_def).g);
+                            draw_rows(p_table, g_footers(l_gfooter_def).rs);
                             -- Párrafos y tablas que en el Word siguen a la tabla de datos: también
                             -- son del cierre del grupo y se dibujan con los datos de este grupo.
-                            IF l_gfooter_def.has('bl') THEN
-                                blocks(l_gfooter_def.get_array('bl'), TRUE);
+                            IF g_footers(l_gfooter_def).bl THEN
+                                blocks(g_footers(l_gfooter_def).bln, TRUE);
                             END IF;
                             IF l_gfooter IS NOT NULL AND f = 0 THEN
                                 IF l_before_bottom IS NOT NULL THEN
-                                    draw_rows(l_before_bottom, l_before_bottom.get_array('rs'));
+                                    draw_rows(l_before_bottom, g_tables(l_before_bottom).rs);
                                 END IF;
                                 IF l_gbottom IS NOT NULL THEN
-                                    l_footer_h := rows_height(l_gbottom, l_gbottom.get_array('rs'));
+                                    l_footer_h := rows_height(l_gbottom, g_tables(l_gbottom).rs);
                                     IF l_footer_h > g_limit - g_top THEN
                                         RAISE_APPLICATION_ERROR(-20736, 'RPT_LAYOUT: el bloque GROUP_BOTTOM no cabe en una pagina.');
                                     END IF;
@@ -2565,11 +2947,11 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                                         g_y := g_top;
                                     END IF;
                                     g_y := g_limit - l_footer_h;
-                                    draw_rows(l_gbottom, l_gbottom.get_array('rs'), FALSE);
+                                    draw_rows(l_gbottom, g_tables(l_gbottom).rs, FALSE);
                                 END IF;
                             END IF;
                             g_repeat_table := NULL;
-                            g_repeat_rows := NULL;
+                            g_repeat_rows.DELETE;
                             g_sums := l_totals;
                         END IF;
                     END LOOP;
@@ -2586,24 +2968,24 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     END data_table;
 
     -- Alto de los bloques p_first .. p_last que se dibujan en el cuerpo (párrafos y tablas estáticas).
-    FUNCTION range_height(p_blocks IN JSON_ARRAY_T, p_first IN PLS_INTEGER, p_last IN PLS_INTEGER) RETURN NUMBER IS
-        l_block JSON_OBJECT_T;
+    FUNCTION range_height(p_list IN PLS_INTEGER, p_first IN PLS_INTEGER, p_last IN PLS_INTEGER) RETURN NUMBER IS
+        l_block PLS_INTEGER;
         l_total NUMBER := 0;
     BEGIN
-        FOR i IN p_first .. LEAST(p_last, p_blocks.get_size - 1) LOOP
-            l_block := TREAT(p_blocks.get(i) AS JSON_OBJECT_T);
-            IF l_block.has('bottom_only') OR l_block.has('group_only') THEN CONTINUE; END IF;
-            IF l_block.get_string('k') = 'P' THEN
-                l_total := l_total + paragraph(l_block, 0, 0, g_width, FALSE);
-            ELSIF l_block.get_string('k') = 'G' THEN
-                l_total := l_total + rows_height(l_block, l_block.get_array('rs'));
+        FOR i IN p_first .. LEAST(p_last, g_blists(p_list).COUNT - 1) LOOP
+            l_block := g_blists(p_list)(i);
+            IF g_blocks(l_block).skip THEN CONTINUE; END IF;
+            IF g_blocks(l_block).k = 'P' THEN
+                l_total := l_total + paragraph(g_blocks(l_block).para, 0, 0, g_width, FALSE);
+            ELSIF g_blocks(l_block).k = 'G' THEN
+                l_total := l_total + rows_height(g_blocks(l_block).tbl, g_tables(g_blocks(l_block).tbl).rs);
             END IF;
         END LOOP;
         RETURN l_total;
     END range_height;
 
-    PROCEDURE blocks(p_blocks IN JSON_ARRAY_T, p_flow IN BOOLEAN) IS
-        l_block JSON_OBJECT_T;
+    PROCEDURE blocks(p_list IN PLS_INTEGER, p_flow IN BOOLEAN) IS
+        l_block r_block;
         l_h     NUMBER;
         TYPE t_position IS RECORD (page_no PLS_INTEGER, y NUMBER);
         TYPE t_positions IS TABLE OF t_position INDEX BY VARCHAR2(30);
@@ -2614,7 +2996,6 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         l_start t_position;
         l_finish t_position;
         l_furthest t_position;
-        l_side JSON_OBJECT_T;
         l_lane PLS_INTEGER;
         l_id VARCHAR2(30);
         l_after VARCHAR2(30);
@@ -2631,15 +3012,14 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             RETURN p_right;
         END later;
     BEGIN
-        FOR i IN 0 .. p_blocks.get_size - 1 LOOP
-            l_block := TREAT(p_blocks.get(i) AS JSON_OBJECT_T);
-            IF l_block.has('bottom_only') OR l_block.has('group_only') THEN CONTINUE; END IF;
-            IF l_block.has('side') THEN
-                IF NOT p_flow OR l_block.get_string('k') NOT IN ('G', 'D') THEN
+        FOR i IN 0 .. g_blists(p_list).COUNT - 1 LOOP
+            l_block := g_blocks(g_blists(p_list)(i));
+            IF l_block.skip THEN CONTINUE; END IF;
+            IF l_block.side THEN
+                IF NOT p_flow OR l_block.k NOT IN ('G', 'D') THEN
                     RAISE_APPLICATION_ERROR(-20737, 'RPT_LAYOUT: columnas laterales solo en tablas del cuerpo.');
                 END IF;
-                l_side := l_block.get_object('side');
-                IF l_side.has('start') THEN
+                IF l_block.s_start THEN
                     IF l_active THEN
                         RAISE_APPLICATION_ERROR(-20737, 'RPT_LAYOUT: grupos laterales anidados.');
                     END IF;
@@ -2655,9 +3035,9 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                 IF NOT l_active THEN
                     RAISE_APPLICATION_ERROR(-20737, 'RPT_LAYOUT: tabla lateral sin inicio de grupo.');
                 END IF;
-                l_lane := l_side.get_number('lane');
-                l_id := l_side.get_string('id');
-                l_after := l_side.get_string('after');
+                l_lane := l_block.s_lane;
+                l_id := l_block.s_id;
+                l_after := l_block.s_after;
                 l_start := l_origin;
                 IF l_lanes.EXISTS(l_lane) THEN l_start := later(l_start, l_lanes(l_lane)); END IF;
                 IF l_after IS NOT NULL THEN
@@ -2668,10 +3048,10 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                 END IF;
                 rpt_pdf.set_page(l_start.page_no);
                 g_y := l_start.y;
-                g_left := l_left + l_side.get_number('x');
-                g_width := l_side.get_number('width');
+                g_left := l_left + l_block.s_x;
+                g_width := l_block.s_width;
                 -- Espacio de Word de esta columna, después de resolver TABLE/AFTER.
-                l_h := NVL(l_side.get_number('before'), 0);
+                l_h := NVL(l_block.s_before, 0);
                 ensure(l_h);
                 g_y := g_y + l_h;
             ELSIF l_active THEN
@@ -2679,24 +3059,24 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             END IF;
             -- {{KEEP}} ... {{KEEP_END}}: si el bloque completo no cabe en lo que queda de la
             -- hoja pero sí en una hoja vacía, salta de página antes de dibujarlo.
-            IF p_flow AND l_block.has('kg') THEN
-                l_h := range_height(p_blocks, i, i + l_block.get_number('kg') - 1);
+            IF p_flow AND l_block.kg THEN
+                l_h := range_height(p_list, i, i + l_block.kgn - 1);
                 IF l_h <= g_limit - g_top THEN
                     ensure(l_h);
                 END IF;
             END IF;
-            CASE l_block.get_string('k')
+            CASE l_block.k
                 WHEN 'P' THEN
-                    l_h := paragraph(l_block, g_left, 0, g_width, FALSE);
+                    l_h := paragraph(l_block.para, g_left, 0, g_width, FALSE);
                     IF p_flow THEN ensure(l_h); END IF;
-                    g_y := g_y + paragraph(l_block, g_left, g_y, g_width, TRUE);
+                    g_y := g_y + paragraph(l_block.para, g_left, g_y, g_width, TRUE);
                 WHEN 'G' THEN
-                    draw_rows(l_block, l_block.get_array('rs'), p_flow);
+                    draw_rows(l_block.tbl, g_tables(l_block.tbl).rs, p_flow);
                 WHEN 'D' THEN
-                    data_table(l_block);
+                    data_table(l_block.tbl);
             END CASE;
-            IF l_block.has('side') THEN
-                l_h := NVL(l_side.get_number('tail'), 0);
+            IF l_block.side THEN
+                l_h := NVL(l_block.s_tail, 0);
                 ensure(l_h);
                 g_y := g_y + l_h;
                 l_finish.page_no := rpt_pdf.current_page;
@@ -2706,7 +3086,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                 l_furthest := later(l_furthest, l_finish);
                 g_left := l_left;
                 g_width := l_width;
-                IF l_side.has('end') THEN
+                IF l_block.s_end THEN
                     rpt_pdf.set_page(l_furthest.page_no);
                     g_y := l_furthest.y;
                     l_active := FALSE;
@@ -2718,16 +3098,16 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         END IF;
     END blocks;
 
-    FUNCTION blocks_height(p_blocks IN JSON_ARRAY_T) RETURN NUMBER IS
-        l_block JSON_OBJECT_T;
+    FUNCTION blocks_height(p_list IN PLS_INTEGER) RETURN NUMBER IS
+        l_block PLS_INTEGER;
         l_total NUMBER := 0;
     BEGIN
-        FOR i IN 0 .. p_blocks.get_size - 1 LOOP
-            l_block := TREAT(p_blocks.get(i) AS JSON_OBJECT_T);
-            IF l_block.get_string('k') = 'P' THEN
-                l_total := l_total + paragraph(l_block, 0, 0, g_width, FALSE);
-            ELSIF l_block.get_string('k') = 'G' THEN
-                l_total := l_total + rows_height(l_block, l_block.get_array('rs'));
+        FOR i IN 0 .. g_blists(p_list).COUNT - 1 LOOP
+            l_block := g_blists(p_list)(i);
+            IF g_blocks(l_block).k = 'P' THEN
+                l_total := l_total + paragraph(g_blocks(l_block).para, 0, 0, g_width, FALSE);
+            ELSIF g_blocks(l_block).k = 'G' THEN
+                l_total := l_total + rows_height(g_blocks(l_block).tbl, g_tables(g_blocks(l_block).tbl).rs);
             END IF;
         END LOOP;
         RETURN l_total;
@@ -2753,6 +3133,12 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         l_footer_h NUMBER;
         l_bottom_h NUMBER;
         l_height   NUMBER := l_page.get_number('h');
+        -- Listas de bloques del diseño ya cargado (g_blists).
+        l_header_list PLS_INTEGER;
+        l_footer_list PLS_INTEGER;
+        l_body_list   PLS_INTEGER;
+        l_bottom_list PLS_INTEGER;
+        l_pdf         BLOB;
     BEGIN
         g_queries := JSON_OBJECT_T.parse(p_queries);
         g_values  := JSON_OBJECT_T.parse(p_values);
@@ -2764,7 +3150,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         g_ctx.DELETE;
         g_fresh.DELETE;
         g_repeat_table := NULL;           -- por si una ejecución anterior terminó con error
-        g_repeat_rows := NULL;
+        g_repeat_rows.DELETE;
         g_formula_rows.DELETE;
         g_formula_calls := 0;
         close_formula_cursors;
@@ -2790,6 +3176,14 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             g_holders   := l_model.get_object('placeholders');
             g_summaries := l_model.get_object('summaries');
             g_nulls     := CASE WHEN l_model.has('nulls') THEN l_model.get_object('nulls') END;
+        END IF;
+        -- El diseño se lee del JSON una sola vez; desde aquí se mide y dibuja con registros.
+        clear_layout;
+        l_header_list := load_blocks(l_header);
+        l_footer_list := load_blocks(l_footer);
+        l_body_list   := load_blocks(l_layout.get_array('body'));
+        IF l_bottom IS NOT NULL THEN
+            l_bottom_list := load_blocks(l_bottom);
         END IF;
         l_keys := g_queries.get_keys;               -- columna de Reports -> su consulta
         FOR i IN 1 .. l_keys.COUNT LOOP
@@ -2828,15 +3222,15 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             p_width_mm  => l_page.get_number('w'),
             p_height_mm => l_height
         );
-        l_header_h := blocks_height(l_header);
-        l_footer_h := blocks_height(l_footer);
+        l_header_h := blocks_height(l_header_list);
+        l_footer_h := blocks_height(l_footer_list);
         g_top   := GREATEST(l_page.get_number('mt'), l_page.get_number('hd') + l_header_h);
         g_limit := LEAST(l_height - l_page.get_number('mb'), l_height - l_page.get_number('fd') - l_footer_h);
 
         g_y := g_top;
-        blocks(l_layout.get_array('body'), TRUE);
+        blocks(l_body_list, TRUE);
         IF l_bottom IS NOT NULL THEN
-            l_bottom_h := blocks_height(l_bottom);
+            l_bottom_h := blocks_height(l_bottom_list);
             IF l_bottom_h > g_limit - g_top THEN
                 RAISE_APPLICATION_ERROR(-20736, 'RPT_LAYOUT: el bloque inferior no cabe en una página.');
             END IF;
@@ -2845,7 +3239,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                 g_y := g_top;
             END IF;
             g_y := g_limit - l_bottom_h;
-            blocks(l_bottom, FALSE);
+            blocks(l_bottom_list, FALSE);
         END IF;
 
         g_pages := rpt_pdf.page_count;
@@ -2853,15 +3247,18 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             rpt_pdf.set_page(p);
             g_page := p;
             g_y := l_page.get_number('hd');
-            blocks(l_header, FALSE);
+            blocks(l_header_list, FALSE);
             g_y := l_height - l_page.get_number('fd') - l_footer_h;
-            blocks(l_footer, FALSE);
+            blocks(l_footer_list, FALSE);
         END LOOP;
         close_formula_cursors;
-        RETURN rpt_pdf.get_pdf;
+        l_pdf := rpt_pdf.get_pdf;
+        clear_layout;                             -- libera la memoria del diseño
+        RETURN l_pdf;
     EXCEPTION
         WHEN OTHERS THEN
             close_formula_cursors;
+            clear_layout;
             RAISE;
     END render;
 
