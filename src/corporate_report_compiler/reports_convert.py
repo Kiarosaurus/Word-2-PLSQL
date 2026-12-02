@@ -404,6 +404,14 @@ def plan_conversion(model: ReportsModel, used: set[str]) -> ReportsPlan:
                 continue
             plan.formulas[name] = {"q": column.query if column.group else None, "t": column.datatype,
                                    "f": column.unit}
+            # Un grupo anterior al detalle se calcula por instancia del grupo, no por movimiento.
+            order = model.group_order.get(column.query, [])
+            group = (column.group or "").upper()
+            if group in order and order.index(group) < len(order) - 1:
+                keys = list(dict.fromkeys(key for parent in order[:order.index(group) + 1]
+                                          for key in model.groups.get(parent, [])))
+                if keys:
+                    plan.formulas[name]["g"] = keys
             if column.group:
                 plan.queries.add(column.query)
             add_unit(column.unit, column.datatype)

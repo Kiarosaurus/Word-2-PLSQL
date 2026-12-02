@@ -49,8 +49,10 @@ TWIP_MM = 25.4 / 1440
 PT_MM = 25.4 / 72
 IDENT = r"[A-Z][A-Z0-9_$#]{0,29}"
 TOKEN_PATTERN = re.compile(r"\{\{(.*?)\}\}", re.DOTALL)
+# Marcador escrito con una sola llave por lado: {KEEP}, {FIELD:Q.X}.
+SINGLE_BRACE_PATTERN = re.compile(r"(?<!\{)\{([^{}\r\n]{1,120})\}(?!\})")
 MARKER_PATTERN = re.compile(
-    rf"^(?P<kind>PAGE|PAGES|REPORT_TITLE|APP_USER|GENERATED_AT|AUTO|FIELD|LABEL|COLUMN|SUM|AVG|COUNT|TABLE_HEADER|PAGE_HEADER|GROUP_HEADER|GROUP_REPEAT|GROUP_BOTTOM|WRAP|REPORT_BOTTOM|KEEP_END|KEEP|GROUP_END(?:_N[1-9][0-9]*|_NO_BREAK)?|GROUP)"
+    rf"^(?P<kind>PAGE|PAGES|REPORT_TITLE|APP_USER|GENERATED_AT|AUTO|FIELD|LABEL|COLUMN|SUM|AVG|COUNT|TABLE_HEADER|PAGE_HEADER|GROUP_HEADER|GROUP_REPEAT|GROUP_BOTTOM|KEEP_BOTTOM|WRAP|REPORT_BOTTOM|KEEP_END|KEEP|GROUP_END(?:_N[1-9][0-9]*|_NO_BREAK)?|GROUP)"
     rf"(?::(?P<name>{IDENT}(?:\.{IDENT})?))?(?:\|(?P<mask>[^{{}}|]{{1,60}}))?$"
 )
 # Visibilidad declarada en el Word (directivas, no se imprimen):
@@ -58,6 +60,8 @@ MARKER_PATTERN = re.compile(
 #   {{SHOW_IF:Q.A, Q.B}} en una fila {{GROUP:}}: el grupo se imprime si alguna SUMA del grupo es <> 0.
 #   {{HIDE_EMPTY}} en una fila {{GROUP:}}: el grupo no se imprime si no le quedan filas visibles.
 SHOW_IF_PATTERN = re.compile(r"\{\{\s*SHOW_IF\s*:\s*([^{}]*?)\s*\}\}", re.IGNORECASE)
+# {{ROW_IF:MES='12'}} en una celda condiciona toda la fila estática a un parámetro de texto.
+ROW_IF_PATTERN = re.compile(r"\{\{\s*ROW_IF\s*:\s*([A-Z][A-Z0-9_$#]*)\s*=\s*'((?:[^'{}\r\n]|'')+)'\s*\}\}", re.IGNORECASE)
 HIDE_EMPTY_PATTERN = re.compile(r"\{\{\s*HIDE_EMPTY\s*\}\}", re.IGNORECASE)
 # Directivas de disposición lateral: párrafos propios fuera de tablas.
 SIDE_DIRECTIVE = re.compile(r"\{\{\s*(?:COLUMNS(?:_END)?|TABLE|AFTER)\b", re.IGNORECASE)
@@ -65,7 +69,7 @@ SIDE_DIRECTIVE = re.compile(r"\{\{\s*(?:COLUMNS(?:_END)?|TABLE|AFTER)\b", re.IGN
 #   la consulta del detalle no tenga filas para él (como un marco padre de Reports sin hijos).
 SHOW_EMPTY_PATTERN = re.compile(r"\{\{\s*SHOW_EMPTY\s*\}\}", re.IGNORECASE)
 UNQUALIFIED_PATTERN = re.compile(
-    r"^\s*(?P<kind>AUTO|FIELD|COLUMN|SUM|AVG|COUNT|GROUP_BOTTOM|GROUP_REPEAT|GROUP_END(?:_N[1-9][0-9]*|_NO_BREAK)?|GROUP)\s*:\s*(?P<name>[^|.\s][^|.]*?)\s*(?:\|(?P<mask>[^{}|]{1,60}))?$",
+    r"^\s*(?P<kind>AUTO|FIELD|COLUMN|SUM|AVG|COUNT|GROUP_BOTTOM|KEEP_BOTTOM|GROUP_REPEAT|GROUP_END(?:_N[1-9][0-9]*|_NO_BREAK)?|GROUP)\s*:\s*(?P<name>[^|.\s][^|.]*?)\s*(?:\|(?P<mask>[^{}|]{1,60}))?$",
     re.IGNORECASE,
 )
 FONT_STYLE = {(False, False): 1, (True, False): 2, (False, True): 3, (True, True): 4}
@@ -96,6 +100,8 @@ def _base_marker_kind(kind: str) -> str:
         return "SUM"                   # promedio y conteo: mismas reglas de ubicación que un total
     if kind == "GROUP_REPEAT":
         return "GROUP"                 # GROUP que además se repite en cada página del grupo
+    if kind == "KEEP_BOTTOM":
+        return "GROUP_BOTTOM"          # sinónimo: hace exactamente lo mismo
     return "GROUP_END" if kind.startswith("GROUP_END_N") else kind
 
 
@@ -393,6 +399,16 @@ class _Reader:
             location = f"{location} · texto en Word: «{self._context}»"
         if text.count("{{") != text.count("}}"):
             self._error("LAYOUT-TOKEN-001", "Hay llaves de marcador sin cerrar.", location=location)
+        for match in SINGLE_BRACE_PATTERN.finditer(text):
+            # {KEEP} en vez de {{KEEP}}: se imprimiría tal cual y la marca no tendría efecto.
+            if MARKER_PATTERN.match(match.group(1).strip().upper()):
+                written = match.group(0)
+                self._error(
+                    "LAYOUT-TOKEN-011",
+                    f"{written} está escrito con una sola llave: no es un marcador y se imprimiría como texto.",
+                    location=location, token=written, fix="{" + written + "}",
+                    suggestion="Los marcadores van entre dos llaves.",
+                )
         for match in TOKEN_PATTERN.finditer(text):
             shown = self._show(match.group(0))
             self._current_token = match.group(0)
@@ -450,7 +466,7 @@ class _Reader:
                     continue
                 expected = ({"data-body", "data-group"} if kind == "COLUMN" else
                             {"data-group"} if kind == "GROUP" else
-                            {"data-footer"} if kind == "GROUP_END" else
+                            {"data-footer", "body"} if kind == "GROUP_END" else
                             {"group-bottom"} if kind == "GROUP_BOTTOM" else
                             {"data-footer", "data-header", "data-group"})
                 if kind in {"GROUP", "GROUP_END", "GROUP_BOTTOM"} and parsed.group("mask") is not None:
@@ -548,6 +564,8 @@ class _Reader:
                   query: str | None = None, auto_kind: str | dict[str, str] | None = "FIELD") -> dict[str, Any]:
         paragraph = Paragraph(element, parent)
         report_bottom = False
+        group_ends: list[tuple[str, str, str]] = []   # {{GROUP_END:Q.COL}} en un párrafo del cuerpo
+        row_conditions: list[tuple[str, str]] = []
         keep_flags: set[str] = set()
         show_if: list[str] = []         # {{SHOW_IF:...}} (texto de cada marca)
         hide_empty = False              # {{HIDE_EMPTY}}
@@ -580,6 +598,15 @@ class _Reader:
         for line in lines:
             for run in line:
                 had_directive = False
+                conditions = ROW_IF_PATTERN.findall(run["t"])
+                if conditions:
+                    if zone == "cell":
+                        row_conditions.extend((name.upper(), value.replace("''", "'")) for name, value in conditions)
+                    else:
+                        self.diagnostics.error("LAYOUT-ROW-IF-001", "{{ROW_IF:...}} requiere una fila estática del cuerpo.",
+                                               location=location)
+                    visible_text = ROW_IF_PATTERN.sub("", run["t"])
+                    run["t"] = visible_text if visible_text.strip() else ""
                 for match in SHOW_IF_PATTERN.finditer(run["t"]):
                     show_if.append(match.group(1))
                     had_directive = True
@@ -639,13 +666,30 @@ class _Reader:
                                                location=location)
                     report_bottom = True
                     run["t"] = re.sub(r"\{\{\s*REPORT_BOTTOM\s*\}\}", "", run["t"], flags=re.IGNORECASE)
+                # {{GROUP_END:Q.COL}} fuera de la tabla: ahí termina lo que se repite con el cierre del grupo.
+                if zone == "body":
+                    group_end = (r"\{\{\s*(GROUP_END(?:_N[1-9][0-9]*|_NO_BREAK)?)\s*:\s*(" + IDENT + r")\.("
+                                 + IDENT + r")\s*\}\}")
+                    group_ends += [(kind.upper(), source.upper(), column.upper())
+                                   for kind, source, column in re.findall(group_end, run["t"], re.IGNORECASE)]
+                    run["t"] = re.sub(group_end, "", run["t"], flags=re.IGNORECASE)
                 # {{KEEP}} ... {{KEEP_END}}: el bloque entre ambas marcas se dibuja en una sola hoja.
+                # En una celda de una tabla estática del cuerpo la marca vale para toda la tabla;
+                # en una tabla de datos, para su fila (encabezado, cierre de grupo o pie).
                 for marker, flag in (("KEEP", "_ks"), ("KEEP_END", "_ke")):
                     pattern = r"\{\{\s*" + marker + r"\s*\}\}"
                     if re.search(pattern, run["t"], re.IGNORECASE):
-                        if zone != "body":
+                        if zone == "data-body":
                             self.diagnostics.error(
-                                "LAYOUT-KEEP-001", f"{{{{{marker}}}}} solo se admite en un párrafo del cuerpo, fuera de tablas.",
+                                "LAYOUT-KEEP-001",
+                                f"{{{{{marker}}}}} no se admite en la fila de detalle de una tabla de datos.",
+                                location=location,
+                                suggestion="Escriba la marca en las filas del encabezado, del cierre de grupo o del pie.")
+                        elif zone not in {"body", "cell", "data-header", "data-group", "data-footer"}:
+                            self.diagnostics.error(
+                                "LAYOUT-KEEP-001",
+                                f"{{{{{marker}}}}} solo se admite en el cuerpo: en un párrafo o en una celda de una "
+                                "tabla (no en el encabezado/pie de página ni en la tabla {{GROUP_BOTTOM:...}}).",
                                 location=location,
                                 suggestion="Escriba la marca en un párrafo propio, antes o después de la tabla.")
                         keep_flags.add(flag)
@@ -653,11 +697,11 @@ class _Reader:
                 if zone in {"data-header", "data-group", "data-footer", "group-bottom"}:
                     # Directiva de Word: vincula una fila estática a un grupo (o la marca como
                     # encabezado de página/tabla) sin imprimirla.
-                    run["t"] = re.sub(r"\{\{\s*(?:TABLE_HEADER|PAGE_HEADER|GROUP_HEADER|GROUP_REPEAT|GROUP_END(?:_N[1-9][0-9]*|_NO_BREAK)?|GROUP_BOTTOM|GROUP)\s*:\s*" + IDENT + r"(?:\." + IDENT + r")?\s*\}\}",
+                    run["t"] = re.sub(r"\{\{\s*(?:TABLE_HEADER|PAGE_HEADER|GROUP_HEADER|GROUP_REPEAT|GROUP_END(?:_N[1-9][0-9]*|_NO_BREAK)?|GROUP_BOTTOM|KEEP_BOTTOM|GROUP)\s*:\s*" + IDENT + r"(?:\." + IDENT + r")?\s*\}\}",
                                       "", run["t"], flags=re.IGNORECASE)
                 # Un fragmento que solo tenía directivas no se imprime: tampoco debe dar
                 # alto a la línea con su tamaño de letra (desalinearía la fila).
-                run["_drop"] = (before_directives != "" or had_directive) and run["t"] == ""
+                run["_drop"] = (before_directives != "" or had_directive or conditions) and run["t"] == ""
         lines = [[run for run in line if not run.pop("_drop", False)] for line in lines]
         self._context = None
         fmt = paragraph.paragraph_format
@@ -683,12 +727,18 @@ class _Reader:
             "es": mark_size,
             "ln": lines,
             **({"rb": True} if report_bottom else {}),
+            **({"_row_if": row_conditions} if row_conditions else {}),
             **{flag: True for flag in sorted(keep_flags)},
             **({"_si": show_if} if show_if else {}),
             **({"_hx": True} if hide_empty else {}),
             **({"_se": True} if show_empty else {}),
             # Párrafo que solo contenía {{KEEP}}/{{KEEP_END}}: se quita del cuerpo.
-            **({"_ko": True} if keep_flags and not report_bottom and not any(run["t"].strip() for line in lines for run in line) else {}),
+            **({"_ko": True} if keep_flags and not group_ends and not report_bottom
+               and not any(run["t"].strip() for line in lines for run in line) else {}),
+            **({"_ge": group_ends} if group_ends else {}),
+            # Párrafo que solo contenía {{GROUP_END:...}}: marca el final y se quita del cuerpo.
+            **({"_geo": True} if group_ends and not report_bottom
+               and not any(run["t"].strip() for line in lines for run in line) else {}),
         }
 
     @staticmethod
@@ -920,7 +970,7 @@ class _Reader:
         is_data = "{{COLUMN:" in re.sub(r"\s", "", text).upper()
         bottom_positions = [(index, ref) for index, row in enumerate(rows_xml)
                             for ref in self._marker_refs("".join(t.text or "" for t in row.iter(qn("w:t"))))
-                            if ref[0] == "GROUP_BOTTOM"] if not is_data else []
+                            if _base_marker_kind(ref[0]) == "GROUP_BOTTOM"] if not is_data else []
         bottom_markers = [ref for _index, ref in bottom_positions]
         if bottom_markers and (zone != "body" or len(bottom_markers) != 1 or bottom_markers[0][1] is None):
             self.diagnostics.error("LAYOUT-TABLE-008", "La tabla de cierre necesita un solo GROUP_BOTTOM:CONSULTA.COLUMNA.", location=location)
@@ -1008,6 +1058,38 @@ class _Reader:
             rule = height.get(qn("w:hRule"), "atLeast") if height is not None else "auto"
             rows.append({"h": self._twips(height, "w:val"), "hr": rule if rule in {"exact", "atLeast"} else "auto", "cs": cells})
 
+        # {{KEEP}}/{{KEEP_END}} escritos en una celda. En una tabla estática la marca es de la
+        # tabla entera; en una tabla de datos, de su fila (las filas entre ambas van juntas).
+        # Un párrafo de la celda que solo tenía la marca se quita (si la celda tiene otros), y
+        # una fila que solo tenía la marca tampoco se imprime ("_km").
+        keep_flags: set[str] = set()
+        for row in rows:
+            row_flags: set[str] = set()
+            marker_row = False
+            for cell in row["cs"]:
+                marker_only = []
+                for paragraph in cell["ps"]:
+                    row_flags.update(flag for flag in ("_ks", "_ke") if paragraph.pop(flag, False))
+                    if paragraph.pop("_ko", False):
+                        marker_only.append(paragraph)
+                if marker_only:
+                    marker_row = True
+                    others = [p for p in cell["ps"] if all(p is not m for m in marker_only)]
+                    cell["ps"] = others or cell["ps"][:1]
+            keep_flags |= row_flags
+            if is_data:
+                row.update({flag: True for flag in row_flags})
+            if (marker_row and not any("_vm" in cell for cell in row["cs"])
+                    and not any(run["t"].strip() for cell in row["cs"] for para in cell["ps"]
+                                for line in para["ln"] for run in line)):
+                row["_km"] = True
+        if keep_flags and bottom_markers:
+            self.diagnostics.error(
+                "LAYOUT-KEEP-001",
+                "{{KEEP}}/{{KEEP_END}} no se admiten en la tabla de cierre {{GROUP_BOTTOM:...}}.",
+                location=location,
+                suggestion="Escriba la marca en un párrafo propio, antes o después de la tabla.")
+
         # Word codifica una combinación vertical con una celda inicial y una
         # continuación en cada fila siguiente. El layout conserva solo la inicial.
         by_position = [{(cell["c"], cell["sp"]): cell for cell in row["cs"]} for row in rows]
@@ -1049,6 +1131,15 @@ class _Reader:
                 else:
                     cell["b"]["b"] = bottom
         for row_index, row in enumerate(rows):
+            row_conditions = [condition for cell in row["cs"] for paragraph in cell["ps"]
+                              for condition in paragraph.pop("_row_if", [])]
+            if row_conditions:
+                row_location = f"{location}, fila {row_index + 1}"
+                if len(row_conditions) > 1 or bottom_markers or any("_vm" in cell for cell in row["cs"]):
+                    self.diagnostics.error("LAYOUT-ROW-IF-002",
+                                           "Use un solo ROW_IF por fila, sin combinación vertical ni GROUP_BOTTOM.",
+                                           location=row_location)
+                row["row_if"] = row_conditions[0]
             kept = []
             for cell in row["cs"]:
                 vertical = cell.pop("_vm", None)
@@ -1077,7 +1168,7 @@ class _Reader:
                     marker_location = next((
                         (p_index, Paragraph(p, parent).text[:match.start()].count("\n"))
                         for p_index, p in enumerate(child for child in source_cell if child.tag == qn("w:p"))
-                        if (match := re.search(r"\{\{\s*GROUP_BOTTOM\s*:", Paragraph(p, parent).text, re.IGNORECASE))
+                        if (match := re.search(r"\{\{\s*(?:GROUP|KEEP)_BOTTOM\s*:", Paragraph(p, parent).text, re.IGNORECASE))
                     ), None)
                     if marker_location is not None:
                         p_index, line_index = marker_location
@@ -1104,7 +1195,11 @@ class _Reader:
                             bottom_rows = [{**marker_row, "h": 0, "hr": "auto", "cs": [bottom_cell]}] + rows[start + 1:]
                         else:
                             bottom_rows = rows[start + 1:]
+            marker_rows = [row for row in rows if row.pop("_km", False)]
+            if marker_rows and not bottom_markers and len(marker_rows) < len(rows):
+                rows = [row for row in rows if all(row is not marker for marker in marker_rows)]
             return {"k": "G", **block, "rs": rows,
+                    **{flag: True for flag in sorted(keep_flags) if not bottom_markers},
                     **({"gb": list(bottom_markers[0][1:]), "gb_before": before_rows, "gb_rows": bottom_rows}
                        if bottom_markers else {})}
         if zone == "page":
@@ -1149,6 +1244,7 @@ class _Reader:
                     row_text = "".join(t.text or "" for t in rows_xml[i].iter(qn("w:t")))
                     if re.search(r"\{\{\s*GROUP_REPEAT\s*:", row_text, re.IGNORECASE):
                         rows[i]["gh"] = True       # marca explícita: se repite en cada página del grupo
+                        rows[i]["gr"] = True       # ... también en una hoja que solo tiene su cierre
                     elif explicit_kind == "GROUP_HEADER":
                         pass                       # marca explícita: solo al comenzar el grupo
                     elif i in plan["group_titles"] or self._repeats_on_each_page(rows_xml[i]):
@@ -1178,6 +1274,7 @@ class _Reader:
                         if kind.upper() == "GROUP_END_NO_BREAK":
                             no_break_rows.add(i)
             end_markers = list(all_end_markers)
+            report_close = False                 # el último GROUP_END_N repite la clave: cierre de reporte
             if len(all_end_markers) > 1:
                 levels = [level for _i, level, _keys in all_end_markers]
                 if any(level is not None for level in levels):
@@ -1201,6 +1298,7 @@ class _Reader:
                 if (last_keys == prev_keys and last_level is not None and prev_level is not None
                         and last_level > prev_level):
                     end_markers = all_end_markers[:-1]
+                    report_close = True
                 elif any(keys == previous_keys for (_i, _level, keys),
                          (_pi, _pl, previous_keys) in zip(all_end_markers[1:], all_end_markers)):
                     self.diagnostics.error(
@@ -1221,7 +1319,8 @@ class _Reader:
                                                location=location)
                     footer = [rows[i] for i in footer_indexes if i not in marked_rows]
             data = {"k": "D", "q": query, **block, "hd": header, "bd": body, "ft": footer,
-                    "sm": sorted(sums_in(header + footer + group_footer))}
+                    "sm": sorted(sums_in(header + footer + group_footer)),
+                    **({"_rc": True} if report_close else {})}
             if group_footer:
                 # Con un solo GROUP_END cada grupo empieza en una hoja nueva (comprobantes con
                 # firmas); GROUP_END_NO_BREAK cierra el grupo sin saltar de página.
@@ -1249,6 +1348,14 @@ class _Reader:
                                   for rule in row_rules]
             self._apply_visibility_directives(data, query, [(rows[i], plan["rows"][i][1]) for i in indexes],
                                               location)
+            for key in ("_ks", "_ke", "_km"):       # fila de detalle: la marca ya se informó como error
+                body.pop(key, None)
+            data["hd"] = self._keep_rows(data["hd"], f"{location}, encabezado")
+            data["ft"] = self._keep_rows(data["ft"], f"{location}, pie")
+            if "gf" in data:
+                data["gf"]["rs"] = self._keep_rows(data["gf"]["rs"], f"{location}, cierre de grupo")
+            for closing in data.get("gfs", []):
+                closing["rs"] = self._keep_rows(closing["rs"], f"{location}, cierre de grupo")
             self.template.data_tables.append(query)
             blocks.append(data)
         return blocks
@@ -1421,12 +1528,14 @@ class _Reader:
 
         refs = []
         for match in TOKEN_PATTERN.finditer(text):
-            parsed = re.match(r"^\s*(FIELD|COLUMN|SUM|AVG|COUNT|TABLE_HEADER|PAGE_HEADER|GROUP_HEADER|GROUP_REPEAT|GROUP_BOTTOM|GROUP_END(?:_N[1-9][0-9]*|_NO_BREAK)?|GROUP)\s*:\s*([^|]+?)\s*(?:\|.*)?$", match.group(1), re.IGNORECASE | re.DOTALL)
+            parsed = re.match(r"^\s*(FIELD|COLUMN|SUM|AVG|COUNT|TABLE_HEADER|PAGE_HEADER|GROUP_HEADER|GROUP_REPEAT|GROUP_BOTTOM|KEEP_BOTTOM|GROUP_END(?:_N[1-9][0-9]*|_NO_BREAK)?|GROUP)\s*:\s*([^|]+?)\s*(?:\|.*)?$", match.group(1), re.IGNORECASE | re.DOTALL)
             if parsed is None:
                 continue
             kind, name = parsed.group(1).upper(), parsed.group(2).strip()
             if kind in {"AVG", "COUNT"}:
                 kind = "SUM"           # para clasificar la fila, un promedio o conteo es un total
+            elif kind == "KEEP_BOTTOM":
+                kind = "GROUP_BOTTOM"  # sinónimo
             if "." in name:
                 query, column = name.upper().split(".", 1)
             elif kind in {"TABLE_HEADER", "PAGE_HEADER"}:
@@ -1783,17 +1892,24 @@ class _Reader:
                 query, column = block.pop("gb")
                 before_rows = block.pop("gb_before")
                 bottom_rows = block.pop("gb_rows")
-                previous_index = next((i for i in range(index - 1, -1, -1) if result[i]["k"] != "P"), None)
+                # Entre la tabla de datos y la de cierre puede haber párrafos y tablas estáticas:
+                # también son del cierre del grupo (ver _group_sections).
+                previous_index = next((i for i in range(index - 1, -1, -1) if result[i]["k"] == "D"), None)
                 previous = result[previous_index] if previous_index is not None else None
-                if previous is not None and "side" in previous:
+                if previous is not None and ("side" in previous
+                                             or any("side" in item for item in result[previous_index + 1:index])):
                     side_error("GROUP_BOTTOM no puede cerrar una tabla de un grupo de columnas laterales.")
                     continue
-                if previous is None or previous["k"] != "D" or previous["q"] != query or "gf" not in previous:
+                if previous is None or previous["q"] != query or "gf" not in previous:
                     self.diagnostics.error("LAYOUT-TABLE-008", "La tabla de cierre debe seguir a una tabla de datos con GROUP_END del mismo grupo.", location=label)
                     continue
-                if any(paragraph["k"] != "P" or has_visible_paragraph(paragraph)
-                       for paragraph in result[previous_index + 1:index]):
-                    self.diagnostics.error("LAYOUT-TABLE-008", "Solo puede haber párrafos vacíos entre el detalle y la tabla de cierre.", location=label)
+                if any("gb" in item or item.get("group_only") for item in result[previous_index + 1:index]):
+                    self.diagnostics.error("LAYOUT-TABLE-008", "Un grupo admite una sola tabla de cierre GROUP_BOTTOM.", location=label)
+                    continue
+                if any("_ge" in item for item in result[previous_index + 1:index]):
+                    self.diagnostics.error(
+                        "LAYOUT-TABLE-008", "La tabla GROUP_BOTTOM está después del {{GROUP_END}} que termina el grupo.",
+                        location=label, suggestion="Mueva el párrafo {{GROUP_END:...}} debajo de la tabla GROUP_BOTTOM.")
                     continue
                 model_column = self.model.columns.get(column) if self.model is not None else None
                 group_names = ([model_column.reset, model_column.group]
@@ -1817,15 +1933,155 @@ class _Reader:
                 }
                 previous["gf"]["bottom"] = True
                 block["group_only"] = True
-                for paragraph in result[previous_index + 1:index]:
-                    if paragraph["k"] == "P" and not has_visible_paragraph(paragraph):
-                        paragraph["group_only"] = True
+                for paragraph in reversed(result[previous_index + 1:index]):
+                    if paragraph["k"] != "P" or has_visible_paragraph(paragraph):
+                        break
+                    paragraph["group_only"] = True
                 for paragraph in result[index + 1:]:
                     if paragraph["k"] != "P" or has_visible_paragraph(paragraph):
                         break
                     paragraph["group_only"] = True
             result = self._keep_groups(result, label)
+            result = self._group_sections(result, label)
+        for block in result:
+            block.pop("_rc", None)
         return result
+
+    def _group_sections(self, blocks: list[dict[str, Any]], label: str) -> list[dict[str, Any]]:
+        """Lo que sigue a una tabla de datos con GROUP_END también es del cierre del grupo.
+
+        Igual que las filas debajo de {{GROUP_END}} en la tabla: los párrafos y tablas estáticas
+        que siguen se dibujan en cada cierre del grupo, después de sus filas (``bl`` del cierre).
+        Terminan en un párrafo con el mismo {{GROUP_END:...}} de la tabla, en la siguiente tabla
+        de datos, en {{REPORT_BOTTOM}} o al final del cuerpo. Con cierres anidados van al más
+        externo; si el último GROUP_END_N repite la clave (cierre de reporte), lo que sigue se
+        imprime una sola vez, como antes.
+        """
+
+        def visible(block: dict[str, Any]) -> bool:
+            return block["k"] != "P" or any(run.get("t", "").strip() for line in block.get("ln", []) for run in line)
+
+        def close_kind(table: dict[str, Any], close: dict[str, Any]) -> str:
+            if "gf" in table:
+                return "GROUP_END_NO_BREAK" if close.get("nb") else "GROUP_END"
+            return f"GROUP_END_N{close['lv']}" if close.get("lv") else "GROUP_END"
+
+        used_ends: set[int] = set()
+        for index, block in enumerate(blocks):
+            if block["k"] != "D" or "side" in block:
+                continue
+            closes = [block["gf"]] if "gf" in block else block.get("gfs", [])[-1:]
+            end = index + 1
+            while (end < len(blocks) and blocks[end]["k"] != "D" and not blocks[end].get("rb")
+                   and "_ge" not in blocks[end]):
+                end += 1
+            location = f"{label}, después de la tabla de datos {block['q']}"
+            if end < len(blocks) and "_ge" in blocks[end]:
+                used_ends.add(end)
+                if not closes or block.get("_rc"):
+                    self.diagnostics.error(
+                        "LAYOUT-TABLE-008",
+                        "El {{GROUP_END:...}} fuera de la tabla no cierra nada: la tabla de datos anterior no tiene "
+                        "un cierre de grupo que se repita.", location=location)
+                    continue
+                expected = close_kind(block, closes[-1])
+                matches = True
+                for kind, source, column in blocks[end]["_ge"]:
+                    keys = self._group_keys_for_query(source, column, block["q"]) or [column]
+                    if kind != expected or closes[-1]["g"][-len(keys):] != keys:
+                        matches = False
+                if not matches or len(blocks[end]["_ge"]) != 1:
+                    self.diagnostics.error(
+                        "LAYOUT-TABLE-008",
+                        "El {{GROUP_END:...}} fuera de la tabla debe ser el mismo marcador que cierra el grupo en la "
+                        f"tabla de datos {block['q']}.",
+                        location=location,
+                        suggestion=f"Copie el marcador {expected} de la tabla, con la misma columna, en un párrafo propio.")
+                    continue
+            if block.get("_rc") or not closes:
+                continue
+            region = blocks[index + 1:end]
+            while region and region[-1]["k"] == "P" and not visible(region[-1]):
+                region.pop()        # el párrafo vacío que Word exige al final no es del grupo
+            if not any(visible(item) and not item.get("group_only") for item in region):
+                continue
+            if any("side" in item for item in region):
+                self.diagnostics.error("LAYOUT-SIDE-001",
+                                       "Un grupo de columnas laterales no puede ir en el cierre de un grupo.",
+                                       location=location)
+                continue
+            if any("row_if" in row for item in region if item["k"] == "G" for row in item["rs"]):
+                self.diagnostics.error(
+                    "LAYOUT-ROW-IF-002", "ROW_IF no se admite en tablas que se repiten con el cierre de un grupo.",
+                    location=location,
+                    suggestion="Mueva la tabla con ROW_IF debajo del {{GROUP_END:...}} que termina el grupo.")
+                continue
+            if any(offset + item.get("kg", 1) > end - index - 1 for offset, item in enumerate(region)):
+                self.diagnostics.error(
+                    "LAYOUT-KEEP-002",
+                    "Un bloque {{KEEP}} ... {{KEEP_END}} empieza en el cierre del grupo y termina fuera de él.",
+                    location=location, suggestion="Cierre el bloque antes del final del grupo.")
+                continue
+            bottom = next((i for i, item in enumerate(region) if item["k"] == "G" and item.get("group_only")
+                           and closes[-1].get("tb") is not None), None)
+            if bottom is not None and any(visible(item) and not item.get("group_only") for item in region[bottom + 1:]):
+                self.diagnostics.error(
+                    "LAYOUT-TABLE-008",
+                    "Después de la tabla GROUP_BOTTOM no puede haber contenido del grupo: el cierre termina al pie de la hoja.",
+                    location=location,
+                    suggestion="Ponga ese contenido antes de la tabla GROUP_BOTTOM, o escriba el {{GROUP_END:...}} de la "
+                               "tabla en un párrafo después de la tabla GROUP_BOTTOM para imprimirlo una sola vez.")
+                continue
+            closes[-1]["bl"] = deepcopy(region)
+            for item in region:
+                item["group_only"] = True
+        for index, block in enumerate(blocks):
+            if "_ge" in block and index not in used_ends:
+                self.diagnostics.error(
+                    "LAYOUT-TABLE-008",
+                    "{{GROUP_END:...}} fuera de una tabla solo se admite después de la tabla de datos que cierra ese grupo.",
+                    location=label)
+            block.pop("_ge", None)
+        # Un párrafo que solo tenía {{GROUP_END:...}} no se imprime.
+        return [block for block in blocks if not block.pop("_geo", False)]
+
+    def _keep_rows(self, rows: list[dict[str, Any]], label: str) -> list[dict[str, Any]]:
+        """{{KEEP}} ... {{KEEP_END}} en filas de una tabla de datos: la primera fila lleva ``kr``.
+
+        ``kr`` = cantidad de filas que van juntas. El motor las mide antes de dibujarlas; si no
+        caben en lo que queda de la hoja (y sí en una hoja vacía), salta de página una vez.
+        Ambas marcas deben quedar en la misma sección (encabezado, cierre de grupo o pie).
+        """
+
+        result: list[dict[str, Any]] = []
+        start: int | None = None
+        for row in rows:
+            opens, closes, only = row.pop("_ks", False), row.pop("_ke", False), row.pop("_km", False)
+            if opens:
+                if start is not None:
+                    self.diagnostics.error("LAYOUT-KEEP-002", "{{KEEP}} sin cerrar el {{KEEP}} anterior: no se admiten anidados.",
+                                           location=label, suggestion="Agregue {{KEEP_END}} antes del siguiente {{KEEP}}.")
+                start = len(result)
+            if not only:
+                result.append(row)
+            if closes:
+                if start is None:
+                    self.diagnostics.error(
+                        "LAYOUT-KEEP-002", "{{KEEP_END}} sin un {{KEEP}} anterior en la misma sección de la tabla.",
+                        location=label,
+                        suggestion="{{KEEP}} y {{KEEP_END}} deben quedar ambos en el encabezado, ambos en las filas "
+                                   "del cierre de grupo o ambos en el pie de la tabla.")
+                elif len(result) == start:
+                    self.diagnostics.warning("LAYOUT-KEEP-004", "El bloque {{KEEP}} ... {{KEEP_END}} está vacío.", location=label)
+                else:
+                    result[start]["kr"] = len(result) - start
+                start = None
+        if start is not None:
+            self.diagnostics.error(
+                "LAYOUT-KEEP-002", "{{KEEP}} sin su {{KEEP_END}} en la misma sección de la tabla.", location=label,
+                suggestion="{{KEEP}} y {{KEEP_END}} deben quedar ambos en el encabezado, ambos en las filas "
+                           "del cierre de grupo o ambos en el pie de la tabla.")
+        return result or rows[:1]
 
     def _keep_groups(self, blocks: list[dict[str, Any]], label: str) -> list[dict[str, Any]]:
         """{{KEEP}} ... {{KEEP_END}}: el primer bloque lleva ``kg`` = cantidad de bloques del grupo.

@@ -658,25 +658,16 @@ class CompilerApplication:
         ):
             return
 
-        strict = self.strict.get()
-
-        def work(docx: Path):
-            update = update_docx(path, docx)
-            result = validate_project(path, strict=strict) if update.docx is not None else None
-            return update, result
-
-        def show_updated(payload) -> None:
-            update, result = payload
+        def show_updated(update) -> None:
             if update.docx is None:
                 lines = ["NO SE ACTUALIZÓ EL WORD (el proyecto no cambió)", "=" * 46, ""]
                 self._show("\n".join(lines + _format_diagnostics(update.diagnostics.to_dict()["diagnostics"])))
                 self._propose_review(update.diagnostics, "actualizar el Word del proyecto", load)
                 return
-            self._show("\n".join(format_update(update)) + _format_result(result))
-            self._remember_process(result)
+            self._compile_saved(path, "\n".join(format_update(update)))
 
         def load(docx: Path) -> None:
-            self._background(lambda: work(docx), show_updated, message="Actualizando Word y validando")
+            self._background(lambda: update_docx(path, docx), show_updated, message="Actualizando Word")
 
         load(Path(value))
 
@@ -799,25 +790,39 @@ class CompilerApplication:
         path = self._path_or_message()
         if path is None:
             return
-        output = self.output.get().strip()
-        if not output or not self._output_is_custom():
+        self._compile_saved(path, automatic=False)
+
+    def _compile_saved(self, path: Path, summary: str = "", *, status=None, automatic: bool = True) -> None:
+        """Regenera los artefactos después de guardar un cambio, con la salida elegida."""
+
+        custom = self.project.get().strip() == str(path) and self._output_is_custom()
+        output = self.output.get().strip() if custom else ""
+        if not output:
             output = str(default_output(path))
-            self.output.set(output)
+            if self.project.get().strip() == str(path):
+                self.output.set(output)
 
         layout = workspace_outputs(path)
-        process_directory = layout[1] if layout is not None and not self._output_is_custom() else None
+        process_directory = layout[1] if layout is not None and not custom else None
         strict = self.strict.get()
 
         def show_compiled(result) -> None:
-            self._show(_format_result(result, compiled=True))
+            outcome = ("Compilación automática correcta." if result.valid else
+                       "Los cambios se guardaron, pero la compilación automática falló. "
+                       "No se generó una nueva salida.") if automatic else ""
+            self._show("\n\n".join(part for part in (summary, outcome, _format_result(result, compiled=True)) if part))
             self._remember_process(result)
+            if status is not None and status.winfo_exists():
+                status.configure(text=("Compilado. Instale el package actualizado y el proceso en APEX según las instrucciones."
+                                       if result.valid else "Cambios guardados; no se pudo compilar. Revise los errores en la ventana principal."),
+                                 foreground="#1b5e20" if result.valid else "#b71c1c")
             self._propose_review(result.diagnostics, "compilar el proyecto",
                                  lambda docx: self._replace_project_word(path, docx, action))
 
         def action() -> None:
             self._background(lambda: compile_project(path, Path(output), strict=strict,
                                                      process_directory=process_directory),
-                             show_compiled, message="Compilando el reporte")
+                             show_compiled, message="Recompilando automáticamente" if automatic else "Compilando el reporte")
 
         action()
 
@@ -974,7 +979,7 @@ class CompilerApplication:
         switch()
         ttk.Label(frame, foreground="gray40", text=(
             "Se renombran en el .report.json y en los .sql del proyecto. Después cree o renombre los items "
-            "en APEX y pulse Compilar.")).pack(anchor="w", pady=(8, 0))
+            "en APEX. El reporte se recompila automáticamente al aplicar.")).pack(anchor="w", pady=(8, 0))
         buttons = ttk.Frame(frame)
         buttons.pack(anchor="e", pady=(10, 0))
 
@@ -989,7 +994,7 @@ class CompilerApplication:
                 messagebox.showerror("Page Items", change.error, parent=window)
                 return
             window.destroy()
-            self._run(lambda: self._show_renamed(path, change))
+            self._show_renamed(path, change)
 
         ttk.Button(buttons, text="Aplicar", command=apply).pack(side="left", padx=(0, 8))
         ttk.Button(buttons, text="Cerrar", command=window.destroy).pack(side="left")
@@ -1056,16 +1061,15 @@ class CompilerApplication:
                 messagebox.showinfo("Tablas", change.error, parent=window)
                 return
             done = "sin esquema ni DB link" if remove else target("<tabla>")
-            status.configure(text=f"Listo: {len(change.tables)} tabla(s) quedaron como {done}. Pulse Compilar y "
-                                  "vuelva a ejecutar el package en la base.")
+            status.configure(text=f"Guardadas {len(change.tables)} tabla(s) como {done}. Recompilando…")
             lines = ["ORIGEN DE LAS TABLAS ACTUALIZADO", "=" * 32,
                      *(f"  {table} -> {qualified(table, '' if remove else schema.get(), '' if remove else link.get())}"
                        for table in change.tables),
                      "", "Archivos actualizados:",
                      *(f"  {file}  ({count} reemplazo(s))" for file, count in change.files),
-                     "", "Siguiente: pulse Compilar y vuelva a ejecutar el package del reporte (rpt_*.sql) en la base."]
-            self._show("\n".join(lines))
+                     "", "Tras compilar, vuelva a ejecutar el package del reporte (rpt_*.sql) en la base."]
             fill()
+            self._compile_saved(path, "\n".join(lines), status=status)
 
         ttk.Button(bulk, text="Aplicar a todas", command=lambda: apply(None)).pack(side="left", padx=(0, 8))
         ttk.Button(bulk, text="Quitar esquema y DB link a todas",
@@ -1203,12 +1207,12 @@ class CompilerApplication:
                 messagebox.showinfo("Funciones", change.error, parent=window)
                 return
             fill()
-            status.configure(text=f"Actualizadas {len(change.functions)} función(es). Compile e instale de nuevo "
-                                  "el package del reporte en Oracle.")
-            self._show("FUNCIONES ACTUALIZADAS\n" + "\n".join(
+            status.configure(text=f"Guardadas {len(change.functions)} función(es). Recompilando…")
+            summary = ("FUNCIONES ACTUALIZADAS\n" + "\n".join(
                 f"  {before} -> {after}" for before, after in change.replacements)
                 + "\n\nArchivos actualizados:\n" + "\n".join(
                 f"  {file} ({count} reemplazo(s))" for file, count in change.files))
+            self._compile_saved(path, summary, status=status)
 
         ttk.Button(buttons, text="Aplicar selección", command=apply).pack(side="left", padx=(0, 8))
         ttk.Button(buttons, text="Aplicar a todas", command=lambda: apply(True)).pack(side="left", padx=(0, 8))
@@ -1224,11 +1228,11 @@ class CompilerApplication:
                 messagebox.showinfo("Funciones", change.error, parent=window)
                 return
             fill()
-            status.configure(text=f"Restauradas {len(change.functions)} función(es) desde el RDF/XML. "
-                                  "Compile e instale de nuevo el package del reporte.")
-            self._show("LLAMADAS RESTAURADAS DESDE RDF/XML\n" + "\n".join(
+            status.configure(text=f"Restauradas {len(change.functions)} función(es) desde el RDF/XML. Recompilando…")
+            summary = ("LLAMADAS RESTAURADAS DESDE RDF/XML\n" + "\n".join(
                 f"  {before} -> {after}" for before, after in change.replacements)
                 + "\n\nCopias anteriores:\n" + "\n".join(str(backup) for backup in change.backups))
+            self._compile_saved(path, summary, status=status)
 
         ttk.Button(buttons, text="Quitar cambios (RDF)", command=restore).pack(side="left", padx=(0, 8))
         ttk.Button(buttons, text="Eliminar solo DB link", command=lambda: apply(False, True, True)).pack(
@@ -1242,11 +1246,8 @@ class CompilerApplication:
         lines += [f"  {old_item} -> {new_item}" for old_item, new_item in change.renamed.items()]
         lines += ["", "Archivos actualizados:"]
         lines += [f"  {target}  ({count} reemplazo(s))" for target, count in change.files]
-        lines += ["", "Cree o renombre esos Page Items en la página de APEX y pulse Compilar para "
-                      "regenerar los archivos generados.", "", ""]
-        result = validate_project(path, strict=self.strict.get())
-        self._show("\n".join(lines) + _format_result(result))
-        self._remember_process(result)
+        lines += ["", "Cree o renombre esos Page Items en la página de APEX. El proceso se regenera automáticamente."]
+        self._compile_saved(path, "\n".join(lines))
 
     def _temporary(self) -> None:
         """Muestra dónde quedan los archivos temporales de la herramienta y permite borrarlos."""

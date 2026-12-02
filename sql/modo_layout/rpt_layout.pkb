@@ -15,6 +15,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         d    DATE
     );
     TYPE t_value_map IS TABLE OF t_value INDEX BY VARCHAR2(261);
+    TYPE t_formula_rows IS TABLE OF t_value_map INDEX BY VARCHAR2(128);
     TYPE t_flag_map  IS TABLE OF BOOLEAN INDEX BY VARCHAR2(128);
     TYPE t_name_map  IS TABLE OF VARCHAR2(128) INDEX BY VARCHAR2(128);
     TYPE t_rows      IS TABLE OF t_value_map INDEX BY PLS_INTEGER;     -- filas leídas de una tabla de datos
@@ -58,6 +59,8 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     g_summaries JSON_OBJECT_T;
     g_ctx       t_value_map;     -- último valor de cada columna, fórmula y marcador de posición
     g_fresh     t_flag_map;      -- fórmulas ya calculadas para la fila actual de su consulta
+    g_formula_rows t_formula_rows; -- claves del grupo para el que se calculó cada fórmula
+    g_formula_calls PLS_INTEGER := 0;
     g_busy      t_flag_map;      -- fórmulas en cálculo (corta referencias circulares)
     g_sumcache  t_big_map;       -- totales sin Data Link (o por fila padre heredada), una vez
     g_owner     t_name_map;      -- columna de Reports -> consulta
@@ -82,6 +85,10 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     g_left     NUMBER;
     g_width    NUMBER;
     g_y        NUMBER;
+    -- Mientras se dibuja el cierre de un grupo: si salta de página, la hoja nueva repite solo los
+    -- títulos {{GROUP_REPEAT}} del grupo (no los títulos de columna: no hay detalle debajo).
+    g_repeat_table JSON_OBJECT_T;
+    g_repeat_rows  JSON_ARRAY_T;
 
     -- ------------------------------------------------------------ binds
     FUNCTION bind_text(p_name IN VARCHAR2, p_value IN VARCHAR2) RETURN t_bind IS
@@ -127,6 +134,8 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
 
     FUNCTION value_of(p_name IN VARCHAR2) RETURN t_value;
     PROCEDURE forget_query(p_name IN VARCHAR2);
+    PROCEDURE blocks(p_blocks IN JSON_ARRAY_T, p_flow IN BOOLEAN);
+    PROCEDURE draw_rows(p_table IN JSON_OBJECT_T, p_rows IN JSON_ARRAY_T, p_flow IN BOOLEAN DEFAULT TRUE);
 
     FUNCTION open_query(p_name IN VARCHAR2) RETURN INTEGER IS
         l_query  JSON_OBJECT_T;
@@ -399,6 +408,10 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     PROCEDURE remember(p_query IN VARCHAR2, p_row IN t_value_map) IS
         l_key      VARCHAR2(261) := p_row.FIRST;
         l_formulas JSON_ARRAY_T := query_list(p_query, 'formulas');
+        l_name     VARCHAR2(128);
+        l_keys     JSON_ARRAY_T;
+        l_col      VARCHAR2(128);
+        l_same     BOOLEAN;
     BEGIN
         WHILE l_key IS NOT NULL LOOP
             g_ctx(l_key) := p_row(l_key);
@@ -408,17 +421,35 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         -- conservan su valor (como en Reports) hasta que value_of vuelve a ejecutarlas.
         IF l_formulas IS NOT NULL THEN
             FOR i IN 0 .. l_formulas.get_size - 1 LOOP
-                g_fresh.DELETE(l_formulas.get_string(i));
+                l_name := l_formulas.get_string(i);
+                l_keys := CASE WHEN has_key(g_formulas, l_name) THEN g_formulas.get_object(l_name).get_array('g') END;
+                l_same := l_keys IS NOT NULL AND g_formula_rows.EXISTS(l_name) AND NOT g_empty.EXISTS(p_query);
+                IF l_same THEN
+                    FOR j IN 0 .. l_keys.get_size - 1 LOOP
+                        l_col := l_keys.get_string(j);
+                        IF NOT p_row.EXISTS(l_col) OR NOT g_formula_rows(l_name).EXISTS(l_col) THEN
+                            l_same := FALSE;
+                            EXIT;
+                        END IF;
+                        IF NOT (value_is_null(p_row(l_col)) AND value_is_null(g_formula_rows(l_name)(l_col)))
+                           AND NOT compare(p_row(l_col), g_formula_rows(l_name)(l_col), 'eq') THEN
+                            l_same := FALSE;
+                            EXIT;
+                        END IF;
+                    END LOOP;
+                END IF;
+                IF NOT l_same THEN g_fresh.DELETE(l_name); END IF;
             END LOOP;
         END IF;
     END remember;
 
     -- Como Reports: al leer una fila se calculan las fórmulas de su grupo (en ese orden).
-    PROCEDURE on_row(p_query IN VARCHAR2, p_row IN OUT NOCOPY t_value_map) IS
+    PROCEDURE on_row(p_query IN VARCHAR2, p_row IN OUT NOCOPY t_value_map,
+                     p_remember IN BOOLEAN DEFAULT TRUE) IS
         l_formulas JSON_ARRAY_T := query_list(p_query, 'formulas');
     BEGIN
         g_empty.DELETE(p_query);
-        remember(p_query, p_row);
+        IF p_remember THEN remember(p_query, p_row); END IF;
         IF l_formulas IS NOT NULL THEN
             FOR i IN 0 .. l_formulas.get_size - 1 LOOP
                 p_row(l_formulas.get_string(i)) := value_of(l_formulas.get_string(i));
@@ -880,6 +911,9 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         l_n       NUMBER;
         l_d       DATE;
         l_t       VARCHAR2(4000);
+        l_keys    JSON_ARRAY_T;
+        l_col     VARCHAR2(128);
+        l_scope   t_value_map;
     BEGIN
         l.kind := NVL(l_formula.get_string('t'), 'T');
         IF l_formula.get_string('q') IS NOT NULL AND g_empty.EXISTS(l_formula.get_string('q')) THEN
@@ -891,6 +925,8 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         l_call := 'BEGIN :r := ' || g_package || '.'
                   || DBMS_ASSERT.SIMPLE_SQL_NAME(l_formula.get_string('f')) || '; END;';
         g_busy(p_name) := TRUE;
+        g_formula_calls := g_formula_calls + 1;
+        progress('formula ' || p_name || ' eval ' || g_formula_calls);
         BEGIN
             IF l.kind = 'N' THEN
                 EXECUTE IMMEDIATE l_call USING OUT l_n;
@@ -919,6 +955,14 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         l.n := l_n; l.d := l_d; l.t := l_t;
         g_ctx(p_name) := l;
         g_fresh(p_name) := TRUE;
+        l_keys := l_formula.get_array('g');
+        IF l_keys IS NOT NULL THEN
+            FOR i IN 0 .. l_keys.get_size - 1 LOOP
+                l_col := l_keys.get_string(i);
+                IF g_row.EXISTS(l_col) THEN l_scope(l_col) := g_row(l_col); END IF;
+            END LOOP;
+            g_formula_rows(p_name) := l_scope;
+        END IF;
         RETURN l;
     END eval_formula;
 
@@ -975,6 +1019,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         l_row    t_value_map := g_row;
         l_ctx    t_value_map := g_ctx;
         l_fresh  t_flag_map  := g_fresh;
+        l_formula_rows t_formula_rows := g_formula_rows;
         l_cursor INTEGER;
         l_desc   DBMS_SQL.DESC_TAB3;
         l_count  INTEGER;
@@ -1029,11 +1074,11 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             END LOOP;
         END LOOP;
         DBMS_SQL.CLOSE_CURSOR(l_cursor);
-        g_row := l_row; g_ctx := l_ctx; g_fresh := l_fresh;
+        g_row := l_row; g_ctx := l_ctx; g_fresh := l_fresh; g_formula_rows := l_formula_rows;
     EXCEPTION
         WHEN OTHERS THEN
             IF DBMS_SQL.IS_OPEN(l_cursor) THEN DBMS_SQL.CLOSE_CURSOR(l_cursor); END IF;
-            g_row := l_row; g_ctx := l_ctx; g_fresh := l_fresh;
+            g_row := l_row; g_ctx := l_ctx; g_fresh := l_fresh; g_formula_rows := l_formula_rows;
             RAISE;
     END build_scoped;
 
@@ -1051,6 +1096,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         l_row    t_value_map := g_row;
         l_ctx    t_value_map := g_ctx;
         l_fresh  t_flag_map  := g_fresh;
+        l_formula_rows t_formula_rows := g_formula_rows;
         l_cursor INTEGER;
         l_desc   DBMS_SQL.DESC_TAB3;
         l_count  INTEGER;
@@ -1097,7 +1143,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             END IF;
         END LOOP;
         DBMS_SQL.CLOSE_CURSOR(l_cursor);
-        g_row := l_row; g_ctx := l_ctx; g_fresh := l_fresh;
+        g_row := l_row; g_ctx := l_ctx; g_fresh := l_fresh; g_formula_rows := l_formula_rows;
         l_result := accumulated(l_fn, l_total, l_rows, l_result);
         IF l_ckey IS NOT NULL THEN
             g_sumcache(l_ckey) := l_result;
@@ -1106,7 +1152,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     EXCEPTION
         WHEN OTHERS THEN
             IF DBMS_SQL.IS_OPEN(l_cursor) THEN DBMS_SQL.CLOSE_CURSOR(l_cursor); END IF;
-            g_row := l_row; g_ctx := l_ctx; g_fresh := l_fresh;
+            g_row := l_row; g_ctx := l_ctx; g_fresh := l_fresh; g_formula_rows := l_formula_rows;
             RAISE;
     END summary;
 
@@ -1624,7 +1670,9 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     -- Una columna puede paginar sobre hojas que otra columna ya creó.
     -- Nunca anexar una hoja nueva si la siguiente ya existe.
     PROCEDURE next_flow_page IS
-        l_next PLS_INTEGER := rpt_pdf.current_page + 1;
+        l_next  PLS_INTEGER := rpt_pdf.current_page + 1;
+        l_table JSON_OBJECT_T := g_repeat_table;
+        l_rows  JSON_ARRAY_T := g_repeat_rows;
     BEGIN
         IF l_next <= rpt_pdf.page_count THEN
             rpt_pdf.set_page(l_next);
@@ -1632,6 +1680,15 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             rpt_pdf.new_page;
         END IF;
         g_y := g_top;
+        IF l_rows IS NOT NULL AND l_rows.get_size > 0 THEN
+            -- Cierre de grupo partido: la hoja nueva repite los títulos GROUP_REPEAT del grupo.
+            -- Se desactiva mientras tanto para no repetirlos otra vez si ellos mismos saltan.
+            g_repeat_table := NULL;
+            g_repeat_rows := NULL;
+            draw_rows(l_table, l_rows);
+            g_repeat_table := l_table;
+            g_repeat_rows := l_rows;
+        END IF;
     END next_flow_page;
 
     PROCEDURE ensure(p_height IN NUMBER) IS
@@ -1720,10 +1777,23 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         l_cell    JSON_OBJECT_T;
         l_cells   JSON_ARRAY_T;
         l_unused  NUMBER;
+        l_keep_h  NUMBER;
     BEGIN
         IF p_rows IS NULL THEN RETURN; END IF;
         measure_rows(p_table, p_rows, l_heights, l_total);
         WHILE l_first < p_rows.get_size LOOP
+            -- {{KEEP}} ... {{KEEP_END}} entre filas: 'kr' = filas que van juntas. Si no caben
+            -- en lo que queda de la hoja pero sí en una hoja vacía, salta de página antes.
+            l_row := TREAT(p_rows.get(l_first) AS JSON_OBJECT_T);
+            IF p_flow AND l_row.has('kr') THEN
+                l_keep_h := 0;
+                FOR i IN l_first .. LEAST(l_first + l_row.get_number('kr') - 1, p_rows.get_size - 1) LOOP
+                    l_keep_h := l_keep_h + l_heights(i);
+                END LOOP;
+                IF l_keep_h <= g_limit - g_top THEN
+                    ensure(l_keep_h);
+                END IF;
+            END IF;
             l_last := l_first;
             l_scan := l_first;
             WHILE l_scan <= l_last LOOP
@@ -1857,6 +1927,37 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         RETURN TRUE;
     END visible_row;
 
+    -- Títulos {{GROUP_REPEAT}} ('gr') de los grupos que contienen al que cierra (sus claves son
+    -- un prefijo de las del cierre): lo único que se repite arriba de una hoja con solo el cierre.
+    FUNCTION close_titles(p_rows IN JSON_ARRAY_T, p_keys IN JSON_ARRAY_T) RETURN JSON_ARRAY_T IS
+        l_result JSON_ARRAY_T := JSON_ARRAY_T();
+        l_row    JSON_OBJECT_T;
+        l_keys   JSON_ARRAY_T;
+        l_inside BOOLEAN;
+    BEGIN
+        IF p_rows IS NULL OR p_keys IS NULL THEN
+            RETURN l_result;
+        END IF;
+        FOR i IN 0 .. p_rows.get_size - 1 LOOP
+            l_row := TREAT(p_rows.get(i) AS JSON_OBJECT_T);
+            CONTINUE WHEN NOT l_row.has('gr') OR NOT l_row.has('g');
+            l_keys := l_row.get_array('g');
+            l_inside := l_keys.get_size <= p_keys.get_size;
+            IF l_inside THEN
+                FOR k IN 0 .. l_keys.get_size - 1 LOOP
+                    IF UPPER(l_keys.get_string(k)) <> UPPER(p_keys.get_string(k)) THEN
+                        l_inside := FALSE;
+                        EXIT;
+                    END IF;
+                END LOOP;
+            END IF;
+            IF l_inside THEN
+                l_result.append(l_row);
+            END IF;
+        END LOOP;
+        RETURN l_result;
+    END close_titles;
+
     -- Fila que se repite: si no cabe, salta de página y repite los encabezados.
     PROCEDURE data_row(p_table IN JSON_OBJECT_T, p_row IN JSON_OBJECT_T, p_header IN JSON_ARRAY_T,
                        p_follow_height IN NUMBER DEFAULT 0) IS
@@ -1912,6 +2013,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         l_prev   t_keys;
         l_gkey   VARCHAR2(4000);
         l_accs   t_accs;
+        l_saved_accs t_accs;
         l_names  JSON_KEY_LIST;
         l_def    JSON_OBJECT_T;
         l_new    BOOLEAN;
@@ -1968,6 +2070,20 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             END LOOP;
         END add_total;
 
+        -- Publica los acumulados de ESTA fila antes de calcular las fórmulas que los leen.
+        PROCEDURE advance_running IS
+        BEGIN
+            FOR i IN 1 .. l_accs.COUNT LOOP
+                l_gkey := group_key(g_row, l_accs(i).keys);
+                IF l_accs(i).each OR l_accs(i).rows IS NULL OR NVL(l_gkey, CHR(0)) <> NVL(l_accs(i).prev, CHR(0)) THEN
+                    l_accs(i).total := 0; l_accs(i).rows := 0; l_accs(i).result := NULL;
+                END IF;
+                l_accs(i).prev := l_gkey;
+                accumulate(l_accs(i).fn, value_of(l_accs(i).source), l_accs(i).total, l_accs(i).rows, l_accs(i).result);
+                g_row(l_accs(i).name) := accumulated(l_accs(i).fn, l_accs(i).total, l_accs(i).rows, l_accs(i).result);
+            END LOOP;
+        END advance_running;
+
         PROCEDURE take_row IS
             l_holder JSON_KEY_LIST;
             l_footer_def JSON_OBJECT_T;
@@ -1980,15 +2096,6 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                     END IF;
                 END LOOP;
             END IF;
-            FOR i IN 1 .. l_accs.COUNT LOOP
-                l_gkey := group_key(g_row, l_accs(i).keys);
-                IF l_accs(i).each OR l_accs(i).rows IS NULL OR NVL(l_gkey, CHR(0)) <> NVL(l_accs(i).prev, CHR(0)) THEN
-                    l_accs(i).total := 0; l_accs(i).rows := 0; l_accs(i).result := NULL;
-                END IF;
-                l_accs(i).prev := l_gkey;
-                accumulate(l_accs(i).fn, value_of(l_accs(i).source), l_accs(i).total, l_accs(i).rows, l_accs(i).result);
-                g_row(l_accs(i).name) := accumulated(l_accs(i).fn, l_accs(i).total, l_accs(i).rows, l_accs(i).result);
-            END LOOP;
             FOR i IN 0 .. l_sums.get_size - 1 LOOP
                 l_key := UPPER(l_sums.get_string(i));
                 IF g_sums.EXISTS(l_key) AND g_row.EXISTS(l_key) THEN
@@ -2108,8 +2215,15 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                 progress('lee ' || l_query || ' fila ' || l_fetched);
             END IF;
             CONTINUE WHEN NOT inherit_links(l_query, g_row);
-            on_row(l_query, g_row);
-            CONTINUE WHEN NOT matches_rdf_row(l_query);
+            g_empty.DELETE(l_query);
+            remember(l_query, g_row);
+            l_saved_accs := l_accs;
+            advance_running;
+            on_row(l_query, g_row, p_remember => FALSE);
+            IF NOT matches_rdf_row(l_query) THEN
+                l_accs := l_saved_accs;        -- una fila rechazada no contribuye al acumulado
+                CONTINUE;
+            END IF;
             take_row;
             IF l_gt_rules IS NOT NULL THEN
                 FOR i IN 0 .. l_gt_rules.get_size - 1 LOOP
@@ -2364,7 +2478,15 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                             END LOOP;
                             -- Los totales cierran el detalle en su posición normal. GROUP_BOTTOM
                             -- solo desplaza las filas marcadas de la tabla siguiente.
+                            -- Si el cierre salta de hoja, la nueva repite solo los títulos GROUP_REPEAT.
+                            g_repeat_table := p_table;
+                            g_repeat_rows := close_titles(l_page_header, l_gfooter_def.get_array('g'));
                             draw_rows(p_table, l_gfooter_def.get_array('rs'));
+                            -- Párrafos y tablas que en el Word siguen a la tabla de datos: también
+                            -- son del cierre del grupo y se dibujan con los datos de este grupo.
+                            IF l_gfooter_def.has('bl') THEN
+                                blocks(l_gfooter_def.get_array('bl'), TRUE);
+                            END IF;
                             IF l_gfooter IS NOT NULL AND f = 0 THEN
                                 IF l_before_bottom IS NOT NULL THEN
                                     draw_rows(l_before_bottom, l_before_bottom.get_array('rs'));
@@ -2382,6 +2504,8 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                                     draw_rows(l_gbottom, l_gbottom.get_array('rs'), FALSE);
                                 END IF;
                             END IF;
+                            g_repeat_table := NULL;
+                            g_repeat_rows := NULL;
                             g_sums := l_totals;
                         END IF;
                     END LOOP;
@@ -2575,6 +2699,10 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         g_row.DELETE;
         g_ctx.DELETE;
         g_fresh.DELETE;
+        g_repeat_table := NULL;           -- por si una ejecución anterior terminó con error
+        g_repeat_rows := NULL;
+        g_formula_rows.DELETE;
+        g_formula_calls := 0;
         g_busy.DELETE;
         g_sumcache.DELETE;
         g_owner.DELETE;

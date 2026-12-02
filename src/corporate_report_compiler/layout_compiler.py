@@ -344,6 +344,11 @@ def load_layout_project(path: Path, diagnostics: Diagnostics) -> tuple[LayoutPro
                            if block.get("k") == "P" and paragraph_text(block) == anchor.strip()]
                 if len(matches) != 1:
                     diagnostics.error("LAYOUT-PROJECT-061", f"bottom_anchor {anchor!r} debe identificar un único párrafo.")
+                elif body[matches[0]].get("group_only"):
+                    diagnostics.error(
+                        "LAYOUT-PROJECT-061",
+                        f"bottom_anchor {anchor!r} está en el cierre de un grupo (después de una tabla con GROUP_END).",
+                        suggestion="Use {{REPORT_BOTTOM}} en el Word: ahí termina el contenido que se repite con el grupo.")
                 else:
                     start = matches[0]
         if start is not None:
@@ -383,6 +388,11 @@ def load_layout_project(path: Path, diagnostics: Diagnostics) -> tuple[LayoutPro
                 "LAYOUT-PROJECT-042",
                 f"{{{{FIELD:{name}}}}} no es un parámetro ni una constante; use FIELD:CONSULTA.COLUMNA para datos.",
             )
+        text_parameters = {p["name"] for p in parameters if p["type"] == "VARCHAR2"}
+        for _section, _index, conditions in _conditional_rows(template.layout):
+            for _row, (name, _value) in conditions:
+                if name not in text_parameters:
+                    diagnostics.error("LAYOUT-ROW-IF-003", f"ROW_IF requiere un parámetro VARCHAR2 declarado en el proyecto: {name}.")
     if diagnostics.has_errors or report_id is None or template_path is None or package is None:
         return None, template
     return LayoutProject(path, report_id, template_path, title, file_name, package, parameters, queries, constants,
@@ -659,12 +669,24 @@ def _layout_sql_json(value: Any, depth: int = 0) -> str:
     return "{\n" + ",\n".join(items) + "\n" + margin + "}"
 
 
+def _conditional_rows(layout: dict[str, Any]):
+    for section in ("body", "bottom"):
+        for index, block in enumerate(layout.get(section, [])):
+            if block.get("k") != "G" or block.get("bottom_only"):
+                continue
+            conditions = [(row_index, row["row_if"]) for row_index, row in enumerate(block["rs"])
+                          if "row_if" in row]
+            if conditions:
+                yield section, index, conditions
+
+
 def build_package(definition: dict[str, Any]) -> str:
     from .emitter import compact_json
 
     report = definition["report"]
     package = report["package"].lower()
     parameters = definition["parameters"]
+    conditional_rows = list(_conditional_rows(definition["layout"]))
     signature = ",\n".join(
         f"        {_param_name(p['name'])} IN {p['type']}"
         + (f" DEFAULT {_parameter_default_expression(p)}" if "default" in p else "")
@@ -724,6 +746,8 @@ def build_package(definition: dict[str, Any]) -> str:
         "        l_binds   JSON_ARRAY_T;",
         *(["        l_names   JSON_ARRAY_T;"]
           if any(q.get("columns") for q in definition["queries"].values()) else []),
+        *(["        l_layout  JSON_OBJECT_T;", "        l_blocks  JSON_ARRAY_T;",
+           "        l_table   JSON_OBJECT_T;", "        l_rows    JSON_ARRAY_T;"] if conditional_rows else []),
         "    BEGIN",
     ]
     for p in parameters:
@@ -761,16 +785,32 @@ def build_package(definition: dict[str, Any]) -> str:
     for name, value in sorted(definition["constants"].items()):
         lines.append(f"        l_values.put('{name}', {_literal(value)});")
     binds = []
+    bind_values = {}
     for p in parameters:
         function = {"VARCHAR2": "bind_text", "NUMBER": "bind_number", "DATE": "bind_date"}[p["type"]]
         value = _param_name(p['name'])
         if "default" in p and p.get("default_source") != "rdf":
             value = f"NVL({value}, {_parameter_default_expression(p)})"
         binds.append(f"rpt_layout.{function}('{p['name']}', {value})")
+        bind_values[p["name"]] = value
+    if conditional_rows:
+        lines += ["        -- ROW_IF: se retira la fila completa cuando su condición no se cumple.",
+                  "        l_layout := JSON_OBJECT_T.parse(layout);"]
+        for section, index, conditions in conditional_rows:
+            lines += [f"        l_blocks := l_layout.get_array('{section}');",
+                      f"        l_table := TREAT(l_blocks.get({index}) AS JSON_OBJECT_T);",
+                      "        l_rows := l_table.get_array('rs');"]
+            for row, (name, expected) in reversed(conditions):
+                value = bind_values[name]
+                lines += [f"        IF {value} IS NULL OR {value} <> {_scalar_literal(expected)} THEN",
+                          f"            l_rows.remove({row});", "        END IF;"]
+            lines += ["        l_table.put('rs', l_rows);",
+                      f"        l_blocks.put({index}, l_table, TRUE);",
+                      f"        l_layout.put('{section}', l_blocks);"]
     bind_list = ",\n                ".join(binds)
     lines += [
         "        RETURN rpt_layout.render(",
-        "            p_layout  => layout,",
+        "            p_layout  => " + ("l_layout.to_clob," if conditional_rows else "layout,"),
         "            p_queries => l_queries.to_clob,",
         "            p_values  => l_values.to_clob,",
         "            p_binds   => rpt_layout.t_binds(" + (f"\n                {bind_list}\n            " if binds else "") + ")"

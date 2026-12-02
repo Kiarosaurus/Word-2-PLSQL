@@ -21,6 +21,7 @@ from corporate_report_compiler.layout_reader import read_layout_template
 from corporate_report_compiler.reports_convert import convert_unit, plan_conversion
 from corporate_report_compiler.reports_model import (
     ReportsColumn,
+    ReportsModel,
     _configured_rwconverter_batch,
     _report_mask,
     _rwconverter_environment,
@@ -319,6 +320,21 @@ end;</textSource></function>
 
 
 class ReportsConvertTests(unittest.TestCase):
+    def test_non_detail_formulas_keep_all_parent_group_keys(self) -> None:
+        model = ReportsModel("GROUPS")
+        model.group_order["Q"] = ["G_YEAR", "G_MONTH", "G_DETAIL"]
+        model.groups.update({"G_YEAR": ["YR"], "G_MONTH": ["MO"], "G_DETAIL": ["SEQ"]})
+        for name, group in [("YR", "G_YEAR"), ("MO", "G_MONTH"), ("SEQ", "G_DETAIL")]:
+            model.columns[name] = ReportsColumn(name, "Q", group, "column")
+        for name, group, source in [("CF_MONTH", "G_MONTH", "MO"), ("CF_ROW", "G_DETAIL", "SEQ")]:
+            unit = name.lower()
+            model.columns[name] = ReportsColumn(name, "Q", group, "formula", unit=unit)
+            model.program_units[unit] = f"function {unit} return varchar2 is begin return :{source}; end;"
+        model.queries["Q"] = {"sql": "select 1 YR, '01' MO, 1 SEQ from dual", "columns": ["YR", "MO", "SEQ"]}
+        plan = plan_conversion(model, {"CF_MONTH", "CF_ROW"})
+        self.assertEqual(plan.formulas["CF_MONTH"]["g"], ["YR", "MO"])
+        self.assertNotIn("g", plan.formulas["CF_ROW"])
+
     def setUp(self) -> None:
         self.model = load_reports_model(FIXTURE, Diagnostics())
 
@@ -670,6 +686,51 @@ class ReportsTitleTests(unittest.TestCase):
 
 
 class LayoutEngineStaticTests(unittest.TestCase):
+    def test_draw_rows_keeps_kr_rows_together_before_drawing(self) -> None:
+        body = (Path(__file__).resolve().parents[1] / "sql/modo_layout/rpt_layout.pkb").read_text(encoding="utf-8")
+        draw = body[body.index("p_flow IN BOOLEAN DEFAULT TRUE) IS"):body.index("END draw_rows;")]
+        keep = draw.index("l_row.has('kr')")
+        self.assertLess(keep, draw.index("table_row(p_table, plain_row(l_row)"))
+        self.assertIn("IF l_keep_h <= g_limit - g_top THEN", draw)
+        self.assertIn("ensure(l_keep_h);", draw)
+
+    def test_group_close_page_break_repeats_only_group_repeat_titles(self) -> None:
+        body = (Path(__file__).resolve().parents[1] / "sql/modo_layout/rpt_layout.pkb").read_text(encoding="utf-8")
+        # draw_rows se usa en next_flow_page, antes de su definición.
+        self.assertLess(body.index("PROCEDURE draw_rows(p_table IN JSON_OBJECT_T, p_rows IN JSON_ARRAY_T, "
+                                   "p_flow IN BOOLEAN DEFAULT TRUE);"), body.index("PROCEDURE next_flow_page IS"))
+        page = body[body.index("PROCEDURE next_flow_page IS"):body.index("END next_flow_page;")]
+        self.assertLess(page.index("g_repeat_rows := NULL;"), page.index("draw_rows(l_table, l_rows);"))
+        table = body[body.index("PROCEDURE data_table("):body.index("END data_table;")]
+        start = table.index("g_repeat_rows := close_titles(l_page_header, l_gfooter_def.get_array('g'));")
+        titles = body[body.index("FUNCTION close_titles("):body.index("END close_titles;")]
+        self.assertIn("CONTINUE WHEN NOT l_row.has('gr')", titles)   # solo GROUP_REPEAT, no títulos de columna
+        self.assertLess(start, table.index("draw_rows(p_table, l_gfooter_def.get_array('rs'));"))
+        self.assertLess(table.index("draw_rows(l_gbottom, l_gbottom.get_array('rs'), FALSE);"),
+                        table.index("g_repeat_rows := NULL;", start))
+        init = body[body.index("g_fresh.DELETE;"):]
+        self.assertLess(init.index("g_repeat_rows := NULL;"), init.index("g_formula_calls := 0;"))
+
+    def test_group_close_draws_the_blocks_that_follow_the_table(self) -> None:
+        body = (Path(__file__).resolve().parents[1] / "sql/modo_layout/rpt_layout.pkb").read_text(encoding="utf-8")
+        # blocks se usa dentro de data_table, antes de su definición: necesita declaración previa.
+        self.assertLess(body.index("PROCEDURE blocks(p_blocks IN JSON_ARRAY_T, p_flow IN BOOLEAN);"),
+                        body.index("PROCEDURE data_table("))
+        table = body[body.index("PROCEDURE data_table("):body.index("END data_table;")]
+        rows = table.index("draw_rows(p_table, l_gfooter_def.get_array('rs'));")
+        section = table.index("blocks(l_gfooter_def.get_array('bl'), TRUE);")
+        self.assertLess(rows, section)
+        self.assertLess(section, table.index("draw_rows(l_gbottom, l_gbottom.get_array('rs'), FALSE);"))
+
+    def test_running_totals_are_available_before_eager_row_formulas(self) -> None:
+        body = (Path(__file__).resolve().parents[1] / "sql/modo_layout/rpt_layout.pkb").read_text(encoding="utf-8")
+        table = body[body.index("PROCEDURE data_table("):body.index("END data_table;")]
+        scan = table[table.index("WHILE DBMS_SQL.FETCH_ROWS(l_cursor) > 0 LOOP"):]
+        self.assertLess(scan.index("remember(l_query, g_row);"), scan.index("advance_running;"))
+        self.assertLess(scan.index("advance_running;"), scan.index("on_row(l_query, g_row, p_remember => FALSE);"))
+        self.assertIn("l_accs := l_saved_accs;", scan)
+        self.assertNotIn("accumulate(", table[table.index("PROCEDURE take_row IS"):table.index("END take_row;")])
+
     def test_scalar_row_formulas_load_their_row_before_measurement_and_drawing(self) -> None:
         body = (Path(__file__).resolve().parents[1] / "sql/modo_layout/rpt_layout.pkb").read_text(encoding="utf-8")
         resolver = body[body.index("FUNCTION resolve("):body.index("END resolve;")]

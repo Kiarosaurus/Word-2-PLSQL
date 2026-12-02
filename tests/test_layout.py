@@ -552,13 +552,102 @@ class LayoutReaderTests(unittest.TestCase):
         self.assertIsNone(template)
         self.assertIn("LAYOUT-KEEP-003", codes(diagnostics))
 
+        # En una tabla de datos la marca no se admite (el bloque no puede contener la tabla).
         document = base_document()
-        data_table(document, ["{{COLUMN:Q.A}}"])
-        static = tool.new_table(document, 1, [100])
-        tool.text_cell(static.rows[0].cells[0], "{{KEEP}}Firma")
+        data_table(document, ["{{KEEP}}{{COLUMN:Q.A}}{{KEEP_END}}"])
         template, diagnostics = self.read(document)
         self.assertIsNone(template)
         self.assertIn("LAYOUT-KEEP-001", codes(diagnostics))
+
+    def test_keep_markers_inside_static_table_cells_mark_the_whole_table(self) -> None:
+        document = base_document()
+        data_table(document, ["{{COLUMN:Q.A}}"])
+        document.add_paragraph("Antes")
+        firmas = tool.new_table(document, 2, [50, 50])
+        tool.text_cell(firmas.rows[0].cells[0], "Firma{{KEEP}}")
+        tool.text_cell(firmas.rows[0].cells[1], "Firma 2")
+        tool.text_cell(firmas.rows[1].cells[0], "Cargo")
+        tool.text_cell(firmas.rows[1].cells[1], "Cargo 2")
+        # Párrafo propio de la celda con solo la marca: se quita, la celda conserva su texto.
+        firmas.rows[1].cells[1].add_paragraph("{{KEEP_END}}")
+        document.add_paragraph("Después")
+        template, diagnostics = self.read(document)
+        self.assertIsNotNone(template, diagnostics.to_dict())
+        body = template.layout["body"]
+        table = next(block for block in body if block["k"] == "G")
+        self.assertEqual(table.get("kg"), 1)
+        self.assertNotIn("_ks", str(body))
+        self.assertNotIn("_ke", str(body))
+        self.assertNotIn("_ko", str(body))
+        self.assertNotIn("KEEP", str(body))
+        cell = table["rs"][1]["cs"][1]
+        self.assertEqual(len(cell["ps"]), 1)
+        self.assertEqual(cell["ps"][0]["ln"][0][0]["t"], "Cargo 2")
+
+    def test_keep_paragraph_can_close_inside_a_later_table_cell(self) -> None:
+        document = base_document()
+        data_table(document, ["{{COLUMN:Q.A}}"])
+        document.add_paragraph("{{KEEP}}")
+        document.add_paragraph("Título")
+        static = tool.new_table(document, 1, [100])
+        tool.text_cell(static.rows[0].cells[0], "{{KEEP_END}}")
+        document.add_paragraph("Después")
+        template, diagnostics = self.read(document)
+        self.assertIsNotNone(template, diagnostics.to_dict())
+        body = template.layout["body"]
+        start = next(i for i, b in enumerate(body) if b.get("kg"))
+        self.assertEqual(body[start]["kg"], 2)
+        self.assertEqual(body[start + 1]["k"], "G")
+        # Celda que solo tenía la marca: se conserva vacía (la celda necesita un párrafo).
+        self.assertEqual(len(body[start + 1]["rs"][0]["cs"][0]["ps"]), 1)
+
+    def test_keep_rows_inside_a_data_table_group_footer(self) -> None:
+        document = base_document()
+        table = tool.new_table(document, 8, [50, 50])
+        tool.text_cell(table.rows[0].cells[0], "{{GROUP:Q.MES}}")
+        tool.text_cell(table.rows[1].cells[0], "{{COLUMN:Q.A}}")
+        tool.text_cell(table.rows[2].cells[0], "{{GROUP_END:Q.MES}}")
+        tool.text_cell(table.rows[2].cells[1], "{{SUM:Q.A}}")
+        tool.text_cell(table.rows[3].cells[0], "{{KEEP}}")            # fila solo con la marca
+        tool.text_cell(table.rows[4].cells[0], "Firma 1")
+        tool.text_cell(table.rows[5].cells[0], "Cargo 1")
+        tool.text_cell(table.rows[6].cells[0], "Fecha{{KEEP_END}}")   # la marca junto a texto
+        tool.text_cell(table.rows[7].cells[0], "Fin del grupo")
+        template, diagnostics = self.read(document)
+        self.assertIsNotNone(template, diagnostics.to_dict())
+        block = next(b for b in template.layout["body"] if b["k"] == "D")
+        rows = block["gf"]["rs"]
+        texts = [rows[i]["cs"][0]["ps"][0]["ln"][0][0]["t"] if rows[i]["cs"][0]["ps"][0]["ln"][0] else ""
+                 for i in range(len(rows))]
+        self.assertEqual(texts, ["", "Firma 1", "Cargo 1", "Fecha", "Fin del grupo"])
+        self.assertEqual([row.get("kr") for row in rows], [None, 3, None, None, None])
+        self.assertNotIn("_k", json.dumps(template.layout))
+        self.assertNotIn("KEEP", json.dumps(template.layout))
+
+    def test_keep_rows_must_open_and_close_in_the_same_table_section(self) -> None:
+        document = base_document()
+        table = tool.new_table(document, 3, [50, 50])
+        tool.text_cell(table.rows[0].cells[0], "Título{{KEEP}}")      # encabezado
+        tool.text_cell(table.rows[1].cells[0], "{{COLUMN:Q.A}}")
+        tool.text_cell(table.rows[2].cells[0], "Total{{KEEP_END}}")   # pie
+        template, diagnostics = self.read(document)
+        self.assertIsNone(template)
+        self.assertIn("LAYOUT-KEEP-002", codes(diagnostics))
+
+    def test_single_brace_marker_is_reported_with_its_fix(self) -> None:
+        document = base_document()
+        data_table(document, ["{{COLUMN:Q.A}}"])
+        document.add_paragraph("{KEEP}")
+        document.add_paragraph("Texto {no es marcador}")
+        static = tool.new_table(document, 1, [100])
+        tool.text_cell(static.rows[0].cells[0], "{KEEP_END}")
+        template, diagnostics = self.read(document)
+        self.assertIsNone(template)
+        found = [item for item in diagnostics.items if item.code == "LAYOUT-TOKEN-011"]
+        self.assertEqual(len(found), 2, diagnostics.to_dict())
+        fixes = {issue["written"]: issue["fix"] for issue in diagnostics.marker_issues
+                 if issue["code"] == "LAYOUT-TOKEN-011"}
+        self.assertEqual(fixes, {"{KEEP}": "{{KEEP}}", "{KEEP_END}": "{{KEEP_END}}"})
 
     @private_project_test
     def test_group_marker_resolves_reports_field_name(self) -> None:
@@ -664,8 +753,163 @@ class LayoutReaderTests(unittest.TestCase):
         self.assertIsNotNone(template, diagnostics.to_dict())
         detail_block = next(block for block in template.layout["body"] if block["k"] == "D")
         self.assertNotIn("bottom", detail_block["gf"])
-        self.assertEqual(template.layout["body"][-1]["k"], "G")
-        self.assertNotIn("group_only", template.layout["body"][-1])
+        self.assertNotIn("tb", detail_block["gf"])
+        # Sin GROUP_BOTTOM no va al pie de la hoja: sigue al cierre del grupo, en el flujo.
+        self.assertEqual([block["k"] for block in detail_block["gf"]["bl"]], ["G"])
+        self.assertTrue(template.layout["body"][-1].get("group_only"))
+
+    def group_section_document(self, *, report_close: bool = False, report_bottom: bool = False) -> Document:
+        document = base_document()
+        detail = tool.new_table(document, 3 if report_close else 2, [100])
+        tool.text_cell(detail.rows[0].cells[0], "{{COLUMN:Q.A}}")
+        if report_close:
+            tool.text_cell(detail.rows[1].cells[0], "{{GROUP_END_N1:Q.MES}}Total mes")
+            tool.text_cell(detail.rows[2].cells[0], "{{GROUP_END_N2:Q.MES}}Total general")
+        else:
+            tool.text_cell(detail.rows[1].cells[0], "{{GROUP_END:Q.MES}}Total mes")
+        document.add_paragraph("")
+        document.add_paragraph("{{KEEP}}")
+        document.add_paragraph("Firmas del mes")
+        signatures = tool.new_table(document, 1, [100])
+        tool.text_cell(signatures.rows[0].cells[0], "Firma{{KEEP_END}}")
+        if report_bottom:
+            document.add_paragraph("{{REPORT_BOTTOM}}Pie final")
+        return document
+
+    def test_content_after_a_group_close_repeats_with_each_group(self) -> None:
+        template, diagnostics = self.read(self.group_section_document())
+        self.assertIsNotNone(template, diagnostics.to_dict())
+        body = template.layout["body"]
+        detail = next(block for block in body if block["k"] == "D")
+        section = detail["gf"]["bl"]
+        self.assertEqual([block["k"] for block in section], ["P", "P", "G"])
+        self.assertEqual(section[1].get("kg"), 2)                    # KEEP sigue valiendo dentro
+        self.assertTrue(all(block.get("group_only") for block in body[body.index(detail) + 1:]
+                            if block["k"] != "P" or any(block["ln"][0])))
+        self.assertNotIn("group_only", json.dumps(section))
+        self.assertNotIn("_rc", json.dumps(template.layout))
+
+    def test_report_close_and_report_bottom_end_the_group_section(self) -> None:
+        template, diagnostics = self.read(self.group_section_document(report_close=True))
+        self.assertIsNotNone(template, diagnostics.to_dict())
+        detail = next(block for block in template.layout["body"] if block["k"] == "D")
+        self.assertNotIn("bl", json.dumps(detail))
+        self.assertFalse(any(block.get("group_only") for block in template.layout["body"]))
+
+        template, diagnostics = self.read(self.group_section_document(report_bottom=True))
+        self.assertIsNotNone(template, diagnostics.to_dict())
+        body = template.layout["body"]
+        detail = next(block for block in body if block["k"] == "D")
+        self.assertEqual([block["k"] for block in detail["gf"]["bl"]], ["P", "P", "G"])
+        self.assertFalse(body[-1].get("group_only"))
+        self.assertTrue(body[-1].get("rb"))
+
+    def test_group_bottom_admits_content_before_it_but_not_after(self) -> None:
+        def document_with(after: bool) -> Document:
+            document = base_document()
+            detail = tool.new_table(document, 2, [100])
+            tool.text_cell(detail.rows[0].cells[0], "{{COLUMN:Q.A}}")
+            tool.text_cell(detail.rows[1].cells[0], "{{GROUP_END:Q.A}}Total")
+            document.add_paragraph("Observaciones del grupo")
+            closing = tool.new_table(document, 1, [100])
+            tool.text_cell(closing.rows[0].cells[0], "{{GROUP_BOTTOM:Q.A}}Firma")
+            if after:
+                document.add_paragraph("Texto después del pie")
+            return document
+
+        template, diagnostics = self.read(document_with(after=False))
+        self.assertIsNotNone(template, diagnostics.to_dict())
+        detail = next(block for block in template.layout["body"] if block["k"] == "D")
+        self.assertIn("tb", detail["gf"])
+        visible = [block for block in detail["gf"]["bl"] if not block.get("group_only")]
+        self.assertEqual([block["k"] for block in visible], ["P"])
+
+        template, diagnostics = self.read(document_with(after=True))
+        self.assertIsNone(template)
+        self.assertIn("LAYOUT-TABLE-008", codes(diagnostics))
+
+    def test_only_explicit_group_repeat_rows_repeat_over_a_close_only_page(self) -> None:
+        document = base_document()
+        table = tool.new_table(document, 5, [50, 50])
+        tool.text_cell(table.rows[0].cells[0], "{{GROUP_REPEAT:Q.MES}}{{FIELD:Q.TITULO}}")
+        tool.text_cell(table.rows[1].cells[0], "{{GROUP:Q.MES}}Saldo anterior")
+        tool.text_cell(table.rows[2].cells[0], "Día")
+        tool.text_cell(table.rows[3].cells[0], "{{COLUMN:Q.A}}")
+        tool.text_cell(table.rows[4].cells[0], "{{GROUP_END:Q.MES}}Total")
+        template, diagnostics = self.read(document)
+        self.assertIsNotNone(template, diagnostics.to_dict())
+        header = next(block for block in template.layout["body"] if block["k"] == "D")["hd"]
+        self.assertTrue(header[0].get("gr"))                       # el título explícito
+        self.assertEqual([row.get("gr") for row in header[1:]], [None] * (len(header) - 1))
+
+    def test_keep_bottom_is_a_synonym_of_group_bottom(self) -> None:
+        def layout_with(marker: str) -> dict:
+            document = base_document()
+            detail = tool.new_table(document, 2, [100])
+            tool.text_cell(detail.rows[0].cells[0], "{{COLUMN:Q.A}}")
+            tool.text_cell(detail.rows[1].cells[0], "{{GROUP_END:Q.A}}Total")
+            closing = tool.new_table(document, 2, [100])
+            tool.text_cell(closing.rows[0].cells[0], "Lugar y fecha")
+            tool.text_cell(closing.rows[1].cells[0], "{{" + marker + ":Q.A}}Firma")
+            template, diagnostics = self.read(document)
+            self.assertIsNotNone(template, diagnostics.to_dict())
+            return template.layout
+
+        group_bottom, keep_bottom = layout_with("GROUP_BOTTOM"), layout_with("KEEP_BOTTOM")
+        self.assertEqual(keep_bottom, group_bottom)
+        detail = next(block for block in keep_bottom["body"] if block["k"] == "D")
+        self.assertIn("tb", detail["gf"])
+        self.assertNotIn("BOTTOM", json.dumps(keep_bottom))
+
+    def test_group_end_paragraph_ends_the_content_that_repeats_with_the_group(self) -> None:
+        def document_with(end_marker: str | None) -> Document:
+            document = base_document()
+            detail = tool.new_table(document, 2, [100])
+            tool.text_cell(detail.rows[0].cells[0], "{{COLUMN:Q.A}}")
+            tool.text_cell(detail.rows[1].cells[0], "{{GROUP_END_NO_BREAK:Q.MES}}Total mes")
+            document.add_paragraph("Nota de cada mes")
+            if end_marker:
+                document.add_paragraph(end_marker)
+            document.add_paragraph("Firmas una sola vez")
+            return document
+
+        template, diagnostics = self.read(document_with("{{GROUP_END_NO_BREAK:Q.MES}}"))
+        self.assertIsNotNone(template, diagnostics.to_dict())
+        body = template.layout["body"]
+        detail = next(block for block in body if block["k"] == "D")
+        texts = lambda blocks: ["".join(r["t"] for line in b["ln"] for r in line) for b in blocks
+                                if b["k"] == "P" and not b.get("group_only")]
+        self.assertEqual(texts(detail["gf"]["bl"]), ["Nota de cada mes"])
+        self.assertEqual(texts(body), ["Firmas una sola vez"])     # el párrafo de la marca no se imprime
+        self.assertNotIn("_ge", json.dumps(template.layout))
+
+        # Debe ser el mismo marcador de la tabla (tipo y columna).
+        for wrong in ("{{GROUP_END:Q.MES}}", "{{GROUP_END_NO_BREAK:Q.OTRA}}"):
+            template, diagnostics = self.read(document_with(wrong))
+            self.assertIsNone(template)
+            self.assertIn("LAYOUT-TABLE-008", codes(diagnostics))
+
+        # Sin tabla de datos antes no cierra nada.
+        document = base_document()
+        document.add_paragraph("{{GROUP_END:Q.MES}}")
+        data_table(document, ["{{COLUMN:Q.A}}"])
+        template, diagnostics = self.read(document)
+        self.assertIsNone(template)
+        self.assertIn("LAYOUT-TABLE-008", codes(diagnostics))
+
+    def test_group_end_paragraph_allows_content_after_group_bottom(self) -> None:
+        document = base_document()
+        detail = tool.new_table(document, 2, [100])
+        tool.text_cell(detail.rows[0].cells[0], "{{COLUMN:Q.A}}")
+        tool.text_cell(detail.rows[1].cells[0], "{{GROUP_END:Q.A}}Total")
+        closing = tool.new_table(document, 1, [100])
+        tool.text_cell(closing.rows[0].cells[0], "{{KEEP_BOTTOM:Q.A}}Firma")
+        document.add_paragraph("{{GROUP_END:Q.A}}")
+        document.add_paragraph("Resumen final")
+        template, diagnostics = self.read(document)
+        self.assertIsNotNone(template, diagnostics.to_dict())
+        body = template.layout["body"]
+        self.assertTrue(body[-1].get("k") == "P" and not body[-1].get("group_only"))
 
     def test_group_bottom_starts_at_marker_row(self) -> None:
         document = base_document()
@@ -1009,6 +1253,31 @@ class LayoutProjectTests(unittest.TestCase):
         compile_project(self.project, output, process_directory=process_directory)
         for relative in ("apex_process.sql", "rpt_estado_cuenta.sql", "generado/layout.json"):
             self.assertEqual((self.copy / relative).read_bytes(), (DEMO / relative).read_bytes(), relative)
+
+    def test_static_row_conditions_compile_with_null_guard_and_reverse_removal_order(self) -> None:
+        source = self.copy / "estado_cuenta.docx"
+        document = Document(source)
+        table = document.add_table(rows=3, cols=2)
+        table.cell(0, 0).text = "RESULTADO {{ROW_IF:MES='12'}}"
+        table.cell(0, 1).text = "20.00"
+        table.cell(1, 0).text = "RESERVA {{ROW_IF:MES='12'}}"
+        table.cell(1, 1).text = "5.00"
+        table.cell(2, 0).text = "UTILIDAD NETA"
+        save(document, source)
+        self.assertIn("LAYOUT-ROW-IF-003", codes(validate_project(self.project).diagnostics))
+        self.edit(lambda raw: raw["parameters"].append({"name": "MES", "item": "P1_MES", "type": "VARCHAR2"}))
+
+        generated, process_directory = workspace_outputs(self.project)
+        result = compile_project(self.project, generated, process_directory=process_directory)
+        self.assertTrue(result.valid, result.diagnostics.to_dict())
+        rows = next(block["rs"] for block in result.definition["layout"]["body"]
+                    if block["k"] == "G" and any("row_if" in row for row in block["rs"]))
+        self.assertEqual([row.get("row_if") for row in rows], [("MES", "12"), ("MES", "12"), None])
+        self.assertNotIn("{{ROW_IF:", json.dumps(rows))
+        package = (process_directory / "rpt_estado_cuenta.sql").read_text(encoding="utf-8")
+        self.assertEqual(package.count("IF p_mes IS NULL OR p_mes <> '12' THEN"), 2)
+        self.assertLess(package.index("l_rows.remove(1)"), package.index("l_rows.remove(0)"))
+        self.assertIn("p_layout  => l_layout.to_clob,", package)
 
     def test_pdf_is_downloaded_by_default_and_can_open_inline(self) -> None:
         from corporate_report_compiler.apex_guide import process_code

@@ -151,14 +151,16 @@ apex-report-compiler-gui
 
 La creación desde Word/RDF, la actualización del Word, la validación y la compilación se ejecutan en segundo plano. La ventana muestra la operación y los segundos transcurridos; puede moverla o minimizarla mientras espera. Los controles se desactivan hasta recibir el resultado para impedir operaciones simultáneas sobre el mismo proyecto. Si la conversión de Oracle Reports falla o excede su límite, aparece el diagnóstico y los controles vuelven a habilitarse.
 
+Al guardar con «Actualizar Word» o aplicar cambios de Page Items, esquemas y DB links de tablas o funciones (incluida la restauración desde RDF), el programa recompila automáticamente el proyecto. Respeta el modo estricto y la carpeta de salida elegida para ese proyecto; muestra el resultado y actualiza «Copiar código APEX». Si hay errores, muestra los diagnósticos y no genera una salida nueva. Esto actualiza los archivos locales: después debe ejecutar el package actualizado y pegar el proceso donde corresponda en APEX. El botón Compilar sigue disponible para cambios realizados directamente en los archivos fuera del programa.
+
 | Botón | Resultado |
 |---|---|
 | Nuevo proyecto desde DOCX… | Copia el Word a proyectos\<nombre>\ y crea **automáticamente** en generado\ el <nombre>.report.json y el <nombre>.sql, con un filtro opcional por columna. Cada filtro se enlaza a un Page Item PXX_<ALIAS> (o P42_<ALIAS> si indica el número de página) y cada {{FIELD:NOMBRE}} a PXX_<NOMBRE>. Si la carpeta ya existe, pide confirmación y guarda copias .bak (sección 2.2). |
 | Nuevo proyecto desde RDF… | Lee directamente el `.rdf` o `.xml`, crea un Word inicial con orientación, consultas, grupos y totales inferidos, coloca los marcadores `COLUMN`, `SUM`, `FIELD` y `GROUP`, copia el SQL real y deja seleccionado el nuevo proyecto. El Word usa el estilo compacto de los reportes operativos: Arial, encabezado institucional, tablas grises y A4 vertical u horizontal según el RDF. No reemplaza proyectos existentes. |
-| Actualizar Word… | Reemplaza **solo** la plantilla Word del proyecto seleccionado (la anterior queda como .bak) y conserva todo lo ajustado: Page Items, título, constantes, los q_*.sql con el esquema/DB link de sus tablas y las fórmulas corregidas. Si el Word nuevo usa datos que el proyecto no tenía, agrega la consulta (con su SQL de Oracle Reports y el mismo esquema/DB link que ya usan esas tablas), los Page Items de la misma página y las constantes; si tiene errores, no cambia nada. Úselo en vez de «Nuevo proyecto desde DOCX» cuando el proyecto ya existe. |
+| Actualizar Word… | Reemplaza **solo** la plantilla Word del proyecto seleccionado (la anterior queda como .bak) y conserva todo lo ajustado: Page Items, título, constantes, los q_*.sql con el esquema/DB link de sus tablas y las fórmulas corregidas. Si el Word nuevo usa datos que el proyecto no tenía, agrega la consulta (con su SQL de Oracle Reports y el mismo esquema/DB link que ya usan esas tablas), los Page Items de la misma página y las constantes; si tiene errores, no cambia nada. Al terminar, recompila automáticamente. Úselo en vez de «Nuevo proyecto desde DOCX» cuando el proyecto ya existe. |
 | Validar | Revisa DOCX, SQL y proyecto sin escribir archivos y, si es válido, muestra los mismos pasos de APEX que Compilar y activa «Copiar código APEX». Si hay errores (por ejemplo de DB link o entre la plantilla y el .rdf), Validar y Compilar muestran **solo** los errores, en negrita, cada uno con su ubicación y su solución. |
 | Compilar | Genera **automáticamente** apex_process.sql en proyectos\<nombre>\ y template.json y validation.json en generado\, y muestra qué subir a APEX y dónde: el package, la tabla de Page Items con su tipo sugerido, el botón, el proceso y la ruta exacta de apex_process.sql. |
-| Administrar items, tablas y funciones… | Ventana con tres pestañas. **Page Items**: muestra los items del proyecto y su uso; modo «Todos en una página» (escriba el número, por ejemplo 40, y todos los P30_… o PXX_… pasan a P40_…, con vista previa; los de la página 0 no cambian) o modo «Avanzado: uno por uno» (un campo por item). En avanzado también indica los valores iniciales del RDF y los predeterminados del proyecto. **Tablas (FROM)**: lista cada tabla de los FROM/JOIN de las consultas y de las fórmulas de Oracle Reports, cómo está escrita y dónde se usa. Escriba arriba el esquema y el DB link (por ejemplo BDATOS y DL_11G) y pulse «Aplicar» en cada tabla que lo necesite, o «Aplicar a todas»; «Quitar» la deja sin esquema ni DB link. **Funciones**: lista las funciones externas de las consultas y las fórmulas, su forma actual y dónde se usan. Puede aplicar esquema y DB link a una selección o a todas, o restaurar la llamada original del RDF. Las consultas se corrigen en generado\q_*.sql y las fórmulas en generado\codigo_reports\<fórmula>.sql; el RDF no cambia. Después pulse Compilar y vuelva a ejecutar el package en la base. |
+| Administrar items, tablas y funciones… | Ventana con tres pestañas. **Page Items**: muestra los items del proyecto y su uso; modo «Todos en una página» (escriba el número, por ejemplo 40, y todos los P30_… o PXX_… pasan a P40_…, con vista previa; los de la página 0 no cambian) o modo «Avanzado: uno por uno» (un campo por item). En avanzado también indica los valores iniciales del RDF y los predeterminados del proyecto. **Tablas (FROM)**: lista cada tabla de los FROM/JOIN de las consultas y de las fórmulas de Oracle Reports, cómo está escrita y dónde se usa. Escriba arriba el esquema y el DB link (por ejemplo BDATOS y DL_11G) y pulse «Aplicar» en cada tabla que lo necesite, o «Aplicar a todas»; «Quitar» la deja sin esquema ni DB link. **Funciones**: lista las funciones externas de las consultas y las fórmulas, su forma actual y dónde se usan. Puede aplicar esquema y DB link a una selección o a todas, o restaurar la llamada original del RDF. Las consultas se corrigen en generado\q_*.sql y las fórmulas en generado\codigo_reports\<fórmula>.sql; el RDF no cambia. Al aplicar o restaurar, recompila automáticamente; después vuelva a ejecutar el package en la base. |
 
 | Copiar código APEX | Copia al portapapeles el bloque PL/SQL del proceso (el contenido de apex_process.sql), tras Validar o Compilar, y abre la ventana «Dónde pegar el código APEX»: qué debe estar instalado antes, los Page Items, dónde se pega el proceso, cómo probar y qué hacer si falla. Desde esa ventana, el botón «Instrucciones APEX detalladas» abre la guía completa según el modo (simple o layout): dónde se ejecuta cada SQL (SQL Scripts, SQL Developer con F5, SQL*Plus/SQLcl; nunca SQL Commands), qué se instala una sola vez y qué en cada compilación, la Page Global (página 0), cada Page Item con su tipo, el botón, el proceso y las pruebas. |
 | Abrir carpeta de salida | Abre proyectos\<nombre>\, donde está apex_process.sql. |
@@ -719,7 +721,7 @@ Usuario final | Descargar | el package ejecuta las consultas y dibuja el PDF
 | Mostrar solo si hay valores | `{{SHOW_IF:CONSULTA.COL1, CONSULTA.COL2}}` en la fila de detalle o en una fila `{{GROUP:...}}` (columnas de la consulta de la tabla; con el RDF también nombres de campo) | En el detalle: la fila se imprime si alguna de esas columnas es distinta de 0 (y no nula). En un grupo: el grupo se imprime si la SUMA de alguna de esas columnas dentro del grupo es distinta de 0, como el disparador `if :CS_A = 0 and :CS_B = 0 then return (FALSE)` de Reports; si no, desaparecen su encabezado, sus subgrupos, sus filas y sus cierres. Varias marcas SHOW_IF en la misma fila deben cumplirse todas. |
 | Ocultar grupos vacíos | `{{HIDE_EMPTY}}` en una fila `{{GROUP:...}}` | Si al grupo no le queda ninguna fila visible (por SHOW_IF o por las reglas del RDF), no se imprime: ni su encabezado, ni sus subgrupos, ni sus cierres. Se decide grupo por grupo: sin la marca, el grupo se imprime aunque esté vacío. `hide_empty_groups` del `.report.json` hace lo mismo para todos los grupos de la tabla. |
 | Mostrar padres sin hijos | `{{SHOW_EMPTY}}` en la fila `{{GROUP:...}}` de la consulta padre directa del detalle (Data Links; requiere el RDF) | Las filas padre que no tienen filas en la consulta del detalle también se imprimen: su encabezado y su cierre, con totales en 0 |
-| Tabla separada al pie de cada grupo | Marque la fila de totales del detalle con `{{GROUP_END:CONSULTA.COLUMNA}}` y coloque `{{GROUP_BOTTOM:CONSULTA.COLUMNA}}` en la tabla estática siguiente. Con el Modelo de Datos de Oracle Reports puede usar el nombre original, por ejemplo `{{GROUP_BOTTOM:F_tip_com}}` o `{{GROUP_BOTTOM:CS_imp_car}}`. | El compilador infiere el grupo del campo o resumen de Reports. «Totales» y el contenido anterior a `GROUP_BOTTOM` siguen al detalle; solo el contenido desde la marca se coloca lo más abajo posible. En una fila de una sola celda puede poner la marca en su propia línea para separar las líneas de arriba y abajo. Si el bloque inferior no cabe completo, pasa a la página siguiente. Las marcas no se imprimen en el PDF. |
+| Tabla separada al pie de cada grupo | Marque la fila de totales del detalle con `{{GROUP_END:CONSULTA.COLUMNA}}` y coloque `{{GROUP_BOTTOM:CONSULTA.COLUMNA}}` (o su sinónimo `{{KEEP_BOTTOM:CONSULTA.COLUMNA}}`) en la tabla estática siguiente. Con el Modelo de Datos de Oracle Reports puede usar el nombre original, por ejemplo `{{GROUP_BOTTOM:F_tip_com}}` o `{{GROUP_BOTTOM:CS_imp_car}}`. | El compilador infiere el grupo del campo o resumen de Reports. «Totales» y el contenido anterior a `GROUP_BOTTOM` siguen al detalle; solo el contenido desde la marca se coloca lo más abajo posible. En una fila de una sola celda puede poner la marca en su propia línea para separar las líneas de arriba y abajo. Si el bloque inferior no cabe completo, pasa a la página siguiente. Las marcas no se imprimen en el PDF. |
 | Campo de una consulta | {{FIELD:CONSULTA.COLUMNA}} en cualquier párrafo o celda | Primera fila de la consulta (grupo maestro) |
 | Parámetro o constante | {{FIELD:NOMBRE}} | Valor del parámetro o de constants |
 | Número de página | {{PAGE}} y {{PAGES}}, solo en el encabezado o pie de Word | 1 DE 3 |
@@ -887,7 +889,7 @@ En el modo layout, la clave opcional `disposition` del `.report.json` define có
 
 `{{REPORT_BOTTOM}}` al comienzo de un párrafo del cuerpo envía ese párrafo y todo lo que sigue (firmas, notas) a la última hoja, pegado al pie. Equivale a la clave `bottom_anchor` del proyecto, pero queda declarado en el Word.
 
-`{{KEEP}}` y `{{KEEP_END}}` encierran un bloque del cuerpo (párrafos y tablas estáticas) que debe imprimirse completo en una misma hoja. Si el bloque no cabe en lo que queda de la página, pasa entero a la siguiente; si es más alto que una hoja completa, se imprime normalmente y se parte donde haga falta. Escriba cada marca en un párrafo propio (ese párrafo no se imprime ni ocupa espacio) o al comienzo/final de un párrafo con texto. Reglas: no se admiten dentro de tablas, ni anidados, ni con una tabla de datos `{{COLUMN:...}}` dentro, y el bloque debe cerrarse antes de `{{REPORT_BOTTOM}}`. Requiere el `rpt_layout.pkb` actualizado; con uno anterior, el bloque se imprime sin mantenerse junto.
+`{{KEEP}}` y `{{KEEP_END}}` encierran un bloque del cuerpo (párrafos y tablas estáticas) que debe imprimirse completo en una misma hoja. Si el bloque no cabe en lo que queda de la página, pasa entero a la siguiente; si es más alto que una hoja completa, se imprime normalmente y se parte donde haga falta. Escriba cada marca en un párrafo propio (ese párrafo no se imprime ni ocupa espacio), al comienzo/final de un párrafo con texto o dentro de una celda de una tabla. En una tabla estática la marca vale para la tabla entera (`{{KEEP}}` la abre antes de la tabla y `{{KEEP_END}}` la cierra después; con ambas en la misma tabla, la tabla completa no se parte). En una tabla de datos `{{COLUMN:...}}` la marca vale para su fila: las filas entre `{{KEEP}}` y `{{KEEP_END}}` se imprimen juntas, por ejemplo las firmas del cierre de un grupo, que así se repiten con cada grupo sin partirse; ambas marcas deben quedar en la misma sección de la tabla (encabezado, filas del cierre de grupo o pie), nunca en la fila de detalle. Una fila que solo contiene la marca no se imprime. Las marcas llevan dos llaves: `{KEEP}` con una sola se imprimiría como texto (LAYOUT-TOKEN-011). Reglas: no se admiten en la fila de detalle, en la tabla de cierre `{{GROUP_BOTTOM:...}}`, en el encabezado o el pie, ni anidados, ni con una tabla de datos `{{COLUMN:...}}` dentro, y el bloque debe cerrarse antes de `{{REPORT_BOTTOM}}`. Requiere el `rpt_layout.pkb` actualizado; con uno anterior, el bloque se imprime sin mantenerse junto.
 
 `{{WRAP}}` en una celda hace que su texto continúe en varias líneas. El corte automático solo se aplica a campos de texto: un monto o una fecha nunca se corta (si no cabe, ensanche la celda o reduzca la letra). Con el RDF cargado, una celda cuyos campos tienen elasticidad vertical fija (la predeterminada de Reports) corta el texto en una línea, igual que Reports; en Word, «No ajustar texto» en la celda fuerza siempre el corte.
 
@@ -946,14 +948,64 @@ Una tabla de datos recorre una consulta. Las filas anteriores al detalle con `{{
 | Marcador | Dónde | Efecto |
 |---|---|---|
 | `{{GROUP:CONSULTA.COLUMNA}}` | Fila antes del detalle | Encabezado que se imprime al cambiar esa columna |
-| `{{GROUP_REPEAT:CONSULTA.COLUMNA}}` | En lugar de GROUP | Igual, y además se repite arriba de cada página donde continúa el grupo |
+| `{{GROUP_REPEAT:CONSULTA.COLUMNA}}` | En lugar de GROUP | Igual, y además se repite arriba de cada página donde continúa el grupo, también cuando lo que pasa a la hoja nueva es solo su cierre (totales, firmas): en ese caso se repiten solo las filas con `GROUP_REPEAT` (por ejemplo, el título del mes), no los títulos de columna, porque debajo no hay detalle |
 | `{{GROUP_HEADER:CONSULTA.COLUMNA}}` | En lugar de GROUP | Solo al comenzar el grupo (nunca se repite al cambiar de página) |
 | `{{PAGE_HEADER:CONSULTA}}` | Fila de títulos de columna | Se repite en cada página donde continúa la tabla |
 | `{{TABLE_HEADER:CONSULTA}}` | Fila de títulos | Solo una vez, al inicio de la tabla |
-| `{{GROUP_END:CONSULTA.COLUMNA}}` | Primera fila después del detalle | Cierre (subtotales, firmas) al terminar cada grupo. **Cada grupo empieza en una hoja nueva** (pensado para comprobantes) |
+| `{{GROUP_END:CONSULTA.COLUMNA}}` | Primera fila después del detalle | Cierre (subtotales, firmas) al terminar cada grupo: esa fila, las de abajo y lo que sigue a la tabla (ver abajo). **Cada grupo empieza en una hoja nueva** (pensado para comprobantes) |
 | `{{GROUP_END_NO_BREAK:CONSULTA.COLUMNA}}` | En lugar de GROUP_END | El mismo cierre, sin salto de página |
 | `{{GROUP_END_N1:...}}`, `{{GROUP_END_N2:...}}`… | Una fila por nivel, de adentro hacia afuera | Cierres anidados; nunca saltan de página |
-| `{{GROUP_BOTTOM:CONSULTA.COLUMNA}}` | Tabla estática después de la tabla de datos (con GROUP_END) | Esa tabla se imprime al pie de la hoja de cada grupo (firmas de cada comprobante) |
+| `{{GROUP_BOTTOM:CONSULTA.COLUMNA}}` | Tabla estática después de la tabla de datos (con GROUP_END) | Esa tabla, desde la marca hacia abajo, se imprime al pie de la hoja de cada grupo (firmas de cada comprobante) |
+| `{{KEEP_BOTTOM:CONSULTA.COLUMNA}}` | Igual que GROUP_BOTTOM | Sinónimo de `GROUP_BOTTOM`: hace exactamente lo mismo |
+| `{{GROUP_END:...}}` / `{{GROUP_END_NO_BREAK:...}}` en un párrafo | Párrafo propio del cuerpo, después de la tabla de datos | Marca dónde termina lo que se repite con el cierre del grupo; lo de abajo se imprime una sola vez. Debe ser el mismo marcador (tipo y columna) que cierra el grupo en la tabla |
+
+**Lo que sigue a la tabla también es del cierre.** Igual que las filas debajo de `GROUP_END` dentro de la tabla, los párrafos y tablas estáticas que siguen a una tabla de datos con `GROUP_END`, `GROUP_END_NO_BREAK` o `GROUP_END_N…` se dibujan **en cada cierre del grupo** (con cierres anidados, en el más externo), con los datos de ese grupo. Dentro de ese contenido funcionan `{{KEEP}}` … `{{KEEP_END}}` y una tabla `{{GROUP_BOTTOM:...}}` (o `{{KEEP_BOTTOM:...}}`).
+
+Ese contenido termina en el primero de estos puntos:
+
+- un párrafo con **el mismo marcador** que cierra el grupo en la tabla, por ejemplo `{{GROUP_END_NO_BREAK:Q2.CTA_CON31}}`. Lo que sigue se imprime **una sola vez**, después de todos los grupos. Si el párrafo solo tiene la marca, no se imprime;
+- la siguiente tabla de datos;
+- `{{REPORT_BOTTOM}}` (lo que sigue va al pie de la última hoja);
+- el final del cuerpo.
+
+Si el último `GROUP_END_N` de la tabla repite la clave del anterior (cierre de reporte), lo que sigue a la tabla se imprime una sola vez sin necesidad del párrafo.
+
+Reglas: el párrafo de cierre debe repetir el tipo (`GROUP_END`, `GROUP_END_NO_BREAK` o `GROUP_END_N…`) y la columna del marcador de la tabla, porque el salto de página lo sigue decidiendo ese marcador; entre la tabla `GROUP_BOTTOM` y el párrafo de cierre no puede haber contenido (el cierre termina al pie de la hoja); un bloque `KEEP` no puede empezar dentro y terminar fuera; no se admiten `ROW_IF` ni columnas laterales en ese contenido. Requiere el `rpt_layout.pkb` actualizado.
+
+Ejemplo 1: firmas de cada mes, debajo del saldo, y un resumen anual una sola vez.
+
+```
+[tabla de datos]
+{{GROUP_REPEAT:Q_1.MES_CON}}{{FIELD:Q_1.CF_TITULO_MES}}
+N° | Día | Comprobante | ... | Debe | Haber
+{{COLUMN:Q_1.CS_CANT}} | {{COLUMN:Q_1.DIA_CON}} | ... | {{COLUMN:Q_1.IMP_CAR}} | {{COLUMN:Q_1.IMP_ABO}}
+{{GROUP_END:Q_1.MES_CON}}Totales del mes | {{SUM:Q_1.IMP_CAR}} | {{SUM:Q_1.IMP_ABO}}
+
+{{KEEP}}
+[tabla de firmas: {{FIELD:Q_1.CP_NOMBRE1}} | {{FIELD:Q_1.CP_NOMBRE2}}]
+{{KEEP_END}}
+{{GROUP_END:Q_1.MES_CON}}
+Resumen anual: {{FIELD:Q_1.CS_TOTAL_ANUAL}}
+```
+
+Cada mes empieza en hoja nueva y termina con sus totales y sus firmas, que no se parten entre dos hojas. «Resumen anual» sale una sola vez, al final.
+
+Ejemplo 2: firmas al pie de la hoja de cada comprobante, con `KEEP_BOTTOM` (o `GROUP_BOTTOM`).
+
+```
+[tabla de datos]
+{{COLUMN:COMP.CUENTA}} | {{COLUMN:COMP.DEBE}} | {{COLUMN:COMP.HABER}}
+{{GROUP_END:COMP.NRO_COM}}Totales | {{SUM:COMP.DEBE}} | {{SUM:COMP.HABER}}
+
+Observaciones: {{FIELD:COMP.GLOSA}}
+[tabla de cierre]
+Lima, {{FIELD:COMP.FECHA}}
+{{KEEP_BOTTOM:COMP.NRO_COM}}Firma del contador | Firma del jefe
+{{GROUP_END:COMP.NRO_COM}}
+```
+
+Por cada comprobante: el detalle, los totales y «Observaciones» siguen al detalle; «Lima, …» también (está encima de la marca); «Firma del contador | Firma del jefe» va lo más abajo posible en la hoja del comprobante.
+
 
 Ejemplo: notas por aula y alumno, con el promedio de cada alumno.
 
@@ -1032,7 +1084,7 @@ Configuración equivalente en el proyecto (para toda la tabla, sin tocar el Word
 
 | Marcador | Dónde | Efecto |
 |---|---|---|
-| `{{KEEP}}` … `{{KEEP_END}}` | Párrafos del cuerpo, fuera de tablas, alrededor de párrafos y tablas estáticas | El bloque se imprime completo en una hoja: si no cabe en lo que queda, pasa entero a la siguiente |
+| `{{KEEP}}` … `{{KEEP_END}}` | Párrafos del cuerpo o celdas de tablas (en tablas de datos: filas del encabezado, del cierre de grupo o del pie) | El bloque se imprime completo en una hoja: si no cabe en lo que queda, pasa entero a la siguiente |
 | `{{REPORT_BOTTOM}}` | Al comienzo de un párrafo del cuerpo | Ese párrafo y todo lo que sigue van al pie de la última hoja |
 | `{{WRAP}}` | En una celda | El texto continúa en varias líneas aunque el campo de Reports sea de alto fijo |
 
@@ -1052,7 +1104,9 @@ Lima, {{GENERATED_AT|DD/MM/YYYY}}
 | LAYOUT-TOKEN-005 | `GROUP_END`, `SUM`, `AVG` o `COUNT` en la fila de detalle | Mover el cierre o el total a la fila siguiente al detalle |
 | LAYOUT-TOKEN-006 | Total de otra consulta en una tabla (por ejemplo, un CS_ de Reports) | Usar `{{FIELD:...}}`: el motor lo calcula como en Reports |
 | LAYOUT-TABLE-007 | Cierres anidados mezclados o desordenados | Usar `GROUP_END_N1`, `N2`… de adentro hacia afuera, uno por fila |
-| LAYOUT-KEEP-001…005 | `KEEP` dentro de una tabla, sin cerrar, anidado, con una tabla de datos dentro o cruzando `REPORT_BOTTOM` | Ver el mensaje; cada `{{KEEP}}` necesita su `{{KEEP_END}}` en el cuerpo |
+| LAYOUT-TABLE-008 | Tabla `GROUP_BOTTOM`/`KEEP_BOTTOM` mal ubicada, contenido después de ella sin el párrafo de cierre, o un párrafo `{{GROUP_END:...}}` que no repite el marcador de la tabla anterior | Repetir en el párrafo el mismo marcador de la tabla (tipo y columna) y ubicarlo después de la tabla de cierre |
+| LAYOUT-TOKEN-011 | Marcador con una sola llave, por ejemplo `{KEEP}`: se imprimiría como texto | Escribirlo con dos llaves: `{{KEEP}}`; `--corregir` lo arregla |
+| LAYOUT-KEEP-001…005 | `KEEP` en la fila de detalle o en el encabezado/pie de página, sin cerrar (en una tabla de datos, abierto y cerrado en secciones distintas), anidado, con una tabla de datos dentro o cruzando `REPORT_BOTTOM` | Ver el mensaje; cada `{{KEEP}}` necesita su `{{KEEP_END}}` en el cuerpo |
 | LAYOUT-SHOWIF-001 | `SHOW_IF`, `HIDE_EMPTY` o `SHOW_EMPTY` fuera de una tabla de datos o en una fila que no corresponde | `SHOW_IF` en el detalle o en una fila `{{GROUP:}}`; `HIDE_EMPTY`/`SHOW_EMPTY` solo en filas `{{GROUP:}}` |
 | LAYOUT-SHOWIF-002 | `SHOW_IF` sin columnas, con un nombre inválido o con una columna de otra consulta | `CONSULTA.COLUMNA` de la consulta de la tabla, separadas por comas |
 | LAYOUT-SHOWIF-003 | `SHOW_EMPTY` sin RDF, en un grupo que no es el padre directo del detalle, o junto a `HIDE_EMPTY`/`SHOW_IF` | Colocarlo en la fila `{{GROUP:}}` de la consulta padre directa |

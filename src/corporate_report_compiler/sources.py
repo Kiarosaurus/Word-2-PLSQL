@@ -466,6 +466,7 @@ def set_function_source(project_path: Path, functions: list[str] | None,
             change.error = f"{source.label}: {exc}"
             return change
         selected.append((source, targets))
+    wrote_formula = False
     for source, targets in selected:
         new_code, count = source.code, 0
         for span, target in sorted(targets, key=lambda item: item[0].start, reverse=True):
@@ -499,7 +500,8 @@ def set_function_source(project_path: Path, functions: list[str] | None,
             change.error = f"No se pudo escribir {source.path}: {exc}"
             return change
         change.files.append((source.path, count))
-    if change.files and not raw.get("reports_code"):
+        wrote_formula = wrote_formula or source.unit is not None
+    if wrote_formula and not raw.get("reports_code"):
         raw["reports_code"] = CODE_DIR
         Path(project_path).write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n",
                                       encoding="utf-8", newline="\n")
