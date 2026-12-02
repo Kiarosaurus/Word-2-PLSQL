@@ -742,7 +742,37 @@ class LayoutEngineStaticTests(unittest.TestCase):
         self.assertLess(loader.index("g_row := l_row;"), loader.index("on_row(p_name, l_row);"))
         self.assertEqual(loader.count("g_row := l_saved_row;"), 2)  # éxito y excepción
         formula = body[body.index("FUNCTION eval_formula("):body.index("END eval_formula;")]
-        self.assertLess(formula.index("g_empty.EXISTS"), formula.index("EXECUTE IMMEDIATE"))
+        self.assertLess(formula.index("g_empty.EXISTS"), formula.index("DBMS_SQL.EXECUTE(l_cursor)"))
+
+    def test_engine_reuses_measurements_resolved_texts_and_formula_cursors(self) -> None:
+        root = Path(__file__).resolve().parents[1] / "sql" / "modo_layout"
+        body = (root / "rpt_layout.pkb").read_text(encoding="utf-8")
+        # Una fila de detalle se mide una vez: data_row reutiliza la medición si no saltó de hoja.
+        data_row = body[body.index("PROCEDURE data_row("):body.index("END data_row;")]
+        self.assertLess(data_row.index("l_measured := FALSE;"), data_row.index("p_measured => l_measured"))
+        row = body[body.index("FUNCTION table_row("):body.index("END table_row;")]
+        self.assertIn("l_heights := g_measured_cells;", row)
+        self.assertIn("l_content := l_heights(i);", row)
+        self.assertEqual(row.count("paragraphs_height("), 1)
+        # Cada texto del párrafo se resuelve una vez.
+        para = body[body.index("FUNCTION paragraph("):body.index("END paragraph;")]
+        self.assertEqual(para.count("resolve(l_run.get_string('t'))"), 2)   # revisión y respaldo
+        self.assertIn("l_text := l_resolved(i * 10000 + j);", para)
+        # Las fórmulas se preparan una vez y los cursores se cierran al empezar y al terminar.
+        formula = body[body.index("FUNCTION eval_formula("):body.index("END eval_formula;")]
+        self.assertNotIn("EXECUTE IMMEDIATE", formula)
+        self.assertLess(formula.index("g_fcursors.EXISTS(p_name)"), formula.index("DBMS_SQL.PARSE("))
+        render = body[body.index("    FUNCTION render("):body.index("END render;")]
+        self.assertEqual(render.count("close_formula_cursors;"), 3)
+        # El PDF se escribe por bloques y los anchos medidos se guardan.
+        pdf = (root / "rpt_pdf.pkb").read_text(encoding="utf-8")
+        out = pdf[pdf.index("PROCEDURE out("):pdf.index("END out;")]
+        self.assertIn("g_buffer := g_buffer || p_text || CHR(10);", out)
+        get_pdf = pdf[pdf.index("FUNCTION get_pdf"):pdf.index("END get_pdf;")]
+        self.assertLess(get_pdf.index("flush_buffer;"), get_pdf.index("DBMS_LOB.CREATETEMPORARY"))
+        self.assertIn("g_buffer := NULL;", pdf[pdf.index("PROCEDURE new_document("):pdf.index("END new_document;")])
+        width = pdf[pdf.index("FUNCTION text_width_mm"):pdf.index("END text_width_mm;")]
+        self.assertLess(width.index("g_width_cache.EXISTS(l_key)"), width.index("to_ansi(p_text)"))
 
     def test_detail_table_inherits_parent_rows_through_data_links(self) -> None:
         body = (Path(__file__).resolve().parents[1] / "sql" / "modo_layout" / "rpt_layout.pkb").read_text(

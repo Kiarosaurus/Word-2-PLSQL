@@ -28,6 +28,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
 
     TYPE t_widths IS TABLE OF PLS_INTEGER INDEX BY PLS_INTEGER;
     TYPE t_blobs  IS TABLE OF BLOB INDEX BY PLS_INTEGER;
+    TYPE t_width_cache IS TABLE OF PLS_INTEGER INDEX BY VARCHAR2(400);
 
     g_w_regular   t_widths;
     g_w_bold      t_widths;
@@ -39,6 +40,15 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
     g_font        PLS_INTEGER := c_regular;
     g_size        NUMBER := 8;
     g_text_rgb    VARCHAR2(6) := '000000';
+    -- Rendimiento: las instrucciones de una página se juntan en memoria y se escriben al BLOB
+    -- por bloques (un WRITEAPPEND por instrucción es lo más caro en reportes de miles de filas).
+    c_buffer_max  CONSTANT PLS_INTEGER := 30000;   -- bytes; deja margen bajo el límite de 32767
+    g_buffer      VARCHAR2(32767);
+    g_buffer_page PLS_INTEGER := 0;
+    -- Ancho (milésimas de em) de textos ya medidos: en un reporte se repiten mucho las mismas
+    -- palabras y números. La clave es el texto en hexadecimal, así no depende de NLS_SORT.
+    c_cache_max   CONSTANT PLS_INTEGER := 50000;
+    g_width_cache t_width_cache;
 
     -- ------------------------------------------------------------ utilidades
     PROCEDURE load_widths(p_list IN VARCHAR2, p_target IN OUT NOCOPY t_widths) IS
@@ -91,12 +101,32 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
         END IF;
     END append;
 
+    -- Pasa al BLOB de su página lo acumulado en el buffer.
+    PROCEDURE flush_buffer IS
+    BEGIN
+        IF g_buffer IS NOT NULL AND g_buffer_page BETWEEN 1 AND g_page_count THEN
+            append(g_pages(g_buffer_page), g_buffer);
+        END IF;
+        g_buffer := NULL;
+    END flush_buffer;
+
     PROCEDURE out(p_text IN VARCHAR2) IS
     BEGIN
         IF g_current = 0 THEN
             RAISE_APPLICATION_ERROR(-20700, 'RPT_PDF: llame a NEW_DOCUMENT antes de dibujar.');
         END IF;
-        append(g_pages(g_current), p_text || CHR(10));
+        IF g_buffer_page <> g_current THEN          -- el buffer es de una sola página
+            flush_buffer;
+            g_buffer_page := g_current;
+        END IF;
+        IF NVL(LENGTHB(g_buffer), 0) + NVL(LENGTHB(p_text), 0) + 1 > c_buffer_max THEN
+            flush_buffer;
+        END IF;
+        IF NVL(LENGTHB(p_text), 0) + 1 > c_buffer_max THEN
+            append(g_pages(g_current), p_text || CHR(10));   -- instrucción enorme: directo
+        ELSE
+            g_buffer := g_buffer || p_text || CHR(10);
+        END IF;
     END out;
 
     FUNCTION escape_text(p_text IN VARCHAR2) RETURN VARCHAR2 IS
@@ -111,6 +141,8 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
         p_height_mm IN NUMBER DEFAULT NULL
     ) IS
     BEGIN
+        g_buffer := NULL;                            -- lo pendiente era del documento anterior
+        g_buffer_page := 0;
         FOR i IN 1 .. g_page_count LOOP
             IF DBMS_LOB.ISTEMPORARY(g_pages(i)) = 1 THEN
                 DBMS_LOB.FREETEMPORARY(g_pages(i));
@@ -176,22 +208,35 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
 
     FUNCTION text_width_mm(p_text IN VARCHAR2) RETURN NUMBER IS
         l_raw   RAW(32767);
+        l_hex   VARCHAR2(32767);
         l_total PLS_INTEGER := 0;
         l_code  PLS_INTEGER;
+        l_bold  BOOLEAN := g_font IN (c_bold, c_bold_italic);
+        l_key   VARCHAR2(400);
     BEGIN
         IF p_text IS NULL THEN
             RETURN 0;
         END IF;
+        IF LENGTHB(p_text) <= 190 THEN
+            l_key := CASE WHEN l_bold THEN 'B' ELSE 'R' END || RAWTOHEX(UTL_RAW.CAST_TO_RAW(p_text));
+            IF g_width_cache.EXISTS(l_key) THEN
+                RETURN g_width_cache(l_key) * g_size / 1000 / c_pt_per_mm;
+            END IF;
+        END IF;
         l_raw := to_ansi(p_text);
+        l_hex := RAWTOHEX(l_raw);
         FOR i IN 1 .. UTL_RAW.LENGTH(l_raw) LOOP
-            l_code := TO_NUMBER(RAWTOHEX(UTL_RAW.SUBSTR(l_raw, i, 1)), 'XX');
+            l_code := TO_NUMBER(SUBSTR(l_hex, 2 * i - 1, 2), 'XX');
             IF l_code >= 32 THEN
-                l_total := l_total + CASE
-                    WHEN g_font IN (c_bold, c_bold_italic) THEN g_w_bold(l_code)
-                    ELSE g_w_regular(l_code)
-                END;
+                l_total := l_total + CASE WHEN l_bold THEN g_w_bold(l_code) ELSE g_w_regular(l_code) END;
             END IF;
         END LOOP;
+        IF l_key IS NOT NULL THEN
+            IF g_width_cache.COUNT >= c_cache_max THEN
+                g_width_cache.DELETE;
+            END IF;
+            g_width_cache(l_key) := l_total;
+        END IF;
         RETURN l_total * g_size / 1000 / c_pt_per_mm;
     END text_width_mm;
 
@@ -311,6 +356,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
             append(l_pdf, p_number || ' 0 obj' || CHR(10));
         END begin_object;
     BEGIN
+        flush_buffer;                                       -- lo último dibujado aún está en el buffer
         DBMS_LOB.CREATETEMPORARY(l_pdf, TRUE);
         DBMS_LOB.WRITEAPPEND(l_pdf, 15, HEXTORAW('255044462D312E340A25E2E3CFD30A'));  -- %PDF-1.4 + binario
 

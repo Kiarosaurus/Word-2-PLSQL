@@ -62,6 +62,10 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     g_formula_rows t_formula_rows; -- claves del grupo para el que se calculó cada fórmula
     g_formula_calls PLS_INTEGER := 0;
     g_busy      t_flag_map;      -- fórmulas en cálculo (corta referencias circulares)
+    -- Rendimiento: cada fórmula se prepara una vez por reporte (DBMS_SQL) y se reutiliza en
+    -- cada fila, en vez de un EXECUTE IMMEDIATE que vuelve a analizarse en cada llamada.
+    TYPE t_cursor_map IS TABLE OF INTEGER INDEX BY VARCHAR2(128);
+    g_fcursors  t_cursor_map;
     g_sumcache  t_big_map;       -- totales sin Data Link (o por fila padre heredada), una vez
     g_owner     t_name_map;      -- columna de Reports -> consulta
     -- Fila padre heredada por Data Links desde la fila de detalle que se imprime.
@@ -89,6 +93,10 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     -- títulos {{GROUP_REPEAT}} del grupo (no los títulos de columna: no hay detalle debajo).
     g_repeat_table JSON_OBJECT_T;
     g_repeat_rows  JSON_ARRAY_T;
+    -- Rendimiento: alto de cada celda y de la fila que table_row acaba de medir, para dibujar
+    -- la misma fila sin volver a medirla (data_row mide, comprueba si cabe y luego dibuja).
+    g_measured_cells t_heights;
+    g_measured_h     NUMBER;
 
     -- ------------------------------------------------------------ binds
     FUNCTION bind_text(p_name IN VARCHAR2, p_value IN VARCHAR2) RETURN t_bind IS
@@ -903,6 +911,21 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         RETURN l_key;
     END current_key;
 
+    -- Cierra los cursores de fórmulas del reporte (al empezar y al terminar cada render).
+    PROCEDURE close_formula_cursors IS
+        l_name   VARCHAR2(128) := g_fcursors.FIRST;
+        l_cursor INTEGER;
+    BEGIN
+        WHILE l_name IS NOT NULL LOOP
+            l_cursor := g_fcursors(l_name);
+            IF DBMS_SQL.IS_OPEN(l_cursor) THEN
+                DBMS_SQL.CLOSE_CURSOR(l_cursor);
+            END IF;
+            l_name := g_fcursors.NEXT(l_name);
+        END LOOP;
+        g_fcursors.DELETE;
+    END close_formula_cursors;
+
     -- Fórmula convertida: función pública del package del reporte.
     FUNCTION eval_formula(p_name IN VARCHAR2) RETURN t_value IS
         l_formula JSON_OBJECT_T := g_formulas.get_object(p_name);
@@ -914,6 +937,8 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         l_keys    JSON_ARRAY_T;
         l_col     VARCHAR2(128);
         l_scope   t_value_map;
+        l_cursor  INTEGER;
+        l_done    INTEGER;
     BEGIN
         l.kind := NVL(l_formula.get_string('t'), 'T');
         IF l_formula.get_string('q') IS NOT NULL AND g_empty.EXISTS(l_formula.get_string('q')) THEN
@@ -928,12 +953,33 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         g_formula_calls := g_formula_calls + 1;
         progress('formula ' || p_name || ' eval ' || g_formula_calls);
         BEGIN
-            IF l.kind = 'N' THEN
-                EXECUTE IMMEDIATE l_call USING OUT l_n;
-            ELSIF l.kind = 'D' THEN
-                EXECUTE IMMEDIATE l_call USING OUT l_d;
+            IF g_fcursors.EXISTS(p_name) THEN
+                l_cursor := g_fcursors(p_name);
             ELSE
-                EXECUTE IMMEDIATE l_call USING OUT l_t;
+                l_cursor := DBMS_SQL.OPEN_CURSOR;
+                BEGIN
+                    DBMS_SQL.PARSE(l_cursor, l_call, DBMS_SQL.NATIVE);
+                EXCEPTION
+                    WHEN OTHERS THEN
+                        DBMS_SQL.CLOSE_CURSOR(l_cursor);
+                        RAISE;
+                END;
+                g_fcursors(p_name) := l_cursor;
+            END IF;
+            IF l.kind = 'N' THEN
+                DBMS_SQL.BIND_VARIABLE(l_cursor, ':r', l_n);
+            ELSIF l.kind = 'D' THEN
+                DBMS_SQL.BIND_VARIABLE(l_cursor, ':r', l_d);
+            ELSE
+                DBMS_SQL.BIND_VARIABLE(l_cursor, ':r', l_t, 4000);
+            END IF;
+            l_done := DBMS_SQL.EXECUTE(l_cursor);
+            IF l.kind = 'N' THEN
+                DBMS_SQL.VARIABLE_VALUE(l_cursor, ':r', l_n);
+            ELSIF l.kind = 'D' THEN
+                DBMS_SQL.VARIABLE_VALUE(l_cursor, ':r', l_d);
+            ELSE
+                DBMS_SQL.VARIABLE_VALUE(l_cursor, ':r', l_t);
             END IF;
         EXCEPTION
             WHEN OTHERS THEN
@@ -1398,6 +1444,9 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         l_full        BOOLEAN;
         l_visible     BOOLEAN := FALSE;
         l_markers     BOOLEAN := FALSE;
+        -- Textos ya resueltos al revisar si el párrafo es visible: no se resuelven otra vez.
+        TYPE t_texts IS TABLE OF VARCHAR2(32767) INDEX BY PLS_INTEGER;
+        l_resolved    t_texts;
 
         FUNCTION width_of(p_run IN JSON_OBJECT_T, p_text IN VARCHAR2) RETURN NUMBER IS
         BEGIN
@@ -1469,7 +1518,8 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                 IF INSTR(l_run.get_string('t'), '{{') > 0 THEN
                     l_markers := TRUE;
                 END IF;
-                IF TRIM(resolve(l_run.get_string('t'))) IS NOT NULL THEN
+                l_resolved(i * 10000 + j) := resolve(l_run.get_string('t'));
+                IF TRIM(l_resolved(i * 10000 + j)) IS NOT NULL THEN
                     l_visible := TRUE;
                     EXIT;
                 END IF;
@@ -1487,7 +1537,11 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             l_full := FALSE;
             FOR j IN 0 .. l_line.get_size - 1 LOOP
                 l_run := TREAT(l_line.get(j) AS JSON_OBJECT_T);
-                l_text := resolve(l_run.get_string('t'));
+                IF l_resolved.EXISTS(i * 10000 + j) THEN
+                    l_text := l_resolved(i * 10000 + j);
+                ELSE
+                    l_text := resolve(l_run.get_string('t'));
+                END IF;
                 IF p_clip THEN
                     IF l_text IS NOT NULL THEN
                         FOR k IN 1 .. LENGTH(l_text) LOOP
@@ -1602,7 +1656,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
 
     -- Fila de una tabla (maquetación o datos): devuelve la altura; dibuja si p_draw.
     FUNCTION table_row(p_table IN JSON_OBJECT_T, p_row IN JSON_OBJECT_T, p_y IN NUMBER, p_draw IN BOOLEAN,
-                       p_fixed_height IN NUMBER DEFAULT NULL)
+                       p_fixed_height IN NUMBER DEFAULT NULL, p_measured IN BOOLEAN DEFAULT FALSE)
         RETURN NUMBER
     IS
         l_cells   JSON_ARRAY_T := p_row.get_array('cs');
@@ -1615,18 +1669,27 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         l_w       NUMBER;
         l_y       NUMBER;
         l_rule    VARCHAR2(10) := NVL(p_row.get_string('hr'), 'auto');
+        l_heights t_heights;                    -- alto del contenido de cada celda
     BEGIN
-        FOR i IN 0 .. l_cells.get_size - 1 LOOP
-            l_cell := TREAT(l_cells.get(i) AS JSON_OBJECT_T);
-            l_w := cell_w(p_table, l_cell.get_number('c'), NVL(l_cell.get_number('sp'), 1))
-                   - l_pad.get_number(0) - l_pad.get_number(2);
-            l_h := GREATEST(l_h, paragraphs_height(l_cell.get_array('ps'), l_w, l_cell.has('clip'))
-                   + l_pad.get_number(1) + l_pad.get_number(3));
-        END LOOP;
-        -- Incluso una altura exacta de Word debe crecer si el valor real ocupa más líneas:
-        -- el PDF no recorta texto y, de lo contrario, invadiría la fila siguiente.
-        IF l_rule IN ('exact', 'atLeast') THEN
-            l_h := GREATEST(l_h, p_row.get_number('h'));
+        IF p_measured AND p_draw THEN
+            -- La misma fila se acaba de medir (data_row) y nada se dibujó entre medio.
+            l_heights := g_measured_cells;
+            l_h := g_measured_h;
+        ELSE
+            FOR i IN 0 .. l_cells.get_size - 1 LOOP
+                l_cell := TREAT(l_cells.get(i) AS JSON_OBJECT_T);
+                l_w := cell_w(p_table, l_cell.get_number('c'), NVL(l_cell.get_number('sp'), 1))
+                       - l_pad.get_number(0) - l_pad.get_number(2);
+                l_heights(i) := paragraphs_height(l_cell.get_array('ps'), l_w, l_cell.has('clip'));
+                l_h := GREATEST(l_h, l_heights(i) + l_pad.get_number(1) + l_pad.get_number(3));
+            END LOOP;
+            -- Incluso una altura exacta de Word debe crecer si el valor real ocupa más líneas:
+            -- el PDF no recorta texto y, de lo contrario, invadiría la fila siguiente.
+            IF l_rule IN ('exact', 'atLeast') THEN
+                l_h := GREATEST(l_h, p_row.get_number('h'));
+            END IF;
+            g_measured_cells := l_heights;
+            g_measured_h := l_h;
         END IF;
         IF p_fixed_height IS NOT NULL THEN l_h := p_fixed_height; END IF;
         IF NOT p_draw THEN
@@ -1641,8 +1704,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                 IF pass = 1 AND l_cell.has('fl') AND NOT l_cell.get('fl').is_null THEN
                     rpt_pdf.rect(l_x, p_y, l_w, l_h, l_cell.get_string('fl'), NULL);
                 ELSIF pass = 2 THEN
-                    l_content := paragraphs_height(
-                        l_cell.get_array('ps'), l_w - l_pad.get_number(0) - l_pad.get_number(2), l_cell.has('clip'));
+                    l_content := l_heights(i);          -- medido arriba con el mismo ancho
                     l_y := p_y + l_pad.get_number(1);
                     IF l_cell.get_string('va') = 'C' THEN
                         l_y := p_y + (l_h - l_content) / 2;
@@ -1962,14 +2024,16 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     PROCEDURE data_row(p_table IN JSON_OBJECT_T, p_row IN JSON_OBJECT_T, p_header IN JSON_ARRAY_T,
                        p_follow_height IN NUMBER DEFAULT 0) IS
         l_h NUMBER := table_row(p_table, p_row, g_y, FALSE);
+        l_measured BOOLEAN := TRUE;
     BEGIN
         l_h := l_h + p_follow_height;              -- grupo, títulos y primer detalle viajan juntos
         IF g_y + l_h > g_limit AND g_y > g_top + 0.01 THEN
             next_flow_page;
             g_y := g_top;
             draw_rows(p_table, p_header);
+            l_measured := FALSE;                   -- otra hoja ({{PAGE}}) y otras filas medidas
         END IF;
-        g_y := g_y + table_row(p_table, p_row, g_y, TRUE);
+        g_y := g_y + table_row(p_table, p_row, g_y, TRUE, p_measured => l_measured);
     END data_row;
 
     -- Tabla de datos: encabezados, filas de grupo, una fila por registro de la consulta, totales.
@@ -2703,6 +2767,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         g_repeat_rows := NULL;
         g_formula_rows.DELETE;
         g_formula_calls := 0;
+        close_formula_cursors;
         g_busy.DELETE;
         g_sumcache.DELETE;
         g_owner.DELETE;
@@ -2792,7 +2857,12 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             g_y := l_height - l_page.get_number('fd') - l_footer_h;
             blocks(l_footer, FALSE);
         END LOOP;
+        close_formula_cursors;
         RETURN rpt_pdf.get_pdf;
+    EXCEPTION
+        WHEN OTHERS THEN
+            close_formula_cursors;
+            RAISE;
     END render;
 
 END rpt_layout;
