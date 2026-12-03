@@ -816,7 +816,11 @@ class LayoutEngineStaticTests(unittest.TestCase):
         # Orden de Reports: el detalle se ordena por la posición de sus filas padre.
         self.assertIn("g_link_pos(p_name) := i;", loader)
         self.assertIn("l_sortkey(l_n) := l_okey || LPAD(l_n, 9, '0');", table)
-        self.assertIn("l_rows := l_sorted;", table)
+        self.assertIn("l_perm(l_perm.COUNT + 1) := l_order(l_okey);", table)
+        # Memoria: las filas se guardan por columna (r_store) y se vuelven a armar al dibujar.
+        self.assertIn("store_row(l_store, l_n, g_row);", table)
+        self.assertIn("g_row := row_at(l_store, row_pos(r));", table)
+        self.assertNotIn("l_rows(", table)
 
     def test_blank_word_paragraphs_null_values_and_group_trigger_operators(self) -> None:
         body = (Path(__file__).resolve().parents[1] / "sql" / "modo_layout" / "rpt_layout.pkb").read_text(
@@ -839,7 +843,7 @@ class LayoutEngineStaticTests(unittest.TestCase):
         # {{SHOW_EMPTY}}: filas padre sin hijas como filas fantasma, ordenadas en su lugar.
         self.assertIn("cache_query_rows(l_ph_q);", body)
         self.assertIn("CONTINUE WHEN NOT inherit_links(l_query, g_row);   -- su propio padre debe existir", body)
-        self.assertIn("IF l_visible(r) OR l_rows(r).EXISTS(c_ph) THEN", body)
+        self.assertIn("IF l_visible(r) OR row_has(l_store, row_pos(r), c_ph) THEN", body)
         # Sangría de Word: el ancho útil y la posición de cada línea la respetan.
         self.assertIn("l_limit       NUMBER := GREATEST(NVL(p_w, 0) - l_li - l_ri - l_fi, 0.1);", body)
         self.assertIn("ELSE p_x + l_li + CASE WHEN l_first THEN l_fi ELSE 0 END", body)

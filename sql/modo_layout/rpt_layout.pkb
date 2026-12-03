@@ -33,6 +33,31 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     TYPE t_acc_state IS RECORD (total NUMBER, rows PLS_INTEGER, result t_value);
     TYPE t_acc_map   IS TABLE OF t_acc_state INDEX BY VARCHAR2(4300);   -- total + fila del grupo
     TYPE t_pos_map   IS TABLE OF PLS_INTEGER INDEX BY VARCHAR2(128);    -- consulta -> posición de su fila
+    -- Filas guardadas de una tabla de datos, por columna. Un t_value_map por fila repite el
+    -- nombre de cada valor en cada fila: FCR208 (80.000 filas) ocupaba 1,3 GB de PGA. Por
+    -- columna, cada fila guarda solo sus valores; row_at vuelve a armar la fila idéntica.
+    -- Cada campo no nulo del valor (n, d, t) va en su lista. 'x' guarda el tipo solo cuando
+    -- difiere del de la columna o cuando el valor no tiene campos (existe, pero es nulo);
+    -- '-' representa un tipo nulo. Sin ningún elemento, la fila no tiene esa columna.
+    TYPE t_num_col   IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+    TYPE t_date_col  IS TABLE OF DATE INDEX BY PLS_INTEGER;
+    TYPE t_text_col  IS TABLE OF VARCHAR2(4000) INDEX BY PLS_INTEGER;
+    TYPE t_kind_col  IS TABLE OF VARCHAR2(1) INDEX BY PLS_INTEGER;
+    TYPE t_num_cols  IS TABLE OF t_num_col INDEX BY PLS_INTEGER;
+    TYPE t_date_cols IS TABLE OF t_date_col INDEX BY PLS_INTEGER;
+    TYPE t_text_cols IS TABLE OF t_text_col INDEX BY PLS_INTEGER;
+    TYPE t_kind_cols IS TABLE OF t_kind_col INDEX BY PLS_INTEGER;
+    TYPE t_col_pos   IS TABLE OF PLS_INTEGER INDEX BY VARCHAR2(261);
+    TYPE t_col_names IS TABLE OF VARCHAR2(261) INDEX BY PLS_INTEGER;
+    TYPE r_store IS RECORD (
+        pos   t_col_pos,          -- nombre del valor -> columna (desde 1)
+        names t_col_names,        -- columna -> nombre del valor
+        kinds t_kind_col,         -- columna -> tipo de su primer valor
+        n     t_num_cols,         -- columna -> fila -> campo n
+        d     t_date_cols,
+        t     t_text_cols,
+        x     t_kind_cols         -- columna -> fila -> tipo, solo si hace falta (ver arriba)
+    );
     -- Total acumulado fila a fila (numeración y acumulados de Reports).
     TYPE t_acc IS RECORD (
         name   VARCHAR2(128),
@@ -2290,6 +2315,106 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         RETURN group_key(p_row, to_keys(p_cols));
     END group_key;
 
+    -- Filas por columna (r_store). p_r es la posición en que se guardó la fila.
+    PROCEDURE store_row(p_store IN OUT NOCOPY r_store, p_r IN PLS_INTEGER, p_row IN t_value_map) IS
+        l_name VARCHAR2(261) := p_row.FIRST;
+        l_c    PLS_INTEGER;
+        l_v    t_value;
+        l_nn   t_num_col;
+        l_dd   t_date_col;
+        l_tt   t_text_col;
+        l_xx   t_kind_col;
+    BEGIN
+        WHILE l_name IS NOT NULL LOOP
+            l_v := p_row(l_name);
+            IF p_store.pos.EXISTS(l_name) THEN
+                l_c := p_store.pos(l_name);
+            ELSE
+                l_c := p_store.names.COUNT + 1;
+                p_store.pos(l_name) := l_c;
+                p_store.names(l_c) := l_name;
+                p_store.kinds(l_c) := NVL(l_v.kind, '-');
+                p_store.n(l_c) := l_nn;
+                p_store.d(l_c) := l_dd;
+                p_store.t(l_c) := l_tt;
+                p_store.x(l_c) := l_xx;
+            END IF;
+            IF l_v.n IS NOT NULL THEN p_store.n(l_c)(p_r) := l_v.n; END IF;
+            IF l_v.d IS NOT NULL THEN p_store.d(l_c)(p_r) := l_v.d; END IF;
+            IF l_v.t IS NOT NULL THEN p_store.t(l_c)(p_r) := l_v.t; END IF;
+            IF NVL(l_v.kind, '-') <> p_store.kinds(l_c)
+               OR (l_v.n IS NULL AND l_v.d IS NULL AND l_v.t IS NULL) THEN
+                p_store.x(l_c)(p_r) := NVL(l_v.kind, '-');
+            END IF;
+            l_name := p_row.NEXT(l_name);
+        END LOOP;
+    END store_row;
+
+    -- Valor de la columna p_c en la fila p_r; FALSE si esa fila no tiene la columna.
+    FUNCTION store_cell(
+        p_store IN r_store, p_r IN PLS_INTEGER, p_c IN PLS_INTEGER, p_value OUT t_value
+    ) RETURN BOOLEAN IS
+        l_n BOOLEAN := p_store.n(p_c).EXISTS(p_r);
+        l_d BOOLEAN := p_store.d(p_c).EXISTS(p_r);
+        l_t BOOLEAN := p_store.t(p_c).EXISTS(p_r);
+    BEGIN
+        p_value := NULL;
+        IF p_store.x(p_c).EXISTS(p_r) THEN
+            p_value.kind := NULLIF(p_store.x(p_c)(p_r), '-');
+        ELSIF l_n OR l_d OR l_t THEN
+            p_value.kind := NULLIF(p_store.kinds(p_c), '-');
+        ELSE
+            RETURN FALSE;
+        END IF;
+        IF l_n THEN p_value.n := p_store.n(p_c)(p_r); END IF;
+        IF l_d THEN p_value.d := p_store.d(p_c)(p_r); END IF;
+        IF l_t THEN p_value.t := p_store.t(p_c)(p_r); END IF;
+        RETURN TRUE;
+    END store_cell;
+
+    -- La fila p_r completa, igual a la que se guardó.
+    FUNCTION row_at(p_store IN r_store, p_r IN PLS_INTEGER) RETURN t_value_map IS
+        l_row t_value_map;
+        l_v   t_value;
+    BEGIN
+        FOR c IN 1 .. p_store.names.COUNT LOOP
+            IF store_cell(p_store, p_r, c, l_v) THEN
+                l_row(p_store.names(c)) := l_v;
+            END IF;
+        END LOOP;
+        RETURN l_row;
+    END row_at;
+
+    FUNCTION row_has(p_store IN r_store, p_r IN PLS_INTEGER, p_name IN VARCHAR2) RETURN BOOLEAN IS
+        l_v t_value;
+    BEGIN
+        RETURN p_store.pos.EXISTS(p_name) AND store_cell(p_store, p_r, p_store.pos(p_name), l_v);
+    END row_has;
+
+    -- group_key de la fila p_r sin volver a armarla: lee solo las columnas del grupo.
+    FUNCTION group_key(p_store IN r_store, p_r IN PLS_INTEGER, p_cols IN r_keys) RETURN VARCHAR2 IS
+        l_key VARCHAR2(4000);
+        l_v   t_value;
+        l_has BOOLEAN;
+    BEGIN
+        IF NOT NVL(p_cols.ok, FALSE) THEN
+            RETURN NULL;
+        END IF;
+        FOR i IN 0 .. p_cols.k.COUNT - 1 LOOP
+            l_has := p_store.pos.EXISTS(p_cols.k(i));
+            IF l_has THEN
+                l_has := store_cell(p_store, p_r, p_store.pos(p_cols.k(i)), l_v);
+            END IF;
+            l_key := SUBSTR(l_key || CASE WHEN l_has THEN as_text(l_v) END || CHR(1), 1, 3800);
+        END LOOP;
+        RETURN l_key;
+    END group_key;
+
+    FUNCTION group_key(p_store IN r_store, p_r IN PLS_INTEGER, p_cols IN JSON_ARRAY_T) RETURN VARCHAR2 IS
+    BEGIN
+        RETURN group_key(p_store, p_r, to_keys(p_cols));
+    END group_key;
+
     -- Cada lista exige al menos una columna distinta de cero; todas las listas
     -- deben cumplirse. La fila oculta conserva su aporte a los totales.
     PROCEDURE cache_query_rows(p_name IN VARCHAR2) IS
@@ -2420,7 +2545,8 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         l_count  INTEGER;
         l_key    VARCHAR2(261);
         l_zero   t_value;
-        l_rows   t_rows;
+        l_store  r_store;                            -- filas guardadas, por columna
+        l_perm   t_list;                             -- orden de las filas: posición en l_store
         l_visible t_row_flags;
         l_vcounts t_num_map;
         l_rules  JSON_ARRAY_T := g_tables(p_table).vis;
@@ -2472,7 +2598,6 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         l_ph_f    JSON_OBJECT_T;
         l_ph_key  VARCHAR2(4300);
         l_order   t_pos_map;
-        l_sorted  t_rows;
         l_sflags  t_row_flags;
         l_continued t_list;
         l_okey    VARCHAR2(128);
@@ -2482,6 +2607,12 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         l_cfilter JSON_OBJECT_T;
         -- Al abrir un subgrupo en otra hoja, siguen vigentes los encabezados de sus
         -- padres. No incluir el grupo que va a abrirse: se dibuja después una sola vez.
+        -- Posición en l_store de la fila r, una vez ordenadas como Reports.
+        FUNCTION row_pos(r IN PLS_INTEGER) RETURN PLS_INTEGER IS
+        BEGIN
+            RETURN CASE WHEN l_perm.COUNT > 0 THEN l_perm(r) ELSE r END;
+        END row_pos;
+
         FUNCTION continued_header(p_before IN PLS_INTEGER) RETURN t_list IS
             l_result t_list;
             l_title  PLS_INTEGER;
@@ -2711,7 +2842,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             l_show := visible_row(l_rules, g_row);
             IF l_buffer THEN
                 l_n := l_n + 1;
-                l_rows(l_n) := g_row;
+                store_row(l_store, l_n, g_row);
                 l_visible(l_n) := l_show;
                 IF l_chain.COUNT > 0 AND l_accs.COUNT = 0 THEN
                     l_okey := NULL;
@@ -2739,7 +2870,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                 cache_query_rows(l_ph_q);
                 l_ph_have.DELETE;
                 FOR r IN 1 .. l_n LOOP
-                    l_ph_have(NVL(group_key(l_rows(r), g_trows(l_ph_row).g), CHR(0))) := TRUE;
+                    l_ph_have(NVL(group_key(l_store, r, g_trows(l_ph_row).g), CHR(0))) := TRUE;
                 END LOOP;
                 FOR i IN 1 .. g_qrows(l_ph_q).COUNT LOOP
                     EXIT WHEN NOT g_qrows(l_ph_q).EXISTS(i);
@@ -2758,7 +2889,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                     CONTINUE WHEN NOT inherit_links(l_query, g_row);   -- su propio padre debe existir
                     g_row(c_ph) := text_value('S');
                     l_n := l_n + 1;
-                    l_rows(l_n) := g_row;
+                    store_row(l_store, l_n, g_row);
                     l_visible(l_n) := FALSE;               -- no se dibuja como detalle
                     l_okey := NULL;
                     FOR c IN REVERSE 1 .. l_chain.COUNT LOOP
@@ -2777,13 +2908,12 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             END LOOP;
             l_okey := l_order.FIRST;
             WHILE l_okey IS NOT NULL LOOP
-                l_sorted(l_sorted.COUNT + 1) := l_rows(l_order(l_okey));
-                l_sflags(l_sorted.COUNT) := l_visible(l_order(l_okey));
+                l_perm(l_perm.COUNT + 1) := l_order(l_okey);
+                l_sflags(l_perm.COUNT) := l_visible(l_order(l_okey));
                 l_okey := l_order.NEXT(l_okey);
             END LOOP;
-            l_rows := l_sorted;
             l_visible := l_sflags;
-            l_sorted.DELETE;
+            l_sflags.DELETE;
         END IF;
 
         IF l_buffer THEN
@@ -2794,7 +2924,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                         IF l_gt_rule.has('ss') THEN
                             l_show := FALSE;
                             FOR k IN 0 .. l_gt_rule.get_array('ss').get_size - 1 LOOP
-                                l_gt_key := i || CHR(2) || k || CHR(2) || group_key(l_rows(r), l_gt_rule.get_array('g'));
+                                l_gt_key := i || CHR(2) || k || CHR(2) || group_key(l_store, row_pos(r), l_gt_rule.get_array('g'));
                                 IF l_gt_values.EXISTS(l_gt_key) AND l_gt_values(l_gt_key) <> 0 THEN
                                     l_show := TRUE;
                                     EXIT;
@@ -2806,7 +2936,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                             END IF;
                             CONTINUE;
                         END IF;
-                        l_gt_key := i || CHR(2) || group_key(l_rows(r), l_gt_rule.get_array('g'));
+                        l_gt_key := i || CHR(2) || group_key(l_store, row_pos(r), l_gt_rule.get_array('g'));
                         -- Disparador de formato del marco del grupo: se imprime si su total cumple OP v.
                         IF NOT l_gt_values.EXISTS(l_gt_key) OR NOT CASE NVL(l_gt_rule.get_string('op'), '>')
                                WHEN '>'  THEN l_gt_values(l_gt_key) >  l_gt_rule.get_number('v')
@@ -2821,17 +2951,17 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                         END IF;
                     END LOOP;
                 END IF;
-                IF l_visible(r) OR l_rows(r).EXISTS(c_ph) THEN
+                IF l_visible(r) OR row_has(l_store, row_pos(r), c_ph) THEN
                     l_any_visible := TRUE;
                     IF g_tables(p_table).vg OR g_tables(p_table).vh THEN
                         FOR j IN 0 .. l_groups.COUNT - 1 LOOP
-                            l_gkey := j || CHR(2) || group_key(l_rows(r), g_trows(l_groups(j)).g);
+                            l_gkey := j || CHR(2) || group_key(l_store, row_pos(r), g_trows(l_groups(j)).g);
                             l_vcounts(l_gkey) := CASE WHEN l_vcounts.EXISTS(l_gkey)
                                                       THEN l_vcounts(l_gkey) ELSE 0 END + 1;
                         END LOOP;
                         FOR f IN 0 .. l_gfooters.COUNT - 1 LOOP   -- cierres: tampoco se imprimen si su grupo quedó vacío
                             l_gkey := 'F' || f || CHR(2)
-                                      || group_key(l_rows(r), g_footers(l_gfooters(f)).g);
+                                      || group_key(l_store, row_pos(r), g_footers(l_gfooters(f)).g);
                             l_vcounts(l_gkey) := CASE WHEN l_vcounts.EXISTS(l_gkey)
                                                       THEN l_vcounts(l_gkey) ELSE 0 END + 1;
                         END LOOP;
@@ -2843,14 +2973,16 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                 RETURN;                               -- sin filas: la sección no se imprime
             END IF;
             l_totals := g_sums;
-            g_row := CASE WHEN l_n > 0 THEN l_rows(1) ELSE g_row END;
+            IF l_n > 0 THEN
+                g_row := row_at(l_store, row_pos(1));
+            END IF;
             IF l_n > 0 THEN
                 l_linked := inherit_links(l_query, g_row);   -- su fila padre (ya validada al leerla)
             END IF;
             ensure(rows_height(p_table, l_header) + rows_height(p_table, l_groups) + table_row(p_table, l_body, 0, FALSE));
             draw_rows(p_table, l_header);
             FOR r IN 1 .. l_n LOOP
-                g_row := l_rows(r);
+                g_row := row_at(l_store, row_pos(r));
                 IF MOD(r, 50) = 1 THEN
                     progress('dibuja ' || l_query || ' fila ' || r || '/' || l_n || ' pag ' || rpt_pdf.page_count);
                 END IF;
@@ -2858,7 +2990,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                 -- Un solo GROUP_END: cada grupo en hoja nueva (comprobantes). 'nb' =
                 -- {{GROUP_END_NO_BREAK}}: el grupo siguiente continúa en la misma hoja.
                 IF l_gfooter IS NOT NULL AND NOT g_footers(l_gfooter).nb AND r > 1 AND
-                   group_key(l_rows(r - 1), g_footers(l_gfooter).g) <>
+                   group_key(l_store, row_pos(r - 1), g_footers(l_gfooter).g) <>
                    group_key(g_row, g_footers(l_gfooter).g)
                    AND (NOT (l_vg OR g_footers(l_gfooter).hx)   -- un grupo oculto no abre hoja nueva
                         OR l_vcounts.EXISTS('F' || (l_gfooters.COUNT - 1) || CHR(2)
@@ -2934,7 +3066,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                         l_gfooter_def := l_gfooters(f);
                         IF (r = l_n OR
                             group_key(g_row, g_footers(l_gfooter_def).g) <>
-                            group_key(l_rows(r + 1), g_footers(l_gfooter_def).g))
+                            group_key(l_store, row_pos(r + 1), g_footers(l_gfooter_def).g))
                            AND (NOT (l_vg OR g_footers(l_gfooter_def).hx)
                                 OR l_vcounts.EXISTS('F' || f || CHR(2) || group_key(g_row, g_footers(l_gfooter_def).g))) THEN
                             l_gkey := group_key(g_row, g_footers(l_gfooter_def).g);
