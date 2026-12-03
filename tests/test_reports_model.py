@@ -686,6 +686,18 @@ class ReportsTitleTests(unittest.TestCase):
 
 
 class LayoutEngineStaticTests(unittest.TestCase):
+    def test_nested_group_page_break_restores_only_repeating_ancestors(self) -> None:
+        body = (Path(__file__).resolve().parents[1] / "sql/modo_layout/rpt_layout.pkb").read_text(encoding="utf-8")
+        table = body[body.index("PROCEDURE data_table("):body.index("END data_table;")]
+        continued = table[table.index("FUNCTION continued_header("):table.index("END continued_header;")]
+        self.assertIn("0 .. p_before - 1", continued)  # excluye el grupo que se abrirá
+        self.assertIn("g_trows(l_title).gh", continued)
+        self.assertIn("NOT g_trows(l_title).ho", continued)
+        self.assertIn("l_vcounts.EXISTS", continued)  # respeta grupos ocultos
+        boundary = table[table.index("l_continued := continued_header(l_j);"):]
+        self.assertLess(boundary.index("next_flow_page;"), boundary.index("draw_rows(p_table, l_continued);"))
+        self.assertLess(boundary.index("draw_rows(p_table, l_continued);"), boundary.index("draw_rows(p_table, l_cluster);"))
+
     def test_draw_rows_keeps_kr_rows_together_before_drawing(self) -> None:
         body = (Path(__file__).resolve().parents[1] / "sql/modo_layout/rpt_layout.pkb").read_text(encoding="utf-8")
         draw = body[body.index("p_flow IN BOOLEAN DEFAULT TRUE) IS"):body.index("END draw_rows;")]

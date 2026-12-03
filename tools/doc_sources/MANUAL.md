@@ -887,6 +887,22 @@ En el modo layout, la clave opcional `disposition` del `.report.json` define có
 
 `{{GROUP_REPEAT:CAMPO}}` declara una fila de grupo igual que `{{GROUP:CAMPO}}` (acepta el nombre del campo del RDF o CONSULTA.COLUMNA, y traduce la clave por los Data Links) y además la repite al continuar ese grupo en otra página, como un marco «Imprimir objeto en: Todas las páginas» de Reports. Sin la marca, con el RDF cargado, se deduce del marco `allPage`; `{{GROUP_HEADER:...}}` lo impide.
 
+La repetición también se aplica cuando el salto ocurre **antes de abrir un subgrupo**. Por ejemplo, si un nuevo día contable o comprobante pasa a otra hoja, arriba vuelven a imprimirse el mes, los títulos de columna y el día vigente que estén marcados para repetirse. El nuevo día o comprobante se imprime una sola vez después de esos encabezados. Para este comportamiento, actualice `sql/modo_layout/rpt_layout.pkb` en Oracle y recompile el reporte después de editar el Word.
+
+Para un libro diario con mes, día y comprobante, conserve este orden de filas antes del detalle:
+
+```
+{{GROUP_REPEAT:Q_1.MES_CON}}{{FIELD:Q_1.CF_TITULO_MES}}
+SECC. | CUENTA | ... | CARGO | ABONO
+{{GROUP_HEADER:Q_1.FEC_COM}}                 [fila separadora, altura mínima 6 mm]
+{{GROUP_REPEAT:Q_1.FEC_COM}}DÍA CONTABLE : {{FIELD:Q_1.FEC_COM|DD/MM/YYYY}}
+{{GROUP_HEADER:Q_1.FEC_COM}}TOTAL POR DÍA ==> | {{SUM:Q_1.IMP_CAR}} | {{SUM:Q_1.IMP_ABO}}
+{{GROUP_HEADER:Q_1.NRO_COM}}COMPROBANTE N° ...
+{{COLUMN:Q_1.SEC_COM}} | ...
+```
+
+La fila separadora contiene solo la marca `GROUP_HEADER` y tiene una altura mínima explícita: deja espacio antes de **cada nuevo día**, sin repetir ese espacio cuando el mismo día continúa en otra hoja. Una fila vacía sin marca después del mes pertenece al grupo del mes y solo separa meses. `GROUP_REPEAT` en la fila del día hace que la fecha reaparezca al continuar sus comprobantes. Mantenga los títulos de columna inmediatamente después del mes para que acompañen ese grupo; evite `PAGE_HEADER` antes del día, porque esa marca también abarca las filas contiguas siguientes.
+
 `{{REPORT_BOTTOM}}` al comienzo de un párrafo del cuerpo envía ese párrafo y todo lo que sigue (firmas, notas) a la última hoja, pegado al pie. Equivale a la clave `bottom_anchor` del proyecto, pero queda declarado en el Word.
 
 `{{KEEP}}` y `{{KEEP_END}}` encierran un bloque del cuerpo (párrafos y tablas estáticas) que debe imprimirse completo en una misma hoja. Si el bloque no cabe en lo que queda de la página, pasa entero a la siguiente; si es más alto que una hoja completa, se imprime normalmente y se parte donde haga falta. Escriba cada marca en un párrafo propio (ese párrafo no se imprime ni ocupa espacio), al comienzo/final de un párrafo con texto o dentro de una celda de una tabla. En una tabla estática la marca vale para la tabla entera (`{{KEEP}}` la abre antes de la tabla y `{{KEEP_END}}` la cierra después; con ambas en la misma tabla, la tabla completa no se parte). En una tabla de datos `{{COLUMN:...}}` la marca vale para su fila: las filas entre `{{KEEP}}` y `{{KEEP_END}}` se imprimen juntas, por ejemplo las firmas del cierre de un grupo, que así se repiten con cada grupo sin partirse; ambas marcas deben quedar en la misma sección de la tabla (encabezado, filas del cierre de grupo o pie), nunca en la fila de detalle. Una fila que solo contiene la marca no se imprime. Las marcas llevan dos llaves: `{KEEP}` con una sola se imprimiría como texto (LAYOUT-TOKEN-011). Reglas: no se admiten en la fila de detalle, en la tabla de cierre `{{GROUP_BOTTOM:...}}`, en el encabezado o el pie, ni anidados, ni con una tabla de datos `{{COLUMN:...}}` dentro, y el bloque debe cerrarse antes de `{{REPORT_BOTTOM}}`. Requiere el `rpt_layout.pkb` actualizado; con uno anterior, el bloque se imprime sin mantenerse junto.

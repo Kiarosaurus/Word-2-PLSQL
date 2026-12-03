@@ -138,3 +138,49 @@ def test_blank_paragraph_moves_only_its_column_after_dependencies(tmp_path, orac
     before, after = positions(render(oracle, plain)), positions(render(oracle, spaced))
     assert after["A"] == before["A"] and after["B"] == before["B"]
     assert before["C"][0][2] - after["C"][0][2] == pytest.approx(17, abs=.1)
+
+
+@pytest.mark.parametrize("boundary", ["day", "voucher", "detail"])
+def test_nested_group_page_break_repeats_month_and_current_day(tmp_path, oracle, boundary):
+    from tests.test_layout import tool
+
+    doc = base_document()
+    table = tool.new_table(doc, 6, [60, 60])
+    table.cell(0, 0).merge(table.cell(0, 1))
+    labels = [
+        "{{GROUP_REPEAT:Q.MONTH}}MONTH {{FIELD:Q.MONTH}}",
+        "COLUMNS",
+        "{{GROUP_HEADER:Q.DAY}}",  # separación: solo al abrir cada día
+        "{{GROUP_REPEAT:Q.DAY}}DAY {{FIELD:Q.DAY}}",
+        "{{GROUP_HEADER:Q.VOUCHER}}VOUCHER {{FIELD:Q.VOUCHER}}",
+        "{{COLUMN:Q.SEQ}}",
+    ]
+    for row, label in zip(table.rows, labels):
+        tool.text_cell(row.cells[0], label)
+        row.height = Mm(10)
+    table.rows[2].height = Mm(6)
+    template, diagnostics = read(doc, tmp_path)
+    assert template is not None, diagnostics.to_dict()
+    template.layout["page"].update(h=90, mt=10, mb=10, hd=0, fd=0)
+    if boundary == "detail":
+        sql = "select 1 as month, 1 as day, 1 as voucher, level as seq from dual connect by level <= 4"
+    else:
+        sql = ("select 1 as month, " + ("level" if boundary == "day" else "1") +
+               " as day, level as voucher, level as seq from dual connect by level <= 2")
+    coords = positions(render(oracle, template, {
+        "Q": {"sql": sql, "columns": ["MONTH", "DAY", "VOUCHER", "SEQ"], "binds": []},
+    }))
+    assert [p[0] for p in coords["MONTH 1"]] == [1, 2]
+    assert [p[0] for p in coords["COLUMNS"]] == [1, 2]
+    if boundary == "day":
+        assert [p[0] for p in coords["DAY 1"]] == [1]
+        assert [p[0] for p in coords["DAY 2"]] == [2]
+    else:
+        assert [p[0] for p in coords["DAY 1"]] == [1, 2]
+    if boundary == "detail":
+        assert [p[0] for p in coords["VOUCHER 1"]] == [1]
+    else:
+        assert [p[0] for p in coords["VOUCHER 2"]] == [2]
+    assert coords["MONTH 1"][1][2] > coords["COLUMNS"][1][2]
+    current_day = "DAY 2" if boundary == "day" else "DAY 1"
+    assert coords["COLUMNS"][1][2] > coords[current_day][-1][2]

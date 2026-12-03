@@ -156,7 +156,9 @@ BEGIN
 END;
 
 -- ---------------------------------------------------------------- 6. comparación
--- Última ejecución "antes" y "despues" de cada reporte.
+-- Última ejecución de cada reporte con las dos etiquetas de "e". Para comparar otras
+-- versiones del motor, cambie solo esas dos etiquetas.
+WITH e AS (SELECT 'antes' AS a, 'despues' AS d FROM dual)
 SELECT a.reporte,
        a.segundos AS seg_antes,
        d.segundos AS seg_despues,
@@ -169,10 +171,10 @@ SELECT a.reporte,
             THEN rpt_pdf_diff(a.pdf, d.pdf) END AS diferencias,
        a.error AS error_antes,
        d.error AS error_despues
-FROM   rpt_ref a
-JOIN   rpt_ref d ON d.reporte = a.reporte
-WHERE  a.id = (SELECT MAX(id) FROM rpt_ref x WHERE x.reporte = a.reporte AND x.etiqueta = 'antes')
-AND    d.id = (SELECT MAX(id) FROM rpt_ref x WHERE x.reporte = d.reporte AND x.etiqueta = 'despues')
+FROM   e, rpt_ref a, rpt_ref d
+WHERE  d.reporte = a.reporte
+AND    a.id = (SELECT MAX(x.id) FROM rpt_ref x WHERE x.reporte = a.reporte AND x.etiqueta = e.a)
+AND    d.id = (SELECT MAX(x.id) FROM rpt_ref x WHERE x.reporte = d.reporte AND x.etiqueta = e.d)
 ORDER  BY a.reporte;
 
 -- Al terminar las pruebas:

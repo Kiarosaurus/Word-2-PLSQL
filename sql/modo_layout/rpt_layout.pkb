@@ -2474,11 +2474,33 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         l_order   t_pos_map;
         l_sorted  t_rows;
         l_sflags  t_row_flags;
+        l_continued t_list;
         l_okey    VARCHAR2(128);
         l_cq      VARCHAR2(128);
         l_cp      VARCHAR2(128);
         l_cfilters JSON_ARRAY_T;
         l_cfilter JSON_OBJECT_T;
+        -- Al abrir un subgrupo en otra hoja, siguen vigentes los encabezados de sus
+        -- padres. No incluir el grupo que va a abrirse: se dibuja después una sola vez.
+        FUNCTION continued_header(p_before IN PLS_INTEGER) RETURN t_list IS
+            l_result t_list;
+            l_title  PLS_INTEGER;
+        BEGIN
+            FOR i IN 0 .. l_header.COUNT - 1 LOOP
+                l_title := l_header(i);
+                IF NOT g_trows(l_title).ho THEN l_result(l_result.COUNT) := l_title; END IF;
+            END LOOP;
+            FOR i IN 0 .. p_before - 1 LOOP
+                l_title := l_groups(i);
+                IF g_trows(l_title).gh AND
+                   (NOT (l_vg OR g_trows(l_title).hx) OR
+                    l_vcounts.EXISTS(i || CHR(2) || group_key(g_row, g_trows(l_title).g))) THEN
+                    l_result(l_result.COUNT) := l_title;
+                END IF;
+            END LOOP;
+            RETURN l_result;
+        END continued_header;
+
         -- Datos de la fila recién leída (en g_row): fórmulas, acumulados y totales.
         -- Suma p_amount al total de la tabla y a los subtotales de cada grupo y cierre.
         PROCEDURE add_total(p_key IN VARCHAR2, p_amount IN NUMBER) IS
@@ -2893,9 +2915,10 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                             l_follow := l_follow + rows_height(
                                 p_table, row_slice(l_groups, l_last + 1, l_groups.COUNT - 1));
                             IF g_y + rows_height(p_table, l_cluster) + l_follow > g_limit AND g_y > g_top + 0.01 THEN
+                                l_continued := continued_header(l_j);
                                 next_flow_page;
                                 g_y := g_top;
-                                draw_rows(p_table, l_header);
+                                draw_rows(p_table, l_continued);
                             END IF;
                             draw_rows(p_table, l_cluster);
                             g_sums := l_totals;
