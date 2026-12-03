@@ -64,6 +64,10 @@ CREATE TABLE rpt_medicion (
 --   GUARDAR  FILA guardando cada fila (con 18 valores más, como las 6 fórmulas y los 12
 --            marcadores de posición que RPT_LAYOUT agrega a cada fila de FCR208) en una
 --            colección t_rows, como l_rows en data_table. Mide cuánta memoria ocupan.
+--   COLUMNAS FILA guardando los mismos valores que GUARDAR, pero por columna: una lista por
+--            columna con un valor por fila, sin el nombre del valor en cada fila. Después
+--            arma otra vez cada fila (t_value_map) desde las columnas, como haría el dibujo.
+--            Compara memoria con GUARDAR; la nota trae el tiempo de volver a armar las filas.
 --   FORMULA  p_veces llamadas a CF_COD_ADM con DBMS_SQL, como eval_formula: costo de cada
 --            fórmula por fila, sin la consulta.
 --   COMPLETO rpt_perf_run (FCR208 completo, sin perfil) y la PGA máxima de la sesión.
@@ -99,6 +103,22 @@ ORDER BY 5, 6, 4, 3, 2, 7, 5, 6, A.ANO_CON, A.MES_CON, A.DIA_CON, A.TIP_COM, B.N
     TYPE t_ntabs IS TABLE OF DBMS_SQL.NUMBER_TABLE INDEX BY PLS_INTEGER;
     TYPE t_dtabs IS TABLE OF DBMS_SQL.DATE_TABLE INDEX BY PLS_INTEGER;
     TYPE t_vtabs IS TABLE OF DBMS_SQL.VARCHAR2_TABLE INDEX BY PLS_INTEGER;
+    -- COLUMNAS: un valor por fila en cada columna; las columnas van por posición.
+    TYPE t_ncol IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+    TYPE t_dcol IS TABLE OF DATE INDEX BY PLS_INTEGER;
+    TYPE t_tcol IS TABLE OF VARCHAR2(4000) INDEX BY PLS_INTEGER;
+    TYPE t_ncols IS TABLE OF t_ncol INDEX BY PLS_INTEGER;
+    TYPE t_dcols IS TABLE OF t_dcol INDEX BY PLS_INTEGER;
+    TYPE t_tcols IS TABLE OF t_tcol INDEX BY PLS_INTEGER;
+    TYPE t_names IS TABLE OF VARCHAR2(261) INDEX BY PLS_INTEGER;
+    l_cn      t_ncols;
+    l_cd      t_dcols;
+    l_ct      t_tcols;
+    l_ncempty t_ncol;
+    l_dcempty t_dcol;
+    l_tcempty t_tcol;
+    l_names   t_names;                                -- columnas de la consulta y calculados
+    l_t1      PLS_INTEGER;
     l_cursor  INTEGER;
     l_desc    DBMS_SQL.DESC_TAB3;
     l_count   INTEGER;
@@ -135,11 +155,16 @@ ORDER BY 5, 6, 4, 3, 2, 7, 5, 6, A.ANO_CON, A.MES_CON, A.DIA_CON, A.TIP_COM, B.N
             RETURN NULL;
     END stat;
 
+    -- Los valores se calculan antes del INSERT: una función local no puede usarse dentro de SQL
+    -- (PLS-00231).
     PROCEDURE guardar(p_nota IN VARCHAR2) IS
+        l_seg     NUMBER := (DBMS_UTILITY.GET_TIME - l_t0) / 100;
+        l_pga     NUMBER := stat('session pga memory');
+        l_pga_max NUMBER := stat('session pga memory max');
+        l_nota    VARCHAR2(4000) := SUBSTR(p_nota, 1, 4000);
     BEGIN
         INSERT INTO rpt_medicion (etiqueta, prueba, filas, segundos, pga_mb, pga_max_mb, nota)
-        VALUES (p_etiqueta, p_prueba, l_filas, (DBMS_UTILITY.GET_TIME - l_t0) / 100,
-                stat('session pga memory'), stat('session pga memory max'), SUBSTR(p_nota, 1, 4000));
+        VALUES (p_etiqueta, p_prueba, l_filas, l_seg, l_pga, l_pga_max, l_nota);
         COMMIT;
     END guardar;
 
@@ -179,8 +204,25 @@ BEGIN
     l_t0 := DBMS_UTILITY.GET_TIME;
     l_pga0 := stat('session pga memory');
 
-    IF p_prueba IN ('FILA', 'GUARDAR') THEN
+    IF p_prueba IN ('FILA', 'GUARDAR', 'COLUMNAS') THEN
         abrir;
+        -- COLUMNAS: nombre de cada posición; después de las de la consulta, los 18 calculados.
+        FOR i IN 1 .. l_count LOOP
+            l_names(i) := UPPER(l_desc(i).col_name);
+        END LOOP;
+        FOR i IN 1 .. 6 LOOP
+            l_names(l_count + i) := 'CF_FORMULA_' || i;
+        END LOOP;
+        FOR i IN 1 .. 12 LOOP
+            l_names(l_count + 6 + i) := 'CP_MARCADOR_' || i;
+        END LOOP;
+        IF p_prueba = 'COLUMNAS' THEN
+            FOR i IN 1 .. l_names.COUNT LOOP
+                l_cn(i) := l_ncempty;
+                l_cd(i) := l_dcempty;
+                l_ct(i) := l_tcempty;
+            END LOOP;
+        END IF;
         FOR i IN 1 .. l_count LOOP                       -- como define_columns
             IF es_numero(l_desc(i).col_type) THEN
                 DBMS_SQL.DEFINE_COLUMN(l_cursor, i, l_number);
@@ -208,12 +250,48 @@ BEGIN
             IF p_prueba = 'GUARDAR' THEN
                 agregar_calculados;
                 l_rows(l_filas) := l_row;
+            ELSIF p_prueba = 'COLUMNAS' THEN
+                agregar_calculados;                      -- la fila completa, como en GUARDAR
+                FOR i IN 1 .. l_names.COUNT LOOP
+                    l_v := l_row(l_names(i));
+                    IF l_v.kind = 'N' THEN
+                        l_cn(i)(l_filas) := l_v.n;
+                    ELSIF l_v.kind = 'D' THEN
+                        l_cd(i)(l_filas) := l_v.d;
+                    ELSE
+                        l_ct(i)(l_filas) := l_v.t;
+                    END IF;
+                END LOOP;
             END IF;
         END LOOP;
         DBMS_SQL.CLOSE_CURSOR(l_cursor);
-        -- GUARDAR: se mide con las filas todavía en memoria.
-        guardar('PGA al empezar: ' || l_pga0 || ' MB');
+        IF p_prueba = 'COLUMNAS' THEN
+            -- Volver a armar cada fila desde las columnas, como lo haría el dibujo.
+            l_t1 := DBMS_UTILITY.GET_TIME;
+            FOR r IN 1 .. l_filas LOOP
+                l_row.DELETE;
+                FOR i IN 1 .. l_names.COUNT LOOP
+                    l_v := NULL;
+                    IF i <= l_count AND es_numero(l_desc(i).col_type) THEN
+                        l_v.kind := 'N'; l_v.n := l_cn(i)(r);
+                    ELSIF i <= l_count AND es_fecha(l_desc(i).col_type) THEN
+                        l_v.kind := 'D'; l_v.d := l_cd(i)(r);
+                    ELSE
+                        l_v.kind := 'T'; l_v.t := l_ct(i)(r);
+                    END IF;
+                    l_row(l_names(i)) := l_v;
+                END LOOP;
+            END LOOP;
+            l_t1 := DBMS_UTILITY.GET_TIME - l_t1;
+        END IF;
+        -- GUARDAR y COLUMNAS: se mide con las filas todavía en memoria.
+        guardar('PGA al empezar: ' || l_pga0 || ' MB'
+                || CASE WHEN p_prueba = 'COLUMNAS'
+                        THEN '; volver a armar las filas: ' || l_t1 / 100 || ' s' END);
         l_rows.DELETE;
+        l_cn.DELETE;
+        l_cd.DELETE;
+        l_ct.DELETE;
 
     ELSIF p_prueba IN ('LOTE', 'SOLO_SQL') THEN
         abrir;
@@ -460,12 +538,41 @@ SELECT * FROM (
 
 -- ---------------------------------------------------------------- 6. memoria sin v$mystat en jobs
 -- Si pga_mb sale vacío en rpt_medicion pero la sección 1 funcionó, el permiso llega por un rol
--- (los procedimientos no lo usan). Mida desde DataGrip, en la MISMA sesión y en este orden:
---   BEGIN rpt_perf_run('pga datagrip', '2024'); END;
---   SELECT ROUND(m.value / 1048576, 1) AS pga_max_mb FROM v$mystat m
---   JOIN v$statname n ON n.statistic# = m.statistic# WHERE n.name = 'session pga memory max';
--- Si la sección 1 también falló, pida al DBA solo lectura sobre V_$MYSTAT y V_$STATNAME, o la
--- PGA máxima de la sesión del job mientras corre (v$process.pga_max_mem de su SID).
+-- (los procedimientos no lo usan). Mida en APEX SQL Commands con un solo bloque anónimo: cada
+-- ejecución puede caer en otra sesión del pool, así que la prueba y la lectura van juntas.
+-- "max antes" debe salir bajo (20-50 MB); si sale alto, APEX repitió una sesión ya usada:
+-- vuelva a ejecutarlo. El máximo solo sube: mida primero lo que ocupa menos.
+-- Resultado del 2026-12-03 (FCR208 2024): antes 19,4; FILA 38,7; GUARDAR 1295,2;
+-- FCR208 completo (rpt_perf_run) 1296,8 MB.
+DECLARE
+    l_antes NUMBER;
+    l_fila  NUMBER;
+    FUNCTION pga_max RETURN NUMBER IS
+        l NUMBER;
+    BEGIN
+        EXECUTE IMMEDIATE q'[
+            SELECT ROUND(m.value / 1048576, 1)
+            FROM   v$mystat m JOIN v$statname n ON n.statistic# = m.statistic#
+            WHERE  n.name = 'session pga memory max']' INTO l;
+        RETURN l;
+    END pga_max;
+BEGIN
+    l_antes := pga_max;
+    rpt_medir('FILA', '2024', 'memoria apex');        -- lee sin guardar
+    l_fila := pga_max;
+    rpt_medir('COLUMNAS', '2024', 'memoria apex');    -- cambie por GUARDAR para la forma actual
+    DBMS_OUTPUT.PUT_LINE('max antes = ' || l_antes || ' MB');
+    DBMS_OUTPUT.PUT_LINE('max FILA  = ' || l_fila  || ' MB');
+    DBMS_OUTPUT.PUT_LINE('max final = ' || pga_max || ' MB');
+END;
+
+-- FCR208 completo, en el mismo bloque (unos 5 minutos; APEX puede cortarlo por tiempo):
+--   DECLARE l_mb NUMBER; BEGIN rpt_perf_run('pga apex', '2024');
+--   EXECUTE IMMEDIATE q'[SELECT ROUND(m.value / 1048576, 1) FROM v$mystat m JOIN v$statname n
+--   ON n.statistic# = m.statistic# WHERE n.name = 'session pga memory max']' INTO l_mb;
+--   DBMS_OUTPUT.PUT_LINE('pga_max_mb = ' || l_mb); END;
+-- Si v$mystat tampoco se puede leer en APEX, pida al DBA solo lectura sobre V_$MYSTAT y
+-- V_$STATNAME, o la PGA máxima de la sesión del job mientras corre (v$process.pga_max_mem).
 
 -- Al terminar:
 --   DROP PROCEDURE rpt_medir;

@@ -177,7 +177,64 @@ AND    a.id = (SELECT MAX(x.id) FROM rpt_ref x WHERE x.reporte = a.reporte AND x
 AND    d.id = (SELECT MAX(x.id) FROM rpt_ref x WHERE x.reporte = d.reporte AND x.etiqueta = e.d)
 ORDER  BY a.reporte;
 
+-- ---------------------------------------------------------------- 7. todas las diferencias
+-- rpt_pdf_diff muestra solo las primeras: en un reporte de muchas hojas, la fecha y hora de
+-- cada hoja las agotan. Esta función recorre el PDF entero (mismo tamaño) y cuenta las
+-- diferencias que NO son fecha u hora: su contexto tiene una fecha (02/12/2026, 02/DEC/2...) u
+-- hora (18:07) y, cambiando cada dígito por #, queda igual en los dos PDF.
+CREATE OR REPLACE FUNCTION rpt_pdf_diff_resto(p_a IN BLOB, p_b IN BLOB) RETURN VARCHAR2 IS
+    c_chunk CONSTANT PLS_INTEGER := 32000;
+    c_fecha CONSTANT VARCHAR2(100) := '[0-9]{2}/([0-9]{2}|[A-Z]{3})/[0-9]|[0-9]{1,2}:[0-9]{2}';
+    l_len   NUMBER := NVL(DBMS_LOB.GETLENGTH(p_a), 0);
+    l_pos   NUMBER := 1;
+    l_at    NUMBER;
+    l_total PLS_INTEGER := 0;
+    l_otras PLS_INTEGER := 0;
+    l_a     VARCHAR2(200);
+    l_b     VARCHAR2(200);
+    l_first VARCHAR2(1000);
+
+    FUNCTION around(p_lob IN BLOB, p_at IN NUMBER) RETURN VARCHAR2 IS
+    BEGIN
+        RETURN TRANSLATE(UTL_RAW.CAST_TO_VARCHAR2(DBMS_LOB.SUBSTR(p_lob, 50, GREATEST(p_at - 25, 1))),
+                         CHR(10) || CHR(13), '  ');
+    END around;
+BEGIN
+    IF l_len <> NVL(DBMS_LOB.GETLENGTH(p_b), 0) THEN
+        RETURN 'Tamaños distintos: compárelos por texto';
+    END IF;
+    WHILE l_pos <= l_len LOOP
+        l_at := UTL_RAW.COMPARE(DBMS_LOB.SUBSTR(p_a, c_chunk, l_pos), DBMS_LOB.SUBSTR(p_b, c_chunk, l_pos));
+        IF l_at = 0 THEN
+            l_pos := l_pos + c_chunk;
+        ELSE
+            l_at := l_pos + l_at - 1;
+            l_total := l_total + 1;
+            l_a := around(p_a, l_at);
+            l_b := around(p_b, l_at);
+            IF NOT (REGEXP_LIKE(l_a, c_fecha)
+                    AND REGEXP_REPLACE(l_a, '[0-9]', '#') = REGEXP_REPLACE(l_b, '[0-9]', '#')) THEN
+                l_otras := l_otras + 1;
+                IF l_first IS NULL THEN
+                    l_first := ' Primera: byte ' || l_at || ' antes [' || l_a || '] despues [' || l_b || ']';
+                END IF;
+            END IF;
+            l_pos := l_at + 50;
+        END IF;
+    END LOOP;
+    RETURN 'Diferencias: ' || l_total || '; que no son fecha u hora: ' || l_otras || l_first;
+END rpt_pdf_diff_resto;
+
+WITH e AS (SELECT 'antes' AS a, 'despues' AS d FROM dual)
+SELECT a.reporte, rpt_pdf_diff_resto(a.pdf, d.pdf) AS resto
+FROM   e, rpt_ref a, rpt_ref d
+WHERE  d.reporte = a.reporte
+AND    a.id = (SELECT MAX(x.id) FROM rpt_ref x WHERE x.reporte = a.reporte AND x.etiqueta = e.a)
+AND    d.id = (SELECT MAX(x.id) FROM rpt_ref x WHERE x.reporte = d.reporte AND x.etiqueta = e.d)
+ORDER  BY a.reporte;
+
 -- Al terminar las pruebas:
+--   DROP FUNCTION rpt_pdf_diff_resto;
 --   DROP FUNCTION rpt_pdf_diff;
 --   DROP PROCEDURE rpt_ref_run;
 --   DROP TABLE rpt_ref PURGE;
