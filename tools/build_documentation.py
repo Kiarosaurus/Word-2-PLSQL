@@ -489,6 +489,8 @@ DOCUMENTS = (
      "Guía de inicio · Versión 1.0"),
     ("SQL_README.md", "sql/README.docx", "Objetos de base de datos",
      "Motores comunes del modo simple y del modo layout · Oracle APEX 24.2"),
+    ("RENDIMIENTO.md", "docs/Informe_de_rendimiento.docx", "Informe de rendimiento del motor PDF",
+     "Modo layout · tiempo, memoria y tamaño del PDF · diciembre de 2026"),
     ("EXAMPLES_README.md", "proyectos/demo/README.docx", "Proyectos de demostración",
      "entidades (modo simple, página 70) y estado_cuenta (modo layout, página 71)"),
 )
