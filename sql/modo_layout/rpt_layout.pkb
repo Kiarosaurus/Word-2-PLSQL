@@ -184,6 +184,37 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     -- la misma fila sin volver a medirla (data_row mide, comprueba si cabe y luego dibuja).
     g_measured_cells t_heights;
     g_measured_h     NUMBER;
+    -- Rendimiento: líneas de cada párrafo que table_row acaba de medir, para dibujarlo sin
+    -- resolver ni medir el texto otra vez. Se guardan al medir (g_record) y se usan al dibujar
+    -- la misma fila (g_replay), con el mismo ancho. Cada medición de fila las reemplaza.
+    TYPE r_frag IS RECORD (
+        txt VARCHAR2(32767),
+        run_index PLS_INTEGER,
+        width_mm NUMBER
+    );
+    TYPE t_frags IS TABLE OF r_frag INDEX BY PLS_INTEGER;
+    TYPE r_play IS RECORD (
+        w     NUMBER,              -- ancho con que se midió
+        clip  BOOLEAN,
+        empty BOOLEAN,             -- solo marcadores vacíos: no ocupa alto
+        c1    PLS_INTEGER,         -- líneas en g_play_lines
+        cn    PLS_INTEGER,
+        tail  PLS_INTEGER          -- texto (g_runs) de la última fuente medida después de dibujar
+    );
+    TYPE t_plays IS TABLE OF r_play INDEX BY PLS_INTEGER;
+    TYPE r_play_line IS RECORD (
+        line PLS_INTEGER,          -- línea de origen (g_lines)
+        h    NUMBER,
+        w    NUMBER,
+        f1   PLS_INTEGER,          -- fragmentos en g_play_frags
+        fn   PLS_INTEGER
+    );
+    TYPE t_play_lines IS TABLE OF r_play_line INDEX BY PLS_INTEGER;
+    g_plays      t_plays;          -- por párrafo (g_paras)
+    g_play_lines t_play_lines;
+    g_play_frags t_frags;
+    g_record     BOOLEAN := FALSE;
+    g_replay     BOOLEAN := FALSE;
 
     -- ------------------------------------------------------------ binds
     FUNCTION bind_text(p_name IN VARCHAR2, p_value IN VARCHAR2) RETURN t_bind IS
@@ -1799,6 +1830,11 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         g_tables.DELETE;
         g_blocks.DELETE;
         g_blists.DELETE;
+        g_plays.DELETE;
+        g_play_lines.DELETE;
+        g_play_frags.DELETE;
+        g_record := FALSE;
+        g_replay := FALSE;
     END clear_layout;
 
     -- ------------------------------------------------------------ medidas y dibujo
@@ -1819,17 +1855,11 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         p_para IN PLS_INTEGER, p_x IN NUMBER, p_y IN NUMBER, p_w IN NUMBER, p_draw IN BOOLEAN,
         p_clip IN BOOLEAN DEFAULT FALSE
     ) RETURN NUMBER IS
-        TYPE t_fragment IS RECORD (
-            txt VARCHAR2(32767),
-            run_index PLS_INTEGER,
-            width_mm NUMBER
-        );
-        TYPE t_fragments IS TABLE OF t_fragment INDEX BY PLS_INTEGER;
         l_first_line  PLS_INTEGER := g_paras(p_para).ini;
         l_line_count  PLS_INTEGER := g_paras(p_para).cnt;
         l_line        PLS_INTEGER;                 -- línea actual (g_lines)
         l_run         PLS_INTEGER;                 -- texto actual (g_runs)
-        l_fragments   t_fragments;
+        l_fragments   t_frags;
         l_count       PLS_INTEGER := 0;
         l_y           NUMBER := p_y + NVL(g_paras(p_para).bf, 0);
         l_h           NUMBER;
@@ -1856,9 +1886,15 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         -- Textos ya resueltos al revisar si el párrafo es visible: no se resuelven otra vez.
         TYPE t_texts IS TABLE OF VARCHAR2(32767) INDEX BY PLS_INTEGER;
         l_resolved    t_texts;
+        -- Medición que se guarda para dibujar después sin repetirla (ver g_plays).
+        l_rec         BOOLEAN := g_record AND NOT p_draw;
+        l_rec_c1      PLS_INTEGER := g_play_lines.COUNT + 1;
+        l_tail        PLS_INTEGER;               -- última fuente medida sin dibujar después
+        l_play        r_play;
 
         FUNCTION width_of(p_run IN PLS_INTEGER, p_text IN VARCHAR2) RETURN NUMBER IS
         BEGIN
+            l_tail := p_run;
             rpt_pdf.set_font(g_runs(p_run).f, g_runs(p_run).s);
             RETURN rpt_pdf.text_width_mm(p_text);
         END width_of;
@@ -1881,7 +1917,22 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         PROCEDURE finish_line IS
             l_part PLS_INTEGER;
             l_part_w NUMBER;
+            l_n PLS_INTEGER;
         BEGIN
+            IF l_rec THEN
+                l_n := g_play_lines.COUNT + 1;
+                g_play_lines(l_n).line := l_line;
+                g_play_lines(l_n).h := l_h;
+                g_play_lines(l_n).w := l_w;
+                g_play_lines(l_n).f1 := g_play_frags.COUNT + 1;
+                FOR j IN 1 .. l_count LOOP
+                    g_play_frags(g_play_frags.COUNT + 1) := l_fragments(j);
+                END LOOP;
+                g_play_lines(l_n).fn := g_play_frags.COUNT;
+            END IF;
+            IF l_count > 0 THEN
+                l_tail := NULL;                      -- al dibujar, la fuente queda la del texto
+            END IF;
             IF p_draw AND l_count > 0 THEN
                 l_x := CASE g_paras(p_para).al
                     WHEN 'R' THEN p_x + p_w - l_ri - l_w
@@ -1916,7 +1967,44 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                 l_limit := GREATEST(NVL(p_w, 0) - l_li - l_ri, 0.1);
             END IF;
         END finish_line;
+
+        PROCEDURE keep_play(p_empty IN BOOLEAN) IS
+        BEGIN
+            IF l_rec THEN
+                l_play.w := p_w;
+                l_play.clip := NVL(p_clip, FALSE);
+                l_play.empty := p_empty;
+                l_play.c1 := l_rec_c1;
+                l_play.cn := g_play_lines.COUNT;
+                l_play.tail := l_tail;
+                g_plays(p_para) := l_play;
+            END IF;
+        END keep_play;
     BEGIN
+        -- La misma fila se acaba de medir con este ancho: se dibujan las líneas guardadas, en el
+        -- mismo orden y con los mismos cálculos de posición (finish_line).
+        IF p_draw AND g_replay AND g_plays.EXISTS(p_para) THEN
+            l_play := g_plays(p_para);
+            IF l_play.w = p_w AND l_play.clip = NVL(p_clip, FALSE) THEN
+                IF l_play.empty THEN
+                    RETURN 0;
+                END IF;
+                FOR c IN l_play.c1 .. l_play.cn LOOP
+                    l_line := g_play_lines(c).line;
+                    l_h := g_play_lines(c).h;
+                    FOR f IN g_play_lines(c).f1 .. g_play_lines(c).fn LOOP
+                        l_count := l_count + 1;
+                        l_fragments(l_count) := g_play_frags(f);
+                    END LOOP;
+                    l_w := g_play_lines(c).w;
+                    finish_line;
+                END LOOP;
+                IF l_play.tail IS NOT NULL THEN
+                    rpt_pdf.set_font(g_runs(l_play.tail).f, g_runs(l_play.tail).s);
+                END IF;
+                RETURN l_y + NVL(g_paras(p_para).af, 0) - p_y;
+            END IF;
+        END IF;
         -- Un párrafo de solo marcadores que quedan vacíos no ocupa alto (un campo sin dato no
         -- deja un hueco). Un párrafo en blanco del Word, en cambio, es un espacio a propósito
         -- (por ejemplo entre dos tablas) y conserva su alto.
@@ -1936,6 +2024,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             EXIT WHEN l_visible;
         END LOOP;
         IF NOT l_visible AND l_markers THEN
+            keep_play(TRUE);
             RETURN 0;
         END IF;
         FOR i IN 0 .. l_line_count - 1 LOOP
@@ -2025,6 +2114,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             END LOOP;
             finish_line;
         END LOOP;
+        keep_play(FALSE);
         RETURN l_y + NVL(g_paras(p_para).af, 0) - p_y;
     END paragraph;
 
@@ -2105,12 +2195,17 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             l_heights := g_measured_cells;
             l_h := g_measured_h;
         ELSE
+            g_plays.DELETE;                         -- solo vale la medición de esta fila
+            g_play_lines.DELETE;
+            g_play_frags.DELETE;
+            g_record := TRUE;
             FOR i IN 0 .. l_n - 1 LOOP
                 l_cell := l_cells(i);
                 l_w := cell_w(p_table, g_cells(l_cell).c, NVL(g_cells(l_cell).sp, 1)) - l_pad0 - l_pad2;
                 l_heights(i) := paragraphs_height(l_cell, l_w, g_cells(l_cell).clip);
                 l_h := GREATEST(l_h, l_heights(i) + l_pad1 + l_pad3);
             END LOOP;
+            g_record := FALSE;
             -- Incluso una altura exacta de Word debe crecer si el valor real ocupa más líneas:
             -- el PDF no recorta texto y, de lo contrario, invadiría la fila siguiente.
             IF l_rule IN ('exact', 'atLeast') THEN
@@ -2129,6 +2224,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             l_xs(i) := cell_x(p_table, g_cells(l_cell).c);
             l_ws(i) := cell_w(p_table, g_cells(l_cell).c, NVL(g_cells(l_cell).sp, 1));
         END LOOP;
+        g_replay := TRUE;                       -- los párrafos se dibujan como se midieron
         FOR pass IN 1 .. 3 LOOP                 -- 1 rellenos, 2 textos, 3 bordes
             FOR i IN 0 .. l_n - 1 LOOP
                 l_cell := l_cells(i);
@@ -2154,7 +2250,13 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                 END IF;
             END LOOP;
         END LOOP;
+        g_replay := FALSE;
         RETURN l_h;
+    EXCEPTION
+        WHEN OTHERS THEN
+            g_record := FALSE;
+            g_replay := FALSE;
+            RAISE;
     END table_row;
 
     -- ------------------------------------------------------------ flujo del cuerpo

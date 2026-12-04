@@ -766,6 +766,22 @@ class LayoutEngineStaticTests(unittest.TestCase):
         self.assertIn("l_heights := g_measured_cells;", row)
         self.assertIn("l_content := l_heights(i);", row)
         self.assertEqual(row.count("paragraphs_height("), 1)
+        # Los párrafos medidos por la fila se dibujan sin resolver ni medir otra vez.
+        self.assertLess(row.index("g_plays.DELETE;"), row.index("g_record := TRUE;"))
+        self.assertLess(row.index("g_record := TRUE;"), row.index("paragraphs_height("))
+        self.assertLess(row.index("paragraphs_height("), row.index("g_record := FALSE;"))
+        self.assertLess(row.index("g_replay := TRUE;"), row.index("FOR pass IN 1 .. 3 LOOP"))
+        self.assertIn("g_replay := FALSE;\n        RETURN l_h;", row)
+        para = body[body.index("    FUNCTION paragraph("):body.index("END paragraph;")]
+        replay = para[para.index("IF p_draw AND g_replay AND g_plays.EXISTS(p_para) THEN"):]
+        self.assertLess(replay.index("IF l_play.w = p_w AND l_play.clip = NVL(p_clip, FALSE) THEN"),
+                        replay.index("finish_line;"))
+        self.assertLess(replay.index("finish_line;"), replay.index("resolve("))
+        self.assertEqual(para.count("keep_play(TRUE);"), 1)
+        self.assertEqual(para.count("keep_play(FALSE);"), 1)
+        clear = body[body.index("PROCEDURE clear_layout IS"):body.index("END clear_layout;")]
+        for reset in ("g_plays.DELETE;", "g_record := FALSE;", "g_replay := FALSE;"):
+            self.assertIn(reset, clear)
         # Cada texto del párrafo se resuelve una vez.
         para = body[body.index("FUNCTION paragraph("):body.index("END paragraph;")]
         self.assertEqual(para.count("resolve(g_runs(l_run).t)"), 2)   # revisión y respaldo
