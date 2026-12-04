@@ -785,6 +785,10 @@ class LayoutEngineStaticTests(unittest.TestCase):
         self.assertIn("g_buffer := NULL;", pdf[pdf.index("PROCEDURE new_document("):pdf.index("END new_document;")])
         width = pdf[pdf.index("FUNCTION text_width_mm"):pdf.index("END text_width_mm;")]
         self.assertLess(width.index("g_width_cache.EXISTS(l_key)"), width.index("to_ansi(p_text)"))
+        # Los colores convertidos se guardan; el cálculo queda en rgb_calc.
+        rgb = pdf[pdf.index("    FUNCTION rgb("):pdf.index("END rgb;")]
+        self.assertLess(rgb.index("g_rgb_cache.EXISTS(p_hex)"), rgb.index("l_rgb := rgb_calc(p_hex);"))
+        self.assertNotIn("TO_NUMBER", rgb)
 
     def test_detail_table_inherits_parent_rows_through_data_links(self) -> None:
         body = (Path(__file__).resolve().parents[1] / "sql" / "modo_layout" / "rpt_layout.pkb").read_text(

@@ -29,6 +29,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
     TYPE t_widths IS TABLE OF PLS_INTEGER INDEX BY PLS_INTEGER;
     TYPE t_blobs  IS TABLE OF BLOB INDEX BY PLS_INTEGER;
     TYPE t_width_cache IS TABLE OF PLS_INTEGER INDEX BY VARCHAR2(400);
+    TYPE t_rgb_cache   IS TABLE OF VARCHAR2(100) INDEX BY VARCHAR2(30);
 
     g_w_regular   t_widths;
     g_w_bold      t_widths;
@@ -49,6 +50,10 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
     -- palabras y números. La clave es el texto en hexadecimal, así no depende de NLS_SORT.
     c_cache_max   CONSTANT PLS_INTEGER := 50000;
     g_width_cache t_width_cache;
+    -- Colores ya convertidos a "r g b": un reporte usa pocos colores, pero cada texto, línea
+    -- y rectángulo los vuelve a pedir (millones de veces en los reportes grandes).
+    c_rgb_max     CONSTANT PLS_INTEGER := 1000;
+    g_rgb_cache   t_rgb_cache;
 
     -- ------------------------------------------------------------ utilidades
     PROCEDURE load_widths(p_list IN VARCHAR2, p_target IN OUT NOCOPY t_widths) IS
@@ -81,11 +86,27 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
         RETURN num(g_height_pt - p_mm * c_pt_per_mm);
     END y_pt;
 
-    FUNCTION rgb(p_hex IN VARCHAR2) RETURN VARCHAR2 IS
+    FUNCTION rgb_calc(p_hex IN VARCHAR2) RETURN VARCHAR2 IS
     BEGIN
         RETURN num(TO_NUMBER(SUBSTR(p_hex, 1, 2), 'XX') / 255) || ' ' ||
                num(TO_NUMBER(SUBSTR(p_hex, 3, 2), 'XX') / 255) || ' ' ||
                num(TO_NUMBER(SUBSTR(p_hex, 5, 2), 'XX') / 255);
+    END rgb_calc;
+
+    FUNCTION rgb(p_hex IN VARCHAR2) RETURN VARCHAR2 IS
+        l_rgb VARCHAR2(100);
+    BEGIN
+        IF p_hex IS NULL OR LENGTH(p_hex) > 30 THEN
+            RETURN rgb_calc(p_hex);
+        END IF;
+        IF g_rgb_cache.EXISTS(p_hex) THEN
+            RETURN g_rgb_cache(p_hex);
+        END IF;
+        l_rgb := rgb_calc(p_hex);
+        IF g_rgb_cache.COUNT < c_rgb_max THEN
+            g_rgb_cache(p_hex) := l_rgb;
+        END IF;
+        RETURN l_rgb;
     END rgb;
 
     FUNCTION to_ansi(p_text IN VARCHAR2) RETURN RAW IS
