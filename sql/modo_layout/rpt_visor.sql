@@ -51,13 +51,17 @@ END rpt_visor;
 
 CREATE OR REPLACE PACKAGE BODY rpt_visor AS
 
-    -- Alias ORDS del esquema. NULL: se toma de USER_ORDS_SCHEMAS. Fíjelo si esa vista no se puede
-    -- leer o si APEX y ORDS publican el esquema con otro alias.
-    c_alias CONSTANT VARCHAR2(200) := NULL;
+    -- Dirección del módulo desde la raíz del servidor, por ejemplo '/ords/fondo/rpt_visor/'.
+    -- NULL: se deduce de la petición (SCRIPT_NAME) y del alias ORDS del esquema (USER_ORDS_SCHEMAS).
+    -- Fíjela si la dirección deducida no abre el visor.
+    c_base CONSTANT VARCHAR2(400) := NULL;
 
+    -- Hora de creación más antigua que todavía se entrega. Se usa con una variable local en las
+    -- consultas: una función privada del body no se puede llamar desde SQL (PLS-00231).
+    -- Hora del servidor sin zona, igual que la columna CREADO (DEFAULT SYSTIMESTAMP).
     FUNCTION vence RETURN TIMESTAMP IS
     BEGIN
-        RETURN SYSTIMESTAMP - NUMTODSINTERVAL(c_vida_minutos, 'MINUTE');
+        RETURN CAST(SYSTIMESTAMP AS TIMESTAMP) - NUMTODSINTERVAL(c_vida_minutos, 'MINUTE');
     END vence;
 
     -- 64 caracteres hexadecimales. DBMS_CRYPTO si el esquema tiene permiso; si no, un hash de
@@ -85,43 +89,49 @@ CREATE OR REPLACE PACKAGE BODY rpt_visor AS
     END token_valido;
 
     FUNCTION base_url RETURN VARCHAR2 IS
-        l_alias  VARCHAR2(200) := c_alias;
+        l_alias  VARCHAR2(200);
         l_script VARCHAR2(400);
     BEGIN
-        IF l_alias IS NULL THEN
-            EXECUTE IMMEDIATE 'SELECT pattern FROM user_ords_schemas WHERE ROWNUM = 1' INTO l_alias;
+        IF c_base IS NOT NULL THEN
+            RETURN RTRIM(c_base, '/') || '/';
         END IF;
+        EXECUTE IMMEDIATE 'SELECT pattern FROM user_ords_schemas WHERE ROWNUM = 1' INTO l_alias;
         BEGIN
             l_script := OWA_UTIL.GET_CGI_ENV('SCRIPT_NAME');      -- /ords (o /ords/<pool>)
         EXCEPTION
             WHEN OTHERS THEN
                 l_script := NULL;                               -- fuera de una petición web
         END;
-        RETURN RTRIM(NVL(l_script, '/ords'), '/') || '/' || l_alias || '/rpt_visor/';
+        -- Con URL amigables de APEX puede venir /ords/r/<workspace>/<aplicación>: se quita esa cola.
+        l_script := REGEXP_REPLACE(RTRIM(NVL(l_script, '/ords'), '/'), '/r/[^/]+/[^/]+$', '');
+        RETURN l_script || '/' || l_alias || '/rpt_visor/';
     END base_url;
 
     FUNCTION guardar(p_pdf IN BLOB, p_archivo IN VARCHAR2, p_usuario IN VARCHAR2 DEFAULT NULL)
         RETURN VARCHAR2
     IS
-        -- Confirmado aparte: ORDS lo lee en otra sesión apenas el navegador abre la pestaña.
+        -- Transacción autónoma: el PDF queda confirmado aunque el proceso APEX no confirme;
+        -- ORDS lo lee en otra sesión apenas el navegador abre la pestaña.
         PRAGMA AUTONOMOUS_TRANSACTION;
         l_token   VARCHAR2(64) := nuevo_token;
         l_archivo VARCHAR2(180) := SUBSTR(NVL(REGEXP_REPLACE(p_archivo, '[^A-Za-z0-9_-]', '_'), 'reporte'), 1, 180);
         l_url     VARCHAR2(4000) := base_url;
+        l_vence   TIMESTAMP := vence;
     BEGIN
-        DELETE FROM rpt_visor_pdf WHERE creado <= vence;
+        DELETE FROM rpt_visor_pdf WHERE creado <= l_vence;
         INSERT INTO rpt_visor_pdf (token, archivo, usuario, creado, pdf)
-        VALUES (l_token, l_archivo, SUBSTR(p_usuario, 1, 255), SYSTIMESTAMP, p_pdf);
+        VALUES (l_token, l_archivo, SUBSTR(p_usuario, 1, 255), CAST(SYSTIMESTAMP AS TIMESTAMP), p_pdf);
         COMMIT;
         RETURN l_url || 'ver/' || l_token;
     END guardar;
 
     PROCEDURE pagina(p_token IN VARCHAR2) IS
         l_archivo rpt_visor_pdf.archivo%TYPE;
+        l_vence   TIMESTAMP := vence;
     BEGIN
         IF token_valido(p_token) THEN
             BEGIN
-                SELECT archivo INTO l_archivo FROM rpt_visor_pdf WHERE token = p_token AND creado > vence;
+                SELECT archivo INTO l_archivo FROM rpt_visor_pdf WHERE token = p_token AND creado > l_vence;
             EXCEPTION
                 WHEN NO_DATA_FOUND THEN
                     l_archivo := NULL;
@@ -151,12 +161,13 @@ CREATE OR REPLACE PACKAGE BODY rpt_visor AS
     PROCEDURE pdf(p_token IN VARCHAR2) IS
         l_pdf     BLOB;
         l_archivo rpt_visor_pdf.archivo%TYPE;
+        l_vence   TIMESTAMP := vence;
     BEGIN
         IF token_valido(p_token) THEN
             BEGIN
                 SELECT archivo, pdf INTO l_archivo, l_pdf
                 FROM   rpt_visor_pdf
-                WHERE  token = p_token AND creado > vence;
+                WHERE  token = p_token AND creado > l_vence;
             EXCEPTION
                 WHEN NO_DATA_FOUND THEN
                     l_archivo := NULL;
@@ -186,8 +197,9 @@ CREATE OR REPLACE PACKAGE BODY rpt_visor AS
     END borrar;
 
     PROCEDURE purgar IS
+        l_vence TIMESTAMP := vence;
     BEGIN
-        DELETE FROM rpt_visor_pdf WHERE creado <= vence;
+        DELETE FROM rpt_visor_pdf WHERE creado <= l_vence;
         COMMIT;
     END purgar;
 

@@ -1333,7 +1333,9 @@ class LayoutProjectTests(unittest.TestCase):
         self.assertIn("PRAGMA AUTONOMOUS_TRANSACTION;", source)
         # Se entrega solo si no venció, con su nombre y sin caché; la pestaña avisa al cerrarse.
         pdf = source[source.index("    PROCEDURE pdf(p_token"):source.index("END pdf;")]
-        self.assertIn("WHERE  token = p_token AND creado > vence;", pdf)
+        self.assertIn("WHERE  token = p_token AND creado > l_vence;", pdf)
+        # Una función privada del body no se puede usar dentro de SQL (PLS-00231).
+        self.assertNotRegex(source, r"creado\s*[<>]=?\s*vence")
         self.assertIn("Content-Disposition: inline; filename=\"' || l_archivo || '.pdf\"", pdf)
         self.assertIn("Cache-Control: no-store", pdf)
         page = source[source.index("    PROCEDURE pagina(p_token"):source.index("END pagina;")]
