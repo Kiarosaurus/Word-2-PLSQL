@@ -56,8 +56,9 @@ _MISSING = object()
 ALLOWED_KEYS = {"schema", "report_id", "template", "title", "file_name", "package", "parameters", "queries", "constants", "visibility", "show_empty_tables",
                 "reports_model", "reports_code", "disposition", "bottom_anchor", "local_objects"}
 # Cómo entrega APEX el PDF: attachment = se descarga con su nombre; inline = se abre en el navegador
-# (Chrome guarda entonces «wwv_flow.accept» en vez del nombre, porque la página vino de un submit).
-DISPOSITIONS = ("attachment", "inline")
+# (Chrome guarda entonces «wwv_flow.accept» en vez del nombre, porque la página vino de un submit);
+# viewer = se abre en una pestaña desde RPT_VISOR (ORDS), con su nombre, y se borra al cerrarla.
+DISPOSITIONS = ("attachment", "inline", "viewer")
 LAYOUT_ARTIFACTS = ("layout.json", "validation.json", "apex_process.sql")
 
 
@@ -145,8 +146,9 @@ def load_layout_project(path: Path, diagnostics: Diagnostics) -> tuple[LayoutPro
         diagnostics.error("LAYOUT-PROJECT-005", "'file_name' admite letras, números, _ o -, hasta 180.")
     disposition = raw.get("disposition") or "attachment"
     if disposition not in DISPOSITIONS:
-        diagnostics.error("LAYOUT-PROJECT-007", "'disposition' debe ser \"attachment\" (descargar el PDF) o "
-                          "\"inline\" (abrirlo en el navegador).")
+        diagnostics.error("LAYOUT-PROJECT-007", "'disposition' debe ser \"attachment\" (descargar el PDF), "
+                          "\"inline\" (abrirlo en el navegador) o \"viewer\" (verlo en una pestaña "
+                          "con RPT_VISOR, sin descargarlo).")
     package = _ident(raw.get("package") or f"RPT_{report_id or 'REPORTE'}"[:30], "package", diagnostics,
                      "LAYOUT-PROJECT-006")
 
@@ -845,6 +847,8 @@ def build_layout_process(definition: dict[str, Any]) -> str:
                  for argument, comment in raw_arguments]
     arguments.append("        p_app_user => :APP_USER")
     file_name = report["file_name"]
+    if report.get("disposition") == "viewer":
+        return _viewer_process(definition, arguments)
     return "\n".join([
         f"-- Proceso APEX generado por {COMPILER_NAME} {__version__} para {report['id']}.",
         "-- Requiere RPT_PDF, RPT_LAYOUT y el package del reporte instalados en el parsing schema.",
@@ -862,6 +866,81 @@ def build_layout_process(definition: dict[str, Any]) -> str:
         "    sys.wpg_docload.download_file(l_pdf);",
         "    apex_application.stop_apex_engine;",
         "end;",
+        "",
+    ])
+
+
+def viewer_process_name(report: dict[str, Any]) -> str:
+    """Nombre del proceso Ajax Callback que llama el botón en el modo viewer."""
+
+    return f"VER_{report['id']}"
+
+
+def _viewer_process(definition: dict[str, Any], arguments: list[str]) -> str:
+    """Ajax Callback que genera el PDF, lo guarda con RPT_VISOR y devuelve la dirección del visor.
+
+    Al final, en un comentario, va el JavaScript del botón: abre la pestaña antes de la llamada
+    (así el navegador no la bloquea) y la lleva al visor cuando el PDF está listo.
+    """
+
+    report = definition["report"]
+    name = viewer_process_name(report)
+    items = ",".join(f"#{p['item']}" for p in definition["parameters"])
+    data = f'{{pageItems: "{items}"}}' if items else "{}"
+    return "\n".join([
+        f"-- Proceso APEX generado por {COMPILER_NAME} {__version__} para {report['id']}: ver el PDF en una pestaña.",
+        f"-- Va en Processing > Ajax Callback, con el nombre {name} (el JavaScript del final lo llama así).",
+        "-- Requiere RPT_PDF, RPT_LAYOUT, RPT_VISOR (sql/modo_layout/rpt_visor.sql) y el package del reporte.",
+        "declare",
+        "    l_pdf blob;",
+        "    l_url varchar2(4000);",
+        "begin",
+        f"    l_pdf := {report['package'].lower()}.build(",
+        *arguments,
+        "    );",
+        # file_name solo admite letras, números, _ y -: va entre comillas simples sin escapar.
+        f"    l_url := rpt_visor.guardar(l_pdf, '{report['file_name']}', :APP_USER);",
+        "    apex_json.open_object;",
+        "    apex_json.write('url', l_url);",
+        "    apex_json.close_object;",
+        "exception",
+        "    when others then",
+        "        apex_json.open_object;",
+        "        apex_json.write('mensaje', sqlerrm);",
+        "        apex_json.close_object;",
+        "end;",
+        "/*",
+        "JavaScript del botón: Dynamic Action > Event: Click > Action: Execute JavaScript Code.",
+        "Copie desde la línea siguiente hasta antes del cierre del comentario.",
+        "",
+        'var ventana = window.open("", "_blank");',
+        "function mostrar(texto) {",
+        "    if (ventana) {",
+        f'        ventana.document.title = "{report["file_name"]}";',
+        '        ventana.document.body.style.fontFamily = "sans-serif";',
+        "        ventana.document.body.textContent = texto;",
+        "    } else {",
+        "        apex.message.alert(texto);",
+        "    }",
+        "}",
+        'mostrar("Generando el reporte, espere...");',
+        f'apex.server.process("{name}", {data}, {{dataType: "json"}})',
+        "    .done(function (respuesta) {",
+        "        if (respuesta && respuesta.url) {",
+        "            var url = new URL(respuesta.url, window.location.href).href;",
+        "            if (ventana) {",
+        "                ventana.location.href = url;",
+        "            } else {",
+        "                window.location.assign(url);",
+        "            }",
+        "        } else {",
+        '            mostrar((respuesta && respuesta.mensaje) || "No se pudo generar el reporte.");',
+        "        }",
+        "    })",
+        "    .fail(function (jqXHR, estado, error) {",
+        '        mostrar("No se pudo generar el reporte: " + (error || estado));',
+        "    });",
+        "*/",
         "",
     ])
 
@@ -941,14 +1020,30 @@ def build_layout_guide(result: Any) -> str:
         lines.append(f"   {p['item']:<28} {p['type']}{' (obligatorio)' if p['required'] else ''}  -> :{p['name']}")
     if not definition["parameters"]:
         lines.append("   Ninguno.")
+    if report.get("disposition") == "viewer":
+        name = viewer_process_name(report)
+        lines += [
+            "",
+            "4. Botón Ver (Action: Defined by Dynamic Action) con una Dynamic Action Click >",
+            "   Execute JavaScript Code: pegue el JavaScript del final de",
+            f"   {process_path or 'apex_process.sql'} (lo que está entre /* y */, sin esas marcas).",
+            f"5. Proceso en Processing > Ajax Callback, con el nombre {name} (Execute Code, PL/SQL):",
+            f"   pegue {process_path or 'apex_process.sql'} completo.",
+            "   Una sola vez por parsing schema: sql/modo_layout/rpt_visor.sql (tabla, RPT_VISOR,",
+            "   servicio ORDS y job que borra los PDF a los 10 minutos). Requiere ORDS en el esquema.",
+            "",
+        ]
+    else:
+        lines += [
+            "",
+            "4. Botón Descargar (Action: Submit Page) y en la página Reload on Submit: Always.",
+            "5. Proceso en Processing (Execute Code, PL/SQL), When Button Pressed = el botón:",
+            f"   pegue {process_path or 'apex_process.sql'}",
+            "   Si hay varios reportes en la página, cree un proceso por reporte y",
+            "   seleccione en cada proceso solo su botón en When Button Pressed.",
+            "",
+        ]
     lines += [
-        "",
-        "4. Botón Descargar (Action: Submit Page) y en la página Reload on Submit: Always.",
-        "5. Proceso en Processing (Execute Code, PL/SQL), When Button Pressed = el botón:",
-        f"   pegue {process_path or 'apex_process.sql'}",
-        "   Si hay varios reportes en la página, cree un proceso por reporte y",
-        "   seleccione en cada proceso solo su botón en When Button Pressed.",
-        "",
         "Solo informativo — consultas del reporte (generado/q_*.sql):",
         "   Ya van dentro del package del paso 2: no se pegan en APEX ni se ejecutan aparte.",
         "   Edítelas solo para cambiar el SQL; después Compile y vuelva a ejecutar el package.",

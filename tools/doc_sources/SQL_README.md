@@ -12,6 +12,7 @@ sql\
   modo_layout\                 motor del modo layout (PDF en PL/SQL)
     install.sql                instalador para SQLcl o SQL*Plus
     rpt_zlib.sql                       RptZlib (Java): comprime las hojas del PDF
+    rpt_visor.sql                      RPT_VISOR: ver el PDF en una pestaña (disposition viewer)
     rpt_pdf.pks / rpt_pdf.pkb          RPT_PDF: dibuja el PDF
     rpt_layout.pks / rpt_layout.pkb    RPT_LAYOUT: interpreta el layout del Word
 ```
@@ -153,6 +154,8 @@ cd sql/modo_layout
 Desde SQL Workshop > SQL Scripts, suba y ejecute en este orden: `rpt_zlib.sql`, `rpt_pdf.pks`, `rpt_pdf.pkb`, `rpt_layout.pks` y `rpt_layout.pkb`. Compruebe en Object Browser que los dos packages están VALID y que la clase Java `RptZlib` también lo está.
 
 `rpt_zlib.sql` crea la clase Java que comprime cada hoja del PDF (`/FlateDecode`): un reporte grande pesa una décima parte o menos. Requiere Java en la base (Oracle JVM). Sin ella, omita ese archivo: RPT_PDF compila igual y entrega los PDF sin comprimir; `rpt_pdf.compression_error` indica el motivo.
+
+`rpt_visor.sql` solo hace falta si algún reporte usa `"disposition": "viewer"`. Crea la tabla `RPT_VISOR_PDF`, el paquete `RPT_VISOR`, el módulo ORDS `rpt_visor` y el job `RPT_VISOR_PURGA`, que corre cada 10 minutos. Requiere ORDS habilitado en el esquema y se ejecuta una sola vez, después de los paquetes. Los PDF se ven durante 10 minutos como máximo y se borran al cerrar su pestaña.
 
 Después, por cada reporte del modo layout, ejecute su `proyectos\<nombre>\rpt_<nombre>.sql` y pegue su `apex_process.sql` en la página (Manual de uso, sección 13.3).
 

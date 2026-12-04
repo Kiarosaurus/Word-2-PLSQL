@@ -176,6 +176,44 @@ def _process_steps(button: str, process: Path | None) -> list[str]:
     ]
 
 
+def _viewer_name(result: CompilationResult) -> str | None:
+    """Nombre del Ajax Callback si el reporte se ve en una pestaña (disposition viewer)."""
+
+    report = (result.definition or {}).get("report", {})
+    if result.kind != "layout" or report.get("disposition") != "viewer":
+        return None
+    from .layout_compiler import viewer_process_name
+
+    return viewer_process_name(report)
+
+
+def _viewer_steps(name: str, process: Path | None) -> list[str]:
+    """Botón con Dynamic Action y proceso Ajax Callback del modo viewer (RPT_VISOR)."""
+
+    source = process or "apex_process.sql"
+    return [
+        "  Una sola vez por parsing schema: sql\\modo_layout\\rpt_visor.sql en SQL Scripts (tabla,",
+        "    paquete RPT_VISOR, servicio ORDS y job que borra los PDF a los 10 minutos).",
+        "    Requiere ORDS habilitado en el esquema.",
+        "  Botón: en la región de filtros, clic derecho > Create Button. Button Name: VER;",
+        "    Behavior > Action: Defined by Dynamic Action.",
+        "  Dynamic Action: clic derecho en el botón > Create Dynamic Action (Event: Click).",
+        "    En su acción (True): Action: Execute JavaScript Code; Settings > Code: pegue el JavaScript",
+        f"    del final de {source}: lo que está entre /* y */, sin esas marcas.",
+        "  Proceso: pestaña Processing > Ajax Callback > clic derecho > Create Process.",
+        f"    Name: {name} (exactamente: el JavaScript lo llama por ese nombre).",
+        "    Identification > Type: Execute Code; Source > Language: PL/SQL; PL/SQL Code: pegue el",
+        f"    bloque completo (botón «Copiar código APEX») o el contenido de {source}.",
+        "    Security > Authorization Scheme: el mismo de la página.",
+        "  No hace falta Submit ni Reload on Submit: la página no se recarga.",
+    ]
+
+
+def _viewer_result() -> str:
+    return ("se abre una pestaña con el PDF; al guardarlo propone su nombre. Al cerrar la pestaña "
+            "se borra del servidor.")
+
+
 def _troubleshooting(layout: bool) -> list[str]:
     """Errores típicos al pulsar el botón y cómo resolverlos en APEX."""
 
@@ -220,6 +258,7 @@ def build_paste_instructions(result: CompilationResult, code: str) -> str:
     pages = sorted({_page_of(item["item"]) for item in items})
     page = ", ".join(pages) if pages else "<la página del reporte>"
     button = _download_button(result)
+    viewer = _viewer_name(result)
     lines = [
         "CÓDIGO APEX COPIADO AL PORTAPAPELES",
         "=" * 35,
@@ -256,12 +295,13 @@ def build_paste_instructions(result: CompilationResult, code: str) -> str:
         "",
         f"DÓNDE PEGARLO (Page Designer de la página {page})",
         "-" * 46,
-        *_process_steps(button, process),
+        *(_viewer_steps(viewer, process) if viewer else _process_steps(button, process)),
         "",
         "PROBAR",
         "-" * 6,
-        "  Ejecute la página, complete los filtros y pulse el botón: debe descargarse el "
-        + ("PDF." if layout else "PDF (o el XLSX si eligió ese formato)."),
+        "  Ejecute la página, complete los filtros y pulse el botón: "
+        + (_viewer_result() if viewer else "debe descargarse el "
+           + ("PDF." if layout else "PDF (o el XLSX si eligió ese formato).")),
         "  Si cambia el Word o el proyecto: Compilar, "
         + ("volver a ejecutar el package y " if layout else "")
         + "volver a copiar y pegar este código.",
@@ -385,14 +425,16 @@ def build_detailed_instructions(result: CompilationResult) -> str:
         lines.append("  El nombre del item debe ser EXACTAMENTE el indicado: el proceso lo lee por nombre.")
     else:
         lines.append("  Ninguno: el reporte no tiene filtros.")
+    viewer = _viewer_name(result)
     lines += ["", "PASO 5. BOTÓN Y PROCESO (misma página)", "-" * 38]
-    lines += _process_steps(button, process)
+    lines += _viewer_steps(viewer, process) if viewer else _process_steps(button, process)
     lines += [
         "",
         "PASO 6. PROBAR",
         "-" * 14,
-        "  Ejecute la página, complete los filtros y pulse el botón: debe descargarse el "
-        + ("PDF." if layout else "PDF (y el XLSX si eligió formato)."),
+        "  Ejecute la página, complete los filtros y pulse el botón: "
+        + (_viewer_result() if viewer else "debe descargarse el "
+           + ("PDF." if layout else "PDF (y el XLSX si eligió formato).")),
         "  Pruebe filtros vacíos, uno que no devuelva filas y un usuario sin permiso.",
         "",
         *_troubleshooting(layout),

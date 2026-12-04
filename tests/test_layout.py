@@ -1292,6 +1292,56 @@ class LayoutProjectTests(unittest.TestCase):
         self.project.write_text(json.dumps(raw), encoding="utf-8")
         self.assertIn("LAYOUT-PROJECT-007", {item.code for item in validate_project(self.project).diagnostics.items})
 
+    def test_viewer_saves_the_pdf_with_rpt_visor_and_opens_a_tab(self) -> None:
+        from corporate_report_compiler.apex_guide import (build_detailed_instructions, build_paste_instructions,
+                                                          process_code)
+
+        raw = json.loads(self.project.read_text(encoding="utf-8"))
+        raw["disposition"] = "viewer"
+        self.project.write_text(json.dumps(raw), encoding="utf-8")
+        result = validate_project(self.project)
+        self.assertTrue(result.valid)
+        code = process_code(result)
+        report = result.definition["report"]
+        name = f"VER_{report['id']}"
+        items = ",".join(f"#{p['item']}" for p in result.definition["parameters"])
+        # Ajax Callback: genera, guarda con RPT_VISOR y devuelve la dirección; sin descarga directa.
+        self.assertIn(f"Processing > Ajax Callback, con el nombre {name}", code)
+        self.assertIn(f"l_url := rpt_visor.guardar(l_pdf, '{report['file_name']}', :APP_USER);", code)
+        self.assertIn("apex_json.write('url', l_url);", code)
+        self.assertIn("apex_json.write('mensaje', sqlerrm);", code)
+        self.assertNotIn("wpg_docload", code)
+        self.assertNotIn("Content-Disposition", code)
+        # El JavaScript abre la pestaña antes de la llamada y envía los filtros.
+        script = code[code.index("/*"):code.index("*/")]
+        self.assertLess(script.index('window.open("", "_blank")'), script.index("apex.server.process("))
+        self.assertIn(f'apex.server.process("{name}", {{pageItems: "{items}"}}, {{dataType: "json"}})', script)
+        self.assertEqual(code.count("*/"), 1)
+        for guide in (build_paste_instructions(result, code), build_detailed_instructions(result)):
+            self.assertIn("Ajax Callback", guide)
+            self.assertIn(f"Name: {name}", guide)
+            self.assertIn("Defined by Dynamic Action", guide)
+            self.assertIn("rpt_visor.sql", guide)
+            self.assertNotIn("Reload on Submit: Always", guide)
+
+    def test_rpt_visor_keeps_pdfs_ten_minutes_behind_random_tokens(self) -> None:
+        source = (ROOT / "sql" / "modo_layout" / "rpt_visor.sql").read_text(encoding="utf-8")
+        self.assertIn("c_vida_minutos CONSTANT PLS_INTEGER := 10;", source)
+        self.assertIn("repeat_interval => 'FREQ=MINUTELY;INTERVAL=10'", source)
+        self.assertIn("SYS.DBMS_CRYPTO.RANDOMBYTES(32)", source)
+        self.assertIn("REGEXP_LIKE(p_token, '^[0-9A-F]{64}$')", source)
+        self.assertIn("PRAGMA AUTONOMOUS_TRANSACTION;", source)
+        # Se entrega solo si no venció, con su nombre y sin caché; la pestaña avisa al cerrarse.
+        pdf = source[source.index("    PROCEDURE pdf(p_token"):source.index("END pdf;")]
+        self.assertIn("WHERE  token = p_token AND creado > vence;", pdf)
+        self.assertIn("Content-Disposition: inline; filename=\"' || l_archivo || '.pdf\"", pdf)
+        self.assertIn("Cache-Control: no-store", pdf)
+        page = source[source.index("    PROCEDURE pagina(p_token"):source.index("END pagina;")]
+        self.assertIn('<iframe src="../pdf/', page)
+        self.assertIn('navigator.sendBeacon("../borrar/', page)
+        for pattern in ("ver/:token", "pdf/:token/:archivo", "borrar/:token"):
+            self.assertIn(f"p_pattern     => '{pattern}'", source)
+
     def test_plain_ticket_without_table_uses_word_page_size(self) -> None:
         document = Document()
         section = document.sections[0]
