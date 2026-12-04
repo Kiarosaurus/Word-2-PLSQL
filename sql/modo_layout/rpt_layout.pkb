@@ -2,6 +2,8 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
 
     c_nls      CONSTANT VARCHAR2(40) := 'NLS_NUMERIC_CHARACTERS=''.,''';
     c_pt_to_mm CONSTANT NUMBER := 25.4 / 72;
+    -- Margen (mm) para dibujar sin recortar un texto que entra completo en su celda.
+    c_clip_margin CONSTANT NUMBER := 0.000001;
     -- Sufijo del conteo de valores no nulos de una columna de 'sm' ({{AVG:}} y {{COUNT:}}),
     -- guardado junto a su suma en g_sums y en los subtotales por grupo.
     c_cnt      CONSTANT VARCHAR2(2) := CHR(1) || 'N';
@@ -1950,6 +1952,16 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                     l_text := resolve(g_runs(l_run).t);
                 END IF;
                 IF p_clip THEN
+                    -- Rendimiento: casi siempre el texto entra completo; entonces se mide una
+                    -- sola vez. Solo el que no entra se recorta letra por letra. El margen evita
+                    -- que una diferencia de redondeo cambie qué letras entran.
+                    IF l_text IS NOT NULL THEN
+                        l_piece_w := width_of(l_run, l_text);
+                        IF l_w + l_piece_w <= l_limit - c_clip_margin THEN
+                            add_piece(l_text, j, l_piece_w);
+                            CONTINUE;
+                        END IF;
+                    END IF;
                     IF l_text IS NOT NULL THEN
                         FOR k IN 1 .. LENGTH(l_text) LOOP
                             l_piece := SUBSTR(l_text, k, 1);

@@ -789,6 +789,13 @@ class LayoutEngineStaticTests(unittest.TestCase):
         rgb = pdf[pdf.index("    FUNCTION rgb("):pdf.index("END rgb;")]
         self.assertLess(rgb.index("g_rgb_cache.EXISTS(p_hex)"), rgb.index("l_rgb := rgb_calc(p_hex);"))
         self.assertNotIn("TO_NUMBER", rgb)
+        # Al recortar, el texto que entra completo se mide una sola vez (no letra por letra).
+        layout = (root / "rpt_layout.pkb").read_text(encoding="utf-8")
+        para = layout[layout.index("    FUNCTION paragraph("):layout.index("END paragraph;")]
+        clip = para[para.index("IF p_clip THEN"):para.index("l_pos := 1;")]
+        self.assertLess(clip.index("l_piece_w := width_of(l_run, l_text);"),
+                        clip.index("FOR k IN 1 .. LENGTH(l_text) LOOP"))
+        self.assertIn("IF l_w + l_piece_w <= l_limit - c_clip_margin THEN", clip)
 
     def test_detail_table_inherits_parent_rows_through_data_links(self) -> None:
         body = (Path(__file__).resolve().parents[1] / "sql" / "modo_layout" / "rpt_layout.pkb").read_text(
