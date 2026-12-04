@@ -8,7 +8,7 @@ import pytest
 from tests.test_border_styles import border, cell_borders
 from tests.test_layout import base_document, tool
 from tests.test_side_layout import read
-from tests.test_side_layout_oracle import oracle, render  # noqa: F401 (fixture compartida)
+from tests.test_side_layout_oracle import oracle, plain_pdf, render  # noqa: F401 (fixture compartida)
 
 
 @pytest.mark.parametrize("style,pattern,strokes", [
@@ -28,7 +28,7 @@ def test_pdf_line_patterns_multiple_strokes_and_legacy_calls(oracle, style, patt
             rpt_pdf.line(20, 110, 100, 110);
             :pdf := rpt_pdf.get_pdf;
         end;""", style=style, pdf=output)
-        pdf = output.getvalue().read()
+        pdf = plain_pdf(output.getvalue().read())
     paths = [line for line in pdf.splitlines() if b' m ' in line and b' l S Q' in line]
     assert len(paths) == 2 * strokes + 1
     for path in paths[:2 * strokes]:

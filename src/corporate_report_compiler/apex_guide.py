@@ -324,6 +324,7 @@ def build_detailed_instructions(result: CompilationResult) -> str:
     if layout:
         lines += [
             "  En SQL Scripts suba y ejecute, EN ESTE ORDEN:",
+            "    sql\\modo_layout\\rpt_zlib.sql   (Java: comprime el PDF; sin Java, omítalo)",
             "    sql\\modo_layout\\rpt_pdf.pks",
             "    sql\\modo_layout\\rpt_pdf.pkb",
             "    sql\\modo_layout\\rpt_layout.pks",

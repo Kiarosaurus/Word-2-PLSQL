@@ -799,6 +799,24 @@ class LayoutEngineStaticTests(unittest.TestCase):
         get_pdf = pdf[pdf.index("FUNCTION get_pdf"):pdf.index("END get_pdf;")]
         self.assertLess(get_pdf.index("flush_buffer;"), get_pdf.index("DBMS_LOB.CREATETEMPORARY"))
         self.assertIn("g_buffer := NULL;", pdf[pdf.index("PROCEDURE new_document("):pdf.index("END new_document;")])
+        # Las hojas se comprimen con la clase Java RptZlib; sin ella, el PDF sale sin comprimir.
+        self.assertIn("AS LANGUAGE JAVA NAME 'RptZlib.deflate(oracle.sql.BLOB, int) return oracle.sql.BLOB';", pdf)
+        self.assertIn("' /Filter /FlateDecode >>'", get_pdf)
+        self.assertLess(get_pdf.index("l_zip := zlib_deflate(g_pages(i), c_deflate_level);"),
+                        get_pdf.index("g_compress_err := SUBSTR(SQLERRM, 1, 4000);"))
+        self.assertIn("DBMS_LOB.FREETEMPORARY(l_zip);", get_pdf)
+        spec = (root / "rpt_pdf.pks").read_text(encoding="utf-8")
+        self.assertIn("PROCEDURE set_compression(p_on IN BOOLEAN);", spec)
+        self.assertIn("FUNCTION  compression_error RETURN VARCHAR2;", spec)
+        zlib_source = (root / "rpt_zlib.sql").read_text(encoding="utf-8")
+        self.assertIn('CREATE OR REPLACE AND COMPILE JAVA SOURCE NAMED "RptZlib"', zlib_source)
+        self.assertIn("public static BLOB deflate(BLOB src, int level)", zlib_source)
+        # SQL*Plus: ni '&' (sustitución) ni líneas que sean solo '/' dentro del Java.
+        java = zlib_source[zlib_source.index("q'~"):zlib_source.index("~';")]
+        self.assertNotIn("&", java)
+        self.assertNotIn("\n/\n", java)
+        install = (root / "install.sql").read_text(encoding="utf-8")
+        self.assertLess(install.index("@@rpt_zlib.sql"), install.index("@@rpt_pdf.pks"))
         width = pdf[pdf.index("FUNCTION text_width_mm"):pdf.index("END text_width_mm;")]
         self.assertLess(width.index("g_width_cache.EXISTS(l_key)"), width.index("to_ansi(p_text)"))
         # Los colores convertidos se guardan; el cálculo queda en rgb_calc.

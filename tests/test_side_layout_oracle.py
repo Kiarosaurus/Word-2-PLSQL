@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import zlib
 
 import pytest
 from docx.shared import Mm
@@ -32,7 +33,19 @@ def render(connection, template, queries=None):
         cursor.setinputsizes(layout=oracledb.DB_TYPE_CLOB, queries=oracledb.DB_TYPE_CLOB)
         cursor.execute("select rpt_layout.render(:layout, :queries, '{}', rpt_layout.t_binds()) from dual",
                        layout=json.dumps(template.layout), queries=json.dumps(queries or {}))
-        return cursor.fetchone()[0].read()
+        return plain_pdf(cursor.fetchone()[0].read())
+
+
+def plain_pdf(pdf):
+    """El PDF con sus hojas /FlateDecode descomprimidas, para buscar en su contenido."""
+    header = re.compile(rb"<< /Length (\d+) /Filter /FlateDecode >>\nstream\n")
+    out, pos = bytearray(), 0
+    while (match := header.search(pdf, pos)):
+        start, length = match.end(), int(match.group(1))
+        data = zlib.decompress(pdf[start:start + length])
+        out += pdf[pos:match.start()] + b"<< /Length %d >>\nstream\n" % len(data) + data
+        pos = start + length
+    return bytes(out + pdf[pos:])
 
 
 def positions(pdf):

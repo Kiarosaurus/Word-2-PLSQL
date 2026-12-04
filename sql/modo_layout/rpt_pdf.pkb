@@ -50,6 +50,11 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
     -- palabras y números. La clave es el texto en hexadecimal, así no depende de NLS_SORT.
     c_cache_max   CONSTANT PLS_INTEGER := 50000;
     g_width_cache t_width_cache;
+    -- Compresión /FlateDecode de las páginas (clase Java RptZlib, rpt_zlib.sql). Nivel 6: el
+    -- habitual de zlib; las páginas de un reporte quedan en una décima parte o menos.
+    c_deflate_level CONSTANT PLS_INTEGER := 6;
+    g_compress      BOOLEAN := TRUE;
+    g_compress_err  VARCHAR2(4000);
     -- Colores ya convertidos a "r g b": un reporte usa pocos colores, pero cada texto, línea
     -- y rectángulo los vuelve a pedir (millones de veces en los reportes grandes).
     c_rgb_max     CONSTANT PLS_INTEGER := 1000;
@@ -108,6 +113,10 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
         END IF;
         RETURN l_rgb;
     END rgb;
+
+    -- Clase Java RptZlib: se resuelve al llamarla, así el paquete compila aunque no esté.
+    FUNCTION zlib_deflate(p_src IN BLOB, p_level IN NUMBER) RETURN BLOB
+    AS LANGUAGE JAVA NAME 'RptZlib.deflate(oracle.sql.BLOB, int) return oracle.sql.BLOB';
 
     FUNCTION to_ansi(p_text IN VARCHAR2) RETURN RAW IS
     BEGIN
@@ -368,6 +377,9 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
         l_objects PLS_INTEGER := 6 + g_page_count * 2;
         l_kids    VARCHAR2(32767);
         l_xref    PLS_INTEGER;
+        l_len     PLS_INTEGER;
+        l_zip     BLOB;
+        l_try     BOOLEAN := g_compress;
         l_fonts   CONSTANT SYS.ODCIVARCHAR2LIST := SYS.ODCIVARCHAR2LIST(
             'Helvetica', 'Helvetica-Bold', 'Helvetica-Oblique', 'Helvetica-BoldOblique');
 
@@ -378,6 +390,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
         END begin_object;
     BEGIN
         flush_buffer;                                       -- lo último dibujado aún está en el buffer
+        g_compress_err := NULL;
         DBMS_LOB.CREATETEMPORARY(l_pdf, TRUE);
         DBMS_LOB.WRITEAPPEND(l_pdf, 15, HEXTORAW('255044462D312E340A25E2E3CFD30A'));  -- %PDF-1.4 + binario
 
@@ -403,10 +416,29 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
                 || num(g_height_pt) || '] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >> >>'
                 || ' /Contents ' || (6 + i * 2) || ' 0 R >>' || CHR(10) || 'endobj' || CHR(10));
             begin_object(6 + i * 2);
-            append(l_pdf, '<< /Length ' || DBMS_LOB.GETLENGTH(g_pages(i)) || ' >>' || CHR(10)
-                || 'stream' || CHR(10));
-            IF DBMS_LOB.GETLENGTH(g_pages(i)) > 0 THEN
-                DBMS_LOB.APPEND(l_pdf, g_pages(i));
+            l_len := DBMS_LOB.GETLENGTH(g_pages(i));
+            l_zip := NULL;
+            IF l_try AND l_len > 0 THEN
+                -- Sin Java o con un error, esta hoja y las siguientes van sin comprimir: el PDF
+                -- sigue siendo válido (cada stream declara su propio filtro).
+                BEGIN
+                    l_zip := zlib_deflate(g_pages(i), c_deflate_level);
+                EXCEPTION
+                    WHEN OTHERS THEN
+                        l_try := FALSE;
+                        g_compress_err := SUBSTR(SQLERRM, 1, 4000);
+                END;
+            END IF;
+            IF l_zip IS NOT NULL THEN
+                append(l_pdf, '<< /Length ' || DBMS_LOB.GETLENGTH(l_zip) || ' /Filter /FlateDecode >>'
+                    || CHR(10) || 'stream' || CHR(10));
+                DBMS_LOB.APPEND(l_pdf, l_zip);
+                DBMS_LOB.FREETEMPORARY(l_zip);
+            ELSE
+                append(l_pdf, '<< /Length ' || l_len || ' >>' || CHR(10) || 'stream' || CHR(10));
+                IF l_len > 0 THEN
+                    DBMS_LOB.APPEND(l_pdf, g_pages(i));
+                END IF;
             END IF;
             append(l_pdf, CHR(10) || 'endstream' || CHR(10) || 'endobj' || CHR(10));
         END LOOP;
@@ -421,6 +453,16 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
             || CHR(10) || 'startxref' || CHR(10) || l_xref || CHR(10) || '%%EOF' || CHR(10));
         RETURN l_pdf;
     END get_pdf;
+
+    PROCEDURE set_compression(p_on IN BOOLEAN) IS
+    BEGIN
+        g_compress := NVL(p_on, TRUE);
+    END set_compression;
+
+    FUNCTION compression_error RETURN VARCHAR2 IS
+    BEGIN
+        RETURN g_compress_err;
+    END compression_error;
 
 END rpt_pdf;
 /

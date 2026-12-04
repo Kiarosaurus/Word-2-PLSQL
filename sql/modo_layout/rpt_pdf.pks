@@ -1,6 +1,7 @@
 -- RPT_PDF: primitivas de dibujo de PDF en PL/SQL puro (las usa RPT_LAYOUT).
--- No usa librerías externas, servidores de impresión ni Java: escribe el PDF
--- byte a byte con las fuentes estándar (Helvetica) que todo lector trae.
+-- No usa librerías externas ni servidores de impresión: escribe el PDF byte a byte con las
+-- fuentes estándar (Helvetica) que todo lector trae. Las páginas se comprimen con la clase
+-- Java RptZlib (rpt_zlib.sql) si está instalada; si no, salen sin comprimir.
 -- Coordenadas en milímetros desde la esquina superior izquierda de la página.
 CREATE OR REPLACE PACKAGE rpt_pdf AUTHID CURRENT_USER AS
 
@@ -47,5 +48,11 @@ CREATE OR REPLACE PACKAGE rpt_pdf AUTHID CURRENT_USER AS
         p_stroke   IN VARCHAR2 DEFAULT '000000',   -- NULL = sin borde
         p_width_pt IN NUMBER   DEFAULT 0.5
     );
+
+    -- ---------------------------------------------------------- compresión
+    -- Activa por omisión. Se puede apagar para comparar el contenido de las páginas.
+    PROCEDURE set_compression(p_on IN BOOLEAN);
+    -- Motivo por el que el último get_pdf dejó páginas sin comprimir (NULL si no hubo).
+    FUNCTION  compression_error RETURN VARCHAR2;
 END rpt_pdf;
 /

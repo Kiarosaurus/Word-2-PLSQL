@@ -11,6 +11,7 @@ sql\
     pkg_corporate_reports.sql  PKG_CORPORATE_REPORTS
   modo_layout\                 motor del modo layout (PDF en PL/SQL)
     install.sql                instalador para SQLcl o SQL*Plus
+    rpt_zlib.sql                       RptZlib (Java): comprime las hojas del PDF
     rpt_pdf.pks / rpt_pdf.pkb          RPT_PDF: dibuja el PDF
     rpt_layout.pks / rpt_layout.pkb    RPT_LAYOUT: interpreta el layout del Word
 ```
@@ -149,7 +150,9 @@ cd sql/modo_layout
 @install.sql                 -- RPT_PDF y RPT_LAYOUT, y muestra su estado
 ```
 
-Desde SQL Workshop > SQL Scripts, suba y ejecute en este orden: `rpt_pdf.pks`, `rpt_pdf.pkb`, `rpt_layout.pks` y `rpt_layout.pkb`. Compruebe en Object Browser que los dos packages están VALID.
+Desde SQL Workshop > SQL Scripts, suba y ejecute en este orden: `rpt_zlib.sql`, `rpt_pdf.pks`, `rpt_pdf.pkb`, `rpt_layout.pks` y `rpt_layout.pkb`. Compruebe en Object Browser que los dos packages están VALID y que la clase Java `RptZlib` también lo está.
+
+`rpt_zlib.sql` crea la clase Java que comprime cada hoja del PDF (`/FlateDecode`): un reporte grande pesa una décima parte o menos. Requiere Java en la base (Oracle JVM). Sin ella, omita ese archivo: RPT_PDF compila igual y entrega los PDF sin comprimir; `rpt_pdf.compression_error` indica el motivo.
 
 Después, por cada reporte del modo layout, ejecute su `proyectos\<nombre>\rpt_<nombre>.sql` y pegue su `apex_process.sql` en la página (Manual de uso, sección 13.3).
 

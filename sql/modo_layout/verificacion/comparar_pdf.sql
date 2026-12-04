@@ -233,7 +233,139 @@ AND    a.id = (SELECT MAX(x.id) FROM rpt_ref x WHERE x.reporte = a.reporte AND x
 AND    d.id = (SELECT MAX(x.id) FROM rpt_ref x WHERE x.reporte = d.reporte AND x.etiqueta = e.d)
 ORDER  BY a.reporte;
 
+-- ---------------------------------------------------------------- 8. PDF comprimido
+-- Con rpt_zlib.sql instalado, RPT_PDF comprime cada hoja (/FlateDecode) y el PDF ya no se
+-- puede comparar byte a byte con uno anterior. rpt_ref_zlib_run guarda dos PDF del mismo
+-- reporte: el comprimido (p_etiqueta) y, con las mismas hojas aún en memoria de RPT_PDF, uno
+-- sin comprimir (p_etiqueta || '_plano'). El plano se compara con la versión anterior en las
+-- secciones 6 y 7; el comprimido, hoja por hoja con el plano, con rpt_pdf_zlib_check.
+CREATE OR REPLACE FUNCTION rpt_zlib_inflate(p_src IN BLOB) RETURN BLOB
+AS LANGUAGE JAVA NAME 'RptZlib.inflate(oracle.sql.BLOB) return oracle.sql.BLOB';
+
+CREATE OR REPLACE PROCEDURE rpt_ref_zlib_run(
+    p_reporte  IN VARCHAR2,
+    p_etiqueta IN VARCHAR2,
+    p_llamada  IN VARCHAR2
+) IS
+    l_id    NUMBER;
+    l_ok    NUMBER;
+    l_err   VARCHAR2(4000);
+    l_plain BLOB;
+    l_t0    PLS_INTEGER;
+BEGIN
+    rpt_ref_run(p_reporte, p_etiqueta, p_llamada);
+    l_err := rpt_pdf.compression_error;
+    SELECT MAX(id) INTO l_id FROM rpt_ref WHERE reporte = p_reporte AND etiqueta = p_etiqueta;
+    SELECT COUNT(*) INTO l_ok FROM rpt_ref WHERE id = l_id AND error IS NULL AND pdf IS NOT NULL;
+    IF l_ok = 0 THEN
+        RETURN;                                    -- el reporte falló: el error ya quedó guardado
+    END IF;
+    IF l_err IS NOT NULL THEN
+        UPDATE rpt_ref SET error = SUBSTR('Hojas sin comprimir: ' || l_err, 1, 4000) WHERE id = l_id;
+        COMMIT;
+    END IF;
+    rpt_pdf.set_compression(FALSE);
+    l_t0 := DBMS_UTILITY.GET_TIME;
+    l_plain := rpt_pdf.get_pdf;
+    rpt_pdf.set_compression(TRUE);
+    INSERT INTO rpt_ref (reporte, etiqueta, llamada, inicio, fin, segundos, bytes, pdf)
+    VALUES (p_reporte, p_etiqueta || '_plano', p_llamada, SYSTIMESTAMP, SYSTIMESTAMP,
+            (DBMS_UTILITY.GET_TIME - l_t0) / 100, DBMS_LOB.GETLENGTH(l_plain), l_plain);
+    COMMIT;
+EXCEPTION
+    WHEN OTHERS THEN
+        rpt_pdf.set_compression(TRUE);
+        RAISE;
+END rpt_ref_zlib_run;
+
+-- Descomprime cada hoja del PDF comprimido y la compara con la misma hoja del plano.
+CREATE OR REPLACE FUNCTION rpt_pdf_zlib_check(p_zip IN BLOB, p_plain IN BLOB) RETURN VARCHAR2 IS
+    l_pz     NUMBER := 1;
+    l_pp     NUMBER := 1;
+    l_sz     NUMBER;
+    l_nz     NUMBER;
+    l_fz     BOOLEAN;
+    l_sp     NUMBER;
+    l_np     NUMBER;
+    l_fp     BOOLEAN;
+    l_more_z BOOLEAN;
+    l_more_p BOOLEAN;
+    l_hojas  PLS_INTEGER := 0;
+    l_comp   PLS_INTEGER := 0;
+    l_mal    PLS_INTEGER := 0;
+    l_first  VARCHAR2(200);
+    l_part   BLOB;
+    l_inf    BLOB;
+    l_ok     BOOLEAN;
+
+    -- Siguiente stream de hoja: '<< /Length n [/Filter /FlateDecode] >>', LF, 'stream', LF.
+    FUNCTION next_stream(p_pdf IN BLOB, p_pos IN OUT NUMBER, p_start OUT NUMBER,
+                         p_len OUT NUMBER, p_flate OUT BOOLEAN) RETURN BOOLEAN IS
+        l_at   NUMBER := DBMS_LOB.INSTR(p_pdf, UTL_RAW.CAST_TO_RAW('<< /Length '), p_pos);
+        l_head VARCHAR2(200);
+        l_nl   PLS_INTEGER;
+    BEGIN
+        IF NVL(l_at, 0) = 0 THEN
+            RETURN FALSE;
+        END IF;
+        l_head := UTL_RAW.CAST_TO_VARCHAR2(DBMS_LOB.SUBSTR(p_pdf, 80, l_at));
+        l_nl := INSTR(l_head, 'stream' || CHR(10));
+        p_len := TO_NUMBER(REGEXP_SUBSTR(l_head, '/Length ([0-9]+)', 1, 1, NULL, 1));
+        p_flate := INSTR(SUBSTR(l_head, 1, l_nl), '/FlateDecode') > 0;
+        p_start := l_at + l_nl + 6;                -- primer byte después de 'stream' y LF
+        p_pos := p_start + p_len;                  -- no busca dentro de los datos comprimidos
+        RETURN TRUE;
+    END next_stream;
+BEGIN
+    LOOP
+        l_more_z := next_stream(p_zip, l_pz, l_sz, l_nz, l_fz);
+        l_more_p := next_stream(p_plain, l_pp, l_sp, l_np, l_fp);
+        EXIT WHEN NOT l_more_z OR NOT l_more_p;
+        l_hojas := l_hojas + 1;
+        IF l_fz THEN
+            l_comp := l_comp + 1;
+            DBMS_LOB.CREATETEMPORARY(l_part, TRUE);
+            DBMS_LOB.COPY(l_part, p_zip, l_nz, 1, l_sz);
+            l_inf := rpt_zlib_inflate(l_part);
+            DBMS_LOB.FREETEMPORARY(l_part);
+        ELSE
+            DBMS_LOB.CREATETEMPORARY(l_inf, TRUE);
+            IF l_nz > 0 THEN
+                DBMS_LOB.COPY(l_inf, p_zip, l_nz, 1, l_sz);
+            END IF;
+        END IF;
+        l_ok := DBMS_LOB.GETLENGTH(l_inf) = l_np
+                AND (l_np = 0 OR DBMS_LOB.COMPARE(l_inf, p_plain, l_np, 1, l_sp) = 0);
+        DBMS_LOB.FREETEMPORARY(l_inf);
+        IF NOT l_ok THEN
+            l_mal := l_mal + 1;
+            IF l_first IS NULL THEN
+                l_first := ' Primera distinta: hoja ' || l_hojas;
+            END IF;
+        END IF;
+    END LOOP;
+    IF l_more_z OR l_more_p THEN
+        RETURN 'Distinta cantidad de hojas: ' || l_hojas || ' comparadas y quedan más en '
+            || CASE WHEN l_more_z THEN 'el comprimido' ELSE 'el plano' END;
+    END IF;
+    RETURN 'Hojas: ' || l_hojas || '; comprimidas: ' || l_comp || '; distintas: ' || l_mal || l_first;
+END rpt_pdf_zlib_check;
+
+-- Tamaño y hojas: el comprimido frente al plano de la misma ejecución.
+WITH e AS (SELECT 'zlib_plano' AS a, 'zlib' AS d FROM dual)
+SELECT a.reporte, d.segundos, a.bytes AS bytes_plano, d.bytes AS bytes_comprimido,
+       ROUND(100 * d.bytes / NULLIF(a.bytes, 0), 1) AS porcentaje,
+       rpt_pdf_zlib_check(d.pdf, a.pdf) AS hojas, d.error
+FROM   e, rpt_ref a, rpt_ref d
+WHERE  d.reporte = a.reporte
+AND    a.id = (SELECT MAX(x.id) FROM rpt_ref x WHERE x.reporte = a.reporte AND x.etiqueta = e.a)
+AND    d.id = (SELECT MAX(x.id) FROM rpt_ref x WHERE x.reporte = d.reporte AND x.etiqueta = e.d)
+ORDER  BY a.reporte;
+
 -- Al terminar las pruebas:
+--   DROP FUNCTION rpt_pdf_zlib_check;
+--   DROP PROCEDURE rpt_ref_zlib_run;
+--   DROP FUNCTION rpt_zlib_inflate;
 --   DROP FUNCTION rpt_pdf_diff_resto;
 --   DROP FUNCTION rpt_pdf_diff;
 --   DROP PROCEDURE rpt_ref_run;
