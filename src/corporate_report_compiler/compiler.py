@@ -32,6 +32,8 @@ class CompilationResult:
     definition: dict[str, Any] | None = None
     artifacts: tuple[Path, ...] = ()
     kind: str = "table"           # "table" (APEX_DATA_EXPORT) o "layout" (motor PDF PL/SQL)
+    # Modo layout: ruta de cada nodo de definition["layout"] -> su lugar en el Word (source_map.py).
+    source_map: dict[str, dict[str, Any]] | None = None
 
     @property
     def valid(self) -> bool:

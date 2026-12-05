@@ -3,15 +3,14 @@ from __future__ import annotations
 import re
 
 from .diagnostics import Diagnostics
+from .markers import EMPTY_MARKER_PATTERN, SIMPLE_BUILTINS
 
 
 IDENTIFIER_PATTERN = re.compile(r"^[A-Z][A-Z0-9_$#]{0,29}$")
 ANY_PLACEHOLDER_PATTERN = re.compile(r"\{\{(.*?)\}\}", re.DOTALL)
 COLUMN_PATTERN = re.compile(r"^\{\{\s*COLUMN\s*:\s*([A-Z][A-Z0-9_$#]{0,29})\s*\}\}$", re.IGNORECASE)
 FIELD_PATTERN = re.compile(r"\{\{\s*FIELD\s*:\s*([A-Z][A-Z0-9_$#]{0,29})\s*\}\}", re.IGNORECASE)
-BUILTINS = {"REPORT_TITLE", "APP_USER", "GENERATED_AT"}
-# Marcador con el tipo pero sin nombre (plantillas generadas por IA).
-EMPTY_MARKER_PATTERN = re.compile(r"^\s*(AUTO|FIELD|COLUMN|SUM|AVG|COUNT)\s*:\s*(\|.*)?$", re.IGNORECASE | re.DOTALL)
+BUILTINS = set(SIMPLE_BUILTINS)          # {{REPORT_TITLE}}, {{APP_USER}}, {{GENERATED_AT}} (markers.py)
 
 
 def report_empty_marker(

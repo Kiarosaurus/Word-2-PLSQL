@@ -220,7 +220,7 @@ def load_layout_project(path: Path, diagnostics: Diagnostics) -> tuple[LayoutPro
         for item in query_diagnostics.items:
             location = f"{file}" + (f" — {item.location}" if item.location else "")
             (diagnostics.error if item.severity == "ERROR" else diagnostics.warning)(
-                item.code, item.message, location=location)
+                item.code, item.message, location=location, origin={"file": file})
         for bind in binds:
             if model is not None and bind not in model.parameters and bind in model.columns \
                     and model.columns[bind].query != name:
@@ -270,7 +270,7 @@ def load_layout_project(path: Path, diagnostics: Diagnostics) -> tuple[LayoutPro
         template = read_layout_template(template_path, template_diagnostics, model)
         for item in template_diagnostics.items:
             (diagnostics.error if item.severity == "ERROR" else diagnostics.warning)(
-                item.code, item.message, location=item.location, suggestion=item.suggestion)
+                item.code, item.message, location=item.location, suggestion=item.suggestion, origin=item.origin)
         diagnostics.marker_issues.extend(template_diagnostics.marker_issues)
     visibility: dict[str, dict[str, Any]] = {}
     raw_visibility = raw.get("visibility") or {}
@@ -378,7 +378,10 @@ def load_layout_project(path: Path, diagnostics: Diagnostics) -> tuple[LayoutPro
             else:
                 # El motor anterior ignora 'bottom': conserva el bloque en el cuerpo
                 # para que siga visible hasta que se instale RPT_LAYOUT actualizado.
-                template.layout["body"] = before + [{**block, "bottom_only": True} for block in anchored]
+                copies = [{**block, "bottom_only": True} for block in anchored]
+                for block, copy in zip(anchored, copies):
+                    template.copy_origin(block, copy)
+                template.layout["body"] = before + copies
                 template.layout["bottom"] = anchored
         if template.data_tables and not queries:
             diagnostics.error("LAYOUT-PROJECT-020", "Una plantilla con tabla de datos necesita una consulta.")
@@ -956,7 +959,8 @@ def validate_layout_project(project_path: Path, *, strict: bool = True):
     diagnostics = Diagnostics(strict=strict)
     project, template = load_layout_project(path, diagnostics)
     definition = build_layout_definition(project, template) if project and template and not diagnostics.has_errors else None
-    return CompilationResult(project_path=path, diagnostics=diagnostics, definition=definition, kind="layout")
+    return CompilationResult(project_path=path, diagnostics=diagnostics, definition=definition, kind="layout",
+                             source_map=template.source_map if definition is not None else None)
 
 
 def compile_layout_project(project_path: Path, output_directory: Path, *, strict: bool = True,

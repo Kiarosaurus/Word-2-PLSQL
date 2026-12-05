@@ -24,11 +24,11 @@ from docx.shared import Mm, Pt, RGBColor
 
 from .compiler import validate_project
 from .diagnostics import Diagnostics
+from .markers import VALUE_PATTERN
 from .reports_model import load_reports_model, reports_xml
 from .workspace import import_docx
 
 
-TOKEN = re.compile(r"\{\{(FIELD|COLUMN|SUM|AVG|COUNT|GROUP|GROUP_END(?:_N[1-9][0-9]*|_NO_BREAK)?):([A-Z][A-Z0-9_$#]*(?:\.[A-Z][A-Z0-9_$#]*)?)(?:\|[^{}]+)?\}\}")
 BIND = re.compile(r"(?<!:):([A-Za-z][A-Za-z0-9_$#]*)")
 
 
@@ -381,9 +381,9 @@ def create_from_queries(name: str, query_files: dict[str, Path], projects_dir: P
 def _tokens(value: str, query: str | None, queries: dict[str, Any], sample: dict[str, dict[str, Any]],
             inspector: dict[str, Any], reports: dict[str, Any]) -> str:
     output, previous = [], 0
-    for match in TOKEN.finditer(value):
+    for match in VALUE_PATTERN.finditer(value):
         output.append(html.escape(value[previous:match.start()]))
-        kind, name = match.groups()
+        kind, name = match.group(1), match.group(2)
         owner, _, column = name.partition(".")
         if not column:
             owner, column = query or "", owner

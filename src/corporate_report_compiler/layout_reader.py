@@ -32,6 +32,21 @@ from docx.text.run import Run
 
 from .diagnostics import Diagnostics
 from .layout_images import PictureError, alt_text, read_picture
+from .markers import (
+    HIDE_EMPTY_PATTERN,
+    IDENT,
+    MARKER_PATTERN,
+    ROW_DIRECTIVE_PATTERN,
+    ROW_IF_PATTERN,
+    SHOW_EMPTY_PATTERN,
+    SHOW_IF_PATTERN,
+    SIDE_DIRECTIVE,
+    TOKEN_PATTERN,
+    UNQUALIFIED_PATTERN,
+    base_kind,
+    needs_name as marker_needs_name,
+    zones_for,
+)
 from .docx_reader import (
     FONT_MAP,
     MARKERS,
@@ -45,35 +60,15 @@ from .docx_reader import (
 from .placeholders import report_empty_marker
 from .reports_model import ascii_name
 from .security import inspect_docx_zip
+from .source_map import SourceLocator, build_source_map
 
 
 TWIP_MM = 25.4 / 1440
 PT_MM = 25.4 / 72
-IDENT = r"[A-Z][A-Z0-9_$#]{0,29}"
-TOKEN_PATTERN = re.compile(r"\{\{(.*?)\}\}", re.DOTALL)
+# Gramática de los marcadores: ver markers.py (catálogo único).
 # Marcador escrito con una sola llave por lado: {KEEP}, {FIELD:Q.X}.
 SINGLE_BRACE_PATTERN = re.compile(r"(?<!\{)\{([^{}\r\n]{1,120})\}(?!\})")
-MARKER_PATTERN = re.compile(
-    rf"^(?P<kind>PAGE|PAGES|REPORT_TITLE|APP_USER|GENERATED_AT|AUTO|FIELD|LABEL|COLUMN|SUM|AVG|COUNT|TABLE_HEADER|PAGE_HEADER|GROUP_HEADER|GROUP_REPEAT|GROUP_BOTTOM|KEEP_BOTTOM|WRAP|REPORT_BOTTOM|KEEP_END|KEEP|GROUP_END(?:_N[1-9][0-9]*|_NO_BREAK)?|GROUP)"
-    rf"(?::(?P<name>{IDENT}(?:\.{IDENT})?))?(?:\|(?P<mask>[^{{}}|]{{1,60}}))?$"
-)
-# Visibilidad declarada en el Word (directivas, no se imprimen):
-#   {{SHOW_IF:Q.A, Q.B}} en la fila de detalle: la fila se imprime si alguna columna es <> 0.
-#   {{SHOW_IF:Q.A, Q.B}} en una fila {{GROUP:}}: el grupo se imprime si alguna SUMA del grupo es <> 0.
-#   {{HIDE_EMPTY}} en una fila {{GROUP:}}: el grupo no se imprime si no le quedan filas visibles.
-SHOW_IF_PATTERN = re.compile(r"\{\{\s*SHOW_IF\s*:\s*([^{}]*?)\s*\}\}", re.IGNORECASE)
-# {{ROW_IF:MES='12'}} en una celda condiciona toda la fila estática a un parámetro de texto.
-ROW_IF_PATTERN = re.compile(r"\{\{\s*ROW_IF\s*:\s*([A-Z][A-Z0-9_$#]*)\s*=\s*'((?:[^'{}\r\n]|'')+)'\s*\}\}", re.IGNORECASE)
-HIDE_EMPTY_PATTERN = re.compile(r"\{\{\s*HIDE_EMPTY\s*\}\}", re.IGNORECASE)
-# Directivas de disposición lateral: párrafos propios fuera de tablas.
-SIDE_DIRECTIVE = re.compile(r"\{\{\s*(?:COLUMNS(?:_END)?|TABLE|AFTER)\b", re.IGNORECASE)
-#   {{SHOW_EMPTY}} en la fila {{GROUP:}} de la consulta padre (Data Link): el grupo se imprime aunque
-#   la consulta del detalle no tenga filas para él (como un marco padre de Reports sin hijos).
-SHOW_EMPTY_PATTERN = re.compile(r"\{\{\s*SHOW_EMPTY\s*\}\}", re.IGNORECASE)
-UNQUALIFIED_PATTERN = re.compile(
-    r"^\s*(?P<kind>AUTO|FIELD|COLUMN|SUM|AVG|COUNT|GROUP_BOTTOM|KEEP_BOTTOM|GROUP_REPEAT|GROUP_END(?:_N[1-9][0-9]*|_NO_BREAK)?|GROUP)\s*:\s*(?P<name>[^|.\s][^|.]*?)\s*(?:\|(?P<mask>[^{}|]{1,60}))?$",
-    re.IGNORECASE,
-)
+
 FONT_STYLE = {(False, False): 1, (True, False): 2, (False, True): 3, (True, True): 4}
 BORDER_STYLES = {"single", "thick", "dotted", "dashed", "dashSmallGap", "dotDash", "dotDotDash", "double", "triple"}
 
@@ -97,14 +92,9 @@ def ascii_markers(text: str) -> str:
 
 
 def _base_marker_kind(kind: str) -> str:
-    kind = kind.upper()
-    if kind in {"AVG", "COUNT"}:
-        return "SUM"                   # promedio y conteo: mismas reglas de ubicación que un total
-    if kind == "GROUP_REPEAT":
-        return "GROUP"                 # GROUP que además se repite en cada página del grupo
-    if kind == "KEEP_BOTTOM":
-        return "GROUP_BOTTOM"          # sinónimo: hace exactamente lo mismo
-    return "GROUP_END" if kind.startswith("GROUP_END_N") else kind
+    """AVG/COUNT -> SUM, GROUP_REPEAT -> GROUP, KEEP_BOTTOM -> GROUP_BOTTOM, GROUP_END_N…/_NO_BREAK -> GROUP_END."""
+
+    return base_kind(kind)
 
 
 def _group_end_level(kind: str) -> int | None:
@@ -121,6 +111,21 @@ class LayoutTemplate:
     fields: set[str] = field(default_factory=set)                # {{FIELD:NOMBRE}} sin consulta
     data_tables: list[str] = field(default_factory=list)
     pending: list[str] = field(default_factory=list)             # trabajo manual detectado con Reports
+    # Lugar en el Word de cada nodo leído, por id del nodo (source_map.py). No va a layout.json.
+    origins: dict[int, tuple[dict[str, Any], dict[str, Any]]] = field(default_factory=dict)
+
+    def copy_origin(self, original: dict[str, Any], copy: dict[str, Any]) -> None:
+        """Un nodo copiado al compilar (por ejemplo, con «bottom_only») conserva el lugar del original."""
+
+        record = self.origins.get(id(original))
+        if record is not None and record[0] is original:
+            self.origins[id(copy)] = (copy, record[1])
+
+    @property
+    def source_map(self) -> dict[str, dict[str, Any]]:
+        """Ruta de cada nodo del layout actual -> su lugar en el Word."""
+
+        return build_source_map(self.layout, self.origins)
 
 
 def _word_columns(section: Any, content_width: float) -> dict[str, Any] | None:
@@ -299,6 +304,9 @@ class _Reader:
         self._current_token: str | None = None         # marcador que se revisa (reescrito)
         self._p_index: dict[Any, dict[Any, int]] = {}  # raíz XML -> posición de cada párrafo
         self._pictures: dict[Any, dict[str, Any] | None] = {}  # w:drawing leído -> su imagen (None: con error)
+        # Mapa de origen (source_map.py): lugar del Word de cada nodo leído, por id del nodo.
+        self.locator = SourceLocator()
+        self._node_origins: dict[int, tuple[dict[str, Any], dict[str, Any]]] = {}
         normal = document.styles["Normal"].font
         self.default_size = float(normal.size.pt) if normal.size is not None else 11.0
 
@@ -449,20 +457,17 @@ class _Reader:
                                 "Use COLUMN en la fila que se repite, SUM en una fila de totales o FIELD para un valor aislado."),
                 )
                 continue
-            needs_name = kind in {"FIELD", "LABEL", "COLUMN", "SUM", "GROUP", "GROUP_END", "GROUP_BOTTOM"}
-            if kind in {"TABLE_HEADER", "PAGE_HEADER", "GROUP_HEADER"}:
-                needs_name = True
-            if needs_name != (name is not None):
+            if marker_needs_name(kind) != (name is not None):
                 self._error("LAYOUT-TOKEN-002", f"Marcador mal formado: {shown}.", location=location)
                 continue
-            if kind in {"PAGE", "PAGES"} and zone != "page":
+            if kind in {"PAGE", "PAGES"} and zone not in zones_for(kind):
                 self._error(
                     "LAYOUT-TOKEN-003",
                     f"{shown} solo se admite en el encabezado o el pie de página de Word.",
                     location=location,
                 )
             if kind in {"TABLE_HEADER", "PAGE_HEADER", "GROUP_HEADER"}:
-                if zone not in {"data-header", "data-group", "data-footer"}:
+                if zone not in zones_for(kind):
                     self._error("LAYOUT-TOKEN-005", f"Se encontró {shown} fuera de una fila de encabezado de tabla.", location=location)
                     continue
                 table_query = name.split(".", 1)[0].upper()
@@ -481,11 +486,7 @@ class _Reader:
                         location=location,
                     )
                     continue
-                expected = ({"data-body", "data-group"} if kind == "COLUMN" else
-                            {"data-group"} if kind == "GROUP" else
-                            {"data-footer", "body"} if kind == "GROUP_END" else
-                            {"group-bottom"} if kind == "GROUP_BOTTOM" else
-                            {"data-footer", "data-header", "data-group"})
+                expected = zones_for(kind)
                 if kind in {"GROUP", "GROUP_END", "GROUP_BOTTOM"} and parsed.group("mask") is not None:
                     self._error("LAYOUT-TOKEN-002", f"{shown} no admite formato.", location=location)
                 if zone not in expected:
@@ -577,8 +578,44 @@ class _Reader:
             style["x"] = 1                      # tachado
         return style
 
+    # ------------------------------------------------------------- mapa de origen
+    def _record(self, node: Any, origin: dict[str, Any] | None) -> None:
+        """Anota el lugar del Word de un nodo del layout (o de cada bloque, si es una lista)."""
+
+        if origin is None:
+            return
+        for item in node if isinstance(node, list) else [node]:
+            if isinstance(item, dict):
+                self._node_origins[id(item)] = (item, origin)
+
+    def _origin_of(self, node: Any) -> dict[str, Any] | None:
+        record = self._node_origins.get(id(node))
+        return record[1] if record is not None and record[0] is node else None
+
+    def _copy_origins(self, original: Any, copy: Any) -> Any:
+        """Una copia (deepcopy) de nodos ya leídos conserva el lugar del Word de cada original."""
+
+        if isinstance(original, dict) and isinstance(copy, dict):
+            self._record(copy, self._origin_of(original))
+            for key, value in original.items():
+                if key in copy:
+                    self._copy_origins(value, copy[key])
+        elif isinstance(original, list) and isinstance(copy, list):
+            for first, second in zip(original, copy):
+                self._copy_origins(first, second)
+        return copy
+
     def paragraph(self, element: Any, parent: Any, *, zone: str, location: str,
                   query: str | None = None, auto_kind: str | dict[str, str] | None = "FIELD") -> dict[str, Any]:
+        origin = self.locator.locate(element)
+        with self.diagnostics.at(origin):
+            block = self._read_paragraph(element, parent, zone=zone, location=location, query=query,
+                                         auto_kind=auto_kind)
+        self._record(block, origin)
+        return block
+
+    def _read_paragraph(self, element: Any, parent: Any, *, zone: str, location: str,
+                        query: str | None = None, auto_kind: str | dict[str, str] | None = "FIELD") -> dict[str, Any]:
         paragraph = Paragraph(element, parent)
         report_bottom = False
         group_ends: list[tuple[str, str, str]] = []   # {{GROUP_END:Q.COL}} en un párrafo del cuerpo
@@ -690,7 +727,7 @@ class _Reader:
                 run["t"] = re.sub(r"\{\{\s*WRAP\s*\}\}", "", run["t"], flags=re.IGNORECASE)
                 # {{REPORT_BOTTOM}}: desde este párrafo, el cuerpo va al pie de la última hoja.
                 if re.search(r"\{\{\s*REPORT_BOTTOM\s*\}\}", run["t"], re.IGNORECASE):
-                    if zone != "body":
+                    if zone not in zones_for("REPORT_BOTTOM"):
                         self.diagnostics.error("LAYOUT-TOKEN-005",
                                                "{{REPORT_BOTTOM}} solo se admite en un párrafo del cuerpo.",
                                                location=location)
@@ -715,7 +752,7 @@ class _Reader:
                                 f"{{{{{marker}}}}} no se admite en la fila de detalle de una tabla de datos.",
                                 location=location,
                                 suggestion="Escriba la marca en las filas del encabezado, del cierre de grupo o del pie.")
-                        elif zone not in {"body", "cell", "data-header", "data-group", "data-footer"}:
+                        elif zone not in zones_for(marker):
                             self.diagnostics.error(
                                 "LAYOUT-KEEP-001",
                                 f"{{{{{marker}}}}} solo se admite en el cuerpo: en un párrafo o en una celda de una "
@@ -727,8 +764,7 @@ class _Reader:
                 if zone in {"data-header", "data-group", "data-footer", "group-bottom"}:
                     # Directiva de Word: vincula una fila estática a un grupo (o la marca como
                     # encabezado de página/tabla) sin imprimirla.
-                    run["t"] = re.sub(r"\{\{\s*(?:TABLE_HEADER|PAGE_HEADER|GROUP_HEADER|GROUP_REPEAT|GROUP_END(?:_N[1-9][0-9]*|_NO_BREAK)?|GROUP_BOTTOM|KEEP_BOTTOM|GROUP)\s*:\s*" + IDENT + r"(?:\." + IDENT + r")?\s*\}\}",
-                                      "", run["t"], flags=re.IGNORECASE)
+                    run["t"] = ROW_DIRECTIVE_PATTERN.sub("", run["t"])
                 # Un fragmento que solo tenía directivas no se imprime: tampoco debe dar
                 # alto a la línea con su tamaño de letra (desalinearía la fila).
                 run["_drop"] = (before_directives != "" or had_directive or conditions) and run["t"] == ""
@@ -1016,9 +1052,18 @@ class _Reader:
                         self._cell_fields.setdefault(cell, set()).update(self._field_names(node.text))
                         self._origins = self._cell_origins.setdefault(cell, {})
                     self._current_paragraph = next(node.iterancestors(qn("w:p")), None)
-                    node.text = self.resolve_text(node.text, row_location, auto_kind=inferred[index])
+                    with self.diagnostics.at(self.locator.locate(self._current_paragraph)):
+                        node.text = self.resolve_text(node.text, row_location, auto_kind=inferred[index])
 
     def table(self, tbl: Any, parent: Any, *, zone: str, content_width: float, location: str) -> dict[str, Any] | None:
+        origin = self.locator.locate(tbl)
+        with self.diagnostics.at(origin):
+            block = self._read_table(tbl, parent, zone=zone, content_width=content_width, location=location)
+        self._record(block, origin)
+        return block
+
+    def _read_table(self, tbl: Any, parent: Any, *, zone: str, content_width: float, location: str) -> dict[str, Any] | None:
+        table_origin = self.diagnostics.origin
         props = tbl.find(qn("w:tblPr"))
         widths = [self._twips(col) for col in tbl.find(qn("w:tblGrid")).iter(qn("w:gridCol"))]
         total = sum(widths)
@@ -1084,6 +1129,8 @@ class _Reader:
         last_row = len(rows_xml) - 1
         for row_index, row in enumerate(rows_xml):
             row_location = f"{location}, fila {row_index + 1}"
+            row_origin = self.locator.locate(row) or table_origin
+            self.diagnostics.origin = row_origin
             query = None
             if is_data:
                 section, row_zone = plan["rows"][row_index]
@@ -1147,6 +1194,7 @@ class _Reader:
                               "b": {key: value for key, value in borders.items() if value}, "ps": paragraphs,
                               **({"clip": True} if clip else {}),
                               **({"_vm": vertical} if vertical is not None else {})})
+                self._record(cells[-1], self.locator.locate(cell))
                 column += span
             column += grid_gap("gridAfter")
             if column != len(widths):
@@ -1158,7 +1206,8 @@ class _Reader:
                 )
             rule = height.get(qn("w:hRule"), "atLeast") if height is not None else "auto"
             rows.append({"h": self._twips(height, "w:val"), "hr": rule if rule in {"exact", "atLeast"} else "auto", "cs": cells})
-
+            self._record(rows[-1], row_origin)
+        self.diagnostics.origin = table_origin
         # {{KEEP}}/{{KEEP_END}} escritos en una celda. En una tabla estática la marca es de la
         # tabla entera; en una tabla de datos, de su fila (las filas entre ambas van juntas).
         # Un párrafo de la celda que solo tenía la marca se quita (si la celda tiene otros), y
@@ -1204,7 +1253,8 @@ class _Reader:
                     continuation = by_position[end][key]
                     if any(_paragraph_has_content(para) for para in continuation["ps"]):
                         self.diagnostics.error("LAYOUT-TABLE-004", "La continuación de una celda vertical contiene texto o imágenes.",
-                                               location=f"{location}, fila {end + 1}, columna {cell['c'] + 1}")
+                                               location=f"{location}, fila {end + 1}, columna {cell['c'] + 1}",
+                                               origin=self.locator.locate_cell(rows_xml[end], cell["c"]))
                     consumed.add((end, *key))
                     end += 1
                 if end == row_index + 1:
@@ -1223,6 +1273,7 @@ class _Reader:
                             "La combinación vertical debe quedar en filas estáticas o en títulos "
                             "contiguos del mismo grupo de una consulta.",
                             location=f"{location}, fila {row_index + 1}, columna {cell['c'] + 1}",
+                            origin=self.locator.locate_cell(rows_xml[row_index], cell["c"]),
                         )
                 cell["rs"] = end - row_index
                 bottom = by_position[end - 1][key]["b"].get("b")
@@ -1238,7 +1289,7 @@ class _Reader:
                 if len(row_conditions) > 1 or bottom_markers or any("_vm" in cell for cell in row["cs"]):
                     self.diagnostics.error("LAYOUT-ROW-IF-002",
                                            "Use un solo ROW_IF por fila, sin combinación vertical ni GROUP_BOTTOM.",
-                                           location=row_location)
+                                           location=row_location, origin=self.locator.locate(rows_xml[row_index]))
                 row["row_if"] = row_conditions[0]
             kept = []
             for cell in row["cs"]:
@@ -1246,10 +1297,12 @@ class _Reader:
                 key = (row_index, cell["c"], cell["sp"])
                 if vertical == "continue" and key not in consumed:
                     self.diagnostics.error("LAYOUT-TABLE-004", "Celda vertical sin inicio en la fila anterior.",
-                                           location=f"{location}, fila {row_index + 1}, columna {cell['c'] + 1}")
+                                           location=f"{location}, fila {row_index + 1}, columna {cell['c'] + 1}",
+                                           origin=self._origin_of(cell))
                 elif vertical not in {None, "restart", "continue"}:
                     self.diagnostics.error("LAYOUT-TABLE-004", "Valor de combinación vertical no válido.",
-                                           location=f"{location}, fila {row_index + 1}, columna {cell['c'] + 1}")
+                                           location=f"{location}, fila {row_index + 1}, columna {cell['c'] + 1}",
+                                           origin=self._origin_of(cell))
                 if key not in consumed:
                     kept.append(cell)
             row["cs"] = kept
@@ -1273,11 +1326,14 @@ class _Reader:
                     if marker_location is not None:
                         p_index, line_index = marker_location
                         before_cell, bottom_cell = deepcopy(cell), deepcopy(cell)
-                        before_cell["ps"] = deepcopy(cell["ps"][:p_index])
-                        bottom_cell["ps"] = deepcopy(cell["ps"][p_index + 1:])
+                        self._record(before_cell, self._origin_of(cell))
+                        self._record(bottom_cell, self._origin_of(cell))
+                        before_cell["ps"] = self._copy_origins(cell["ps"][:p_index], deepcopy(cell["ps"][:p_index]))
+                        bottom_cell["ps"] = self._copy_origins(cell["ps"][p_index + 1:],
+                                                               deepcopy(cell["ps"][p_index + 1:]))
                         marker_para = cell["ps"][p_index]
                         if line_index:
-                            prefix_para = deepcopy(marker_para)
+                            prefix_para = self._copy_origins(marker_para, deepcopy(marker_para))
                             prefix_para["ln"] = marker_para["ln"][:line_index]
                             prefix_para.pop("im", None)     # las flotantes quedan con la marca (cierre)
                             before_cell["ps"].append(prefix_para)
@@ -1290,17 +1346,21 @@ class _Reader:
                                 location=location,
                                 suggestion="Ancle la imagen (arrastrando su ancla) a un párrafo con contenido de la tabla de cierre.")
                         if suffix_lines and _line_has_content(suffix_lines[0]):
-                            suffix_para = deepcopy(marker_para)
+                            suffix_para = self._copy_origins(marker_para, deepcopy(marker_para))
                             suffix_para["ln"] = suffix_lines
                             bottom_cell["ps"].insert(0, suffix_para)
                         elif len(suffix_lines) > 1:
-                            suffix_para = deepcopy(marker_para)
+                            suffix_para = self._copy_origins(marker_para, deepcopy(marker_para))
                             suffix_para["ln"] = suffix_lines[1:]
                             bottom_cell["ps"].insert(0, suffix_para)
                         if before_cell["ps"]:
-                            before_rows = before_rows + [{**marker_row, "h": 0, "hr": "auto", "cs": [before_cell]}]
+                            split_row = {**marker_row, "h": 0, "hr": "auto", "cs": [before_cell]}
+                            self._record(split_row, self._origin_of(marker_row))
+                            before_rows = before_rows + [split_row]
                         if bottom_cell["ps"]:
-                            bottom_rows = [{**marker_row, "h": 0, "hr": "auto", "cs": [bottom_cell]}] + rows[start + 1:]
+                            split_row = {**marker_row, "h": 0, "hr": "auto", "cs": [bottom_cell]}
+                            self._record(split_row, self._origin_of(marker_row))
+                            bottom_rows = [split_row] + rows[start + 1:]
                         else:
                             bottom_rows = rows[start + 1:]
             marker_rows = [row for row in rows if row.pop("_km", False)]
@@ -1765,7 +1825,8 @@ class _Reader:
                     continue
                 section = next((i for i, candidate in enumerate(queries) if candidate == query), None)
                 if section is None:
-                    self.diagnostics.error("LAYOUT-TABLE-009", f"{kind} usa una consulta sin detalle en esta tabla.", location=f"{location}, fila {index + 1}")
+                    self.diagnostics.error("LAYOUT-TABLE-009", f"{kind} usa una consulta sin detalle en esta tabla.",
+                                           location=f"{location}, fila {index + 1}", origin=self.locator.locate(rows_xml[index]))
                     continue
                 explicit[index] = (kind, query, column)
                 assignment[index] = (section, "data-group" if kind == "GROUP_HEADER" else "data-header")
@@ -1789,7 +1850,7 @@ class _Reader:
                     "LAYOUT-TABLE-002",
                     f"Esta fila pertenece a {current_query}, pero aparece después de una fila de "
                     f"{previous_query}. Se esperaban las filas de cada consulta juntas.",
-                    location=f"{location}, fila {index + 1}",
+                    location=f"{location}, fila {index + 1}", origin=self.locator.locate(rows_xml[index]),
                     suggestion="Coloque los totales debajo del detalle de su consulta y, después, "
                                "los títulos y el detalle de la siguiente consulta.",
                 )
@@ -1850,11 +1911,15 @@ class _Reader:
         pending: dict[str, Any] | None = None
         side_blocks: list[dict[str, Any]] = []
 
+        current: list[Any] = [None]        # elemento del Word que se revisa (ubica los errores)
+
         def side_error(message: str) -> None:
-            self.diagnostics.error("LAYOUT-SIDE-001", message, location=label)
+            self.diagnostics.error("LAYOUT-SIDE-001", message, location=label,
+                                   origin=self.locator.locate(current[0]))
 
         items = self._native_items if zone == "body" and self._native_items is not None else container.iterchildren()
         for child in items:
+            current[0] = child
             if child.tag == qn("w:p"):
                 raw = "".join(node.text or "" for node in child.iter(qn("w:t"))).strip()
                 if SIDE_DIRECTIVE.search(raw):
@@ -1879,6 +1944,7 @@ class _Reader:
                             continue
                         side = {"widths": widths, "gap": gap, **self._native_openings.get(child, {}), "latest": {}, "ids": set(), "spaces": {}, "lane": 1}
                         side_blocks = []
+                        opened_at = child
                     elif raw.upper() == "{{COLUMNS_END}}":
                         if side is None:
                             side_error("COLUMNS_END no tiene un COLUMNS abierto.")
@@ -1992,7 +2058,9 @@ class _Reader:
                     location=f"{label}: {str(child.tag).rsplit('}', 1)[-1]}",
                 )
         if side is not None:
+            current[0] = opened_at
             side_error("COLUMNS sin su COLUMNS_END.")
+        current[0] = None
         # Párrafos vacíos al final del encabezado/pie no ocupan espacio útil.
         while zone == "page" and result and result[-1]["k"] == "P" and not any(result[-1]["ln"]) \
                 and not result[-1].get("im"):
@@ -2001,9 +2069,11 @@ class _Reader:
             def has_visible_paragraph(block: dict[str, Any]) -> bool:
                 return _paragraph_has_content(block)
 
+            outer_origin = self.diagnostics.origin
             for index, block in enumerate(result):
                 if "gb" not in block:
                     continue
+                self.diagnostics.origin = self._origin_of(block) or outer_origin
                 query, column = block.pop("gb")
                 before_rows = block.pop("gb_before")
                 bottom_rows = block.pop("gb_rows")
@@ -2056,6 +2126,7 @@ class _Reader:
                     if paragraph["k"] != "P" or has_visible_paragraph(paragraph):
                         break
                     paragraph["group_only"] = True
+            self.diagnostics.origin = outer_origin
             result = self._keep_groups(result, label)
             result = self._group_sections(result, label)
         for block in result:
@@ -2082,9 +2153,11 @@ class _Reader:
             return f"GROUP_END_N{close['lv']}" if close.get("lv") else "GROUP_END"
 
         used_ends: set[int] = set()
+        outer_origin = self.diagnostics.origin
         for index, block in enumerate(blocks):
             if block["k"] != "D" or "side" in block:
                 continue
+            self.diagnostics.origin = self._origin_of(block) or outer_origin
             closes = [block["gf"]] if "gf" in block else block.get("gfs", [])[-1:]
             end = index + 1
             while (end < len(blocks) and blocks[end]["k"] != "D" and not blocks[end].get("rb")
@@ -2097,7 +2170,7 @@ class _Reader:
                     self.diagnostics.error(
                         "LAYOUT-TABLE-008",
                         "El {{GROUP_END:...}} fuera de la tabla no cierra nada: la tabla de datos anterior no tiene "
-                        "un cierre de grupo que se repita.", location=location)
+                        "un cierre de grupo que se repita.", location=location, origin=self._origin_of(blocks[end]))
                     continue
                 expected = close_kind(block, closes[-1])
                 matches = True
@@ -2110,7 +2183,7 @@ class _Reader:
                         "LAYOUT-TABLE-008",
                         "El {{GROUP_END:...}} fuera de la tabla debe ser el mismo marcador que cierra el grupo en la "
                         f"tabla de datos {block['q']}.",
-                        location=location,
+                        location=location, origin=self._origin_of(blocks[end]),
                         suggestion=f"Copie el marcador {expected} de la tabla, con la misma columna, en un párrafo propio.")
                     continue
             if block.get("_rc") or not closes:
@@ -2147,15 +2220,16 @@ class _Reader:
                     suggestion="Ponga ese contenido antes de la tabla GROUP_BOTTOM, o escriba el {{GROUP_END:...}} de la "
                                "tabla en un párrafo después de la tabla GROUP_BOTTOM para imprimirlo una sola vez.")
                 continue
-            closes[-1]["bl"] = deepcopy(region)
+            closes[-1]["bl"] = self._copy_origins(region, deepcopy(region))
             for item in region:
                 item["group_only"] = True
+        self.diagnostics.origin = outer_origin
         for index, block in enumerate(blocks):
             if "_ge" in block and index not in used_ends:
                 self.diagnostics.error(
                     "LAYOUT-TABLE-008",
                     "{{GROUP_END:...}} fuera de una tabla solo se admite después de la tabla de datos que cierra ese grupo.",
-                    location=label)
+                    location=label, origin=self._origin_of(block))
             block.pop("_ge", None)
         # Un párrafo que solo tenía {{GROUP_END:...}} no se imprime.
         return [block for block in blocks if not block.pop("_geo", False)]
@@ -2170,7 +2244,12 @@ class _Reader:
 
         result: list[dict[str, Any]] = []
         start: int | None = None
+        start_row: dict[str, Any] | None = None
+        outer_origin = self.diagnostics.origin
         for row in rows:
+            self.diagnostics.origin = self._origin_of(row) or outer_origin
+            if row.get("_ks"):
+                start_row = row
             opens, closes, only = row.pop("_ks", False), row.pop("_ke", False), row.pop("_km", False)
             if opens:
                 if start is not None:
@@ -2191,9 +2270,11 @@ class _Reader:
                 else:
                     result[start]["kr"] = len(result) - start
                 start = None
+        self.diagnostics.origin = outer_origin
         if start is not None:
             self.diagnostics.error(
                 "LAYOUT-KEEP-002", "{{KEEP}} sin su {{KEEP_END}} en la misma sección de la tabla.", location=label,
+                origin=self._origin_of(start_row),
                 suggestion="{{KEEP}} y {{KEEP_END}} deben quedar ambos en el encabezado, ambos en las filas "
                            "del cierre de grupo o ambos en el pie de la tabla.")
         return result or rows[:1]
@@ -2207,7 +2288,12 @@ class _Reader:
 
         result: list[dict[str, Any]] = []
         start: int | None = None
+        start_block: dict[str, Any] | None = None
+        outer_origin = self.diagnostics.origin
         for block in blocks:
+            self.diagnostics.origin = self._origin_of(block) or outer_origin
+            if block.get("_ks"):
+                start_block = block
             opens, closes, only = block.pop("_ks", False), block.pop("_ke", False), block.pop("_ko", False)
             if opens:
                 if start is not None:
@@ -2234,8 +2320,10 @@ class _Reader:
                 else:
                     group[0]["kg"] = len(group)
                 start = None
+        self.diagnostics.origin = outer_origin
         if start is not None:
             self.diagnostics.error("LAYOUT-KEEP-002", "{{KEEP}} sin su {{KEEP_END}}.", location=label,
+                                   origin=self._origin_of(start_block),
                                    suggestion="Escriba {{KEEP_END}} al final del bloque que debe ir junto.")
         return result
 
@@ -2294,10 +2382,12 @@ def read_layout_template(path: Path, diagnostics: Diagnostics, model: Any = None
                     "LAYOUT-IMAGE-005",
                     (f"La imagen «{written}»" if written else "Una imagen")
                     + " está en un lugar que el modo layout no lee (por ejemplo, dentro de un hipervínculo).",
-                    suggestion="Muévala a un párrafo o a una celda de tabla, fuera de hipervínculos y campos.")
+                    suggestion="Muévala a un párrafo o a una celda de tabla, fuera de hipervínculos y campos.",
+                    origin=reader.locator.locate(next(drawing.iterancestors(qn("w:p")), None)))
     if not template.data_tables and document.tables:
         diagnostics.warning("LAYOUT-STRUCT-002", "La plantilla no tiene ninguna tabla de datos {{COLUMN:...}}.")
     if diagnostics.has_errors:
         return None
     template.layout = {"page": page, "header": header, "body": body, "footer": footer}
+    template.origins = reader._node_origins
     return template
