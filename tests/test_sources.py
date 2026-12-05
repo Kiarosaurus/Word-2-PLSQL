@@ -107,7 +107,7 @@ class ProjectSourcesTests(unittest.TestCase):
     @staticmethod
     def declare_local(project: Path, names: list[str]) -> None:
         raw = json.loads(project.read_text(encoding="utf-8"))
-        raw["local_objects"] = sorted(names)
+        raw["local_objects"] = sorted({*(raw.get("local_objects") or []), *names})   # suma a los que ya tenga
         project.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
 
     def test_tables_of_queries_get_schema_and_db_link(self) -> None:
@@ -263,8 +263,8 @@ class ProjectSourcesTests(unittest.TestCase):
         restored = restore_function_sources(project, [function])
         self.assertIsNone(restored.error)
         self.assertEqual(query.read_text(encoding="utf-8"), before)
-        self.assertEqual(len(restored.backups), 1)
-        self.assertIn(expected, restored.backups[0].read_text(encoding="utf-8"))
+        self.assertIsNotNone(restored.version)                  # el proyecto antes de restaurar
+        self.assertIn(expected, restored.version.file("generado/q_q_datos.sql").read_text(encoding="utf-8"))
 
     def test_qualified_function_can_get_link_and_explicit_package_schema(self) -> None:
         raw = json.loads(self.project.read_text(encoding="utf-8"))
@@ -350,8 +350,9 @@ class ProjectSourcesTests(unittest.TestCase):
         self.assertIsNone(restored.error)
         self.assertIn("p1s_saldo_cheque1.titular(:cod_adm, :nro_che)",
                       override.read_text(encoding="utf-8"))
-        self.assertEqual(len(restored.backups), 1)
-        self.assertIn("return TITULAR(", restored.backups[0].read_text(encoding="utf-8"))
+        self.assertIsNotNone(restored.version)                  # el proyecto antes de restaurar
+        self.assertIn("return TITULAR(", restored.version.file(
+            "generado/codigo_reports/cf_saldo_actualformula.sql").read_text(encoding="utf-8"))
         self.assertNotIn("LAYOUT-REPORTS-016", [item.code for item in
                                                validate_project(project, strict=False).diagnostics.items])
 
@@ -386,7 +387,8 @@ class ProjectSourcesTests(unittest.TestCase):
         code = override.read_text(encoding="utf-8")
         self.assertIn("bdatos.f_saca_des_grado_corto(:COD_GRD, :F_DOC)", code)
         self.assertIn("return bdatos.f_saca_des_grado_corto", code)
-        self.assertTrue(change.backups[0].exists())
+        self.assertIn("OTRO.F_SACA_DES_GRADO_CORTO@DL_11G", change.version.file(
+            "generado/codigo_reports/cf_gradoformula.sql").read_text(encoding="utf-8"))   # lo anterior, guardado
 
 
 if __name__ == "__main__":

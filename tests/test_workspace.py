@@ -300,6 +300,25 @@ class ImportDocxTests(unittest.TestCase):
         self.assertTrue((folder / "apex_process.sql").is_file())
 
 
+class ReportsNamesTests(unittest.TestCase):
+    def test_import_plans_the_formulas_that_only_the_visibility_uses(self) -> None:
+        """Como al validar: una fórmula que solo usa el filtro de filas (y sus parámetros) entra al proyecto."""
+
+        from types import SimpleNamespace
+
+        from corporate_report_compiler.workspace import _reports_names
+
+        column = lambda name: SimpleNamespace(query="Q", group="G_DET")       # noqa: E731
+        model = SimpleNamespace(
+            groups={"G_DET": ["MONTO", "TOT_ANT"]},
+            columns={"MONTO": column("MONTO"), "TOT_ANT": column("TOT_ANT")},
+            program_units={"g_detgroupfilter": "function G_DETGroupFilter return boolean is begin "
+                                               "IF :TOT_ANT = 0 THEN RETURN (FALSE); END IF; return (TRUE); end;"},
+            group_visibility={"G_CAB": [{"s": "CS_TOTAL"}]}, row_visibility={}, links=[])
+        template = SimpleNamespace(queries={"Q": {"MONTO"}}, data_tables={"Q": object()})
+        self.assertEqual(_reports_names(template, model), {"MONTO", "TOT_ANT", "CS_TOTAL"})
+
+
 class LayoutTests(unittest.TestCase):
     def test_example_project_uses_the_layout(self) -> None:
         folder = EXAMPLE.parent.parent

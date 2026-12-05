@@ -418,8 +418,24 @@ def _project_queries(template, model) -> tuple[set[str], object]:
 
     if model is None:
         return set(template.queries), None
-    plan = plan_conversion(model, {column for columns in template.queries.values() for column in columns})
+    plan = plan_conversion(model, _reports_names(template, model))
     return set(template.queries) | {query for query in plan.queries if query in model.queries}, plan
+
+
+def _reports_names(template, model) -> set[str]:
+    """Los nombres de Reports que necesita el proyecto, igual que al validar (layout_compiler): los del
+    Word, los de la visibilidad que se copia del RDF y los de sus filtros de grupo y de fila.
+
+    Sin los de la visibilidad, una fórmula que solo usa un filtro (y sus parámetros) quedaba fuera del
+    proyecto creado y la validación fallaba (LAYOUT-REPORTS-013).
+    """
+
+    used = {column for columns in template.queries.values() for column in columns}
+    visibility = _reports_visibility(model, set(getattr(template, "data_tables", ()) or ()))
+    used.update(name for config in visibility.values() for group in config["all_any"] for name in group)
+    used.update(rule["s"] for rules in model.group_visibility.values() for rule in rules)
+    used.update(rule["s"] for rules in model.row_visibility.values() for rule in rules)
+    return used
 
 
 def files_to_replace(docx_path: Path, projects_root: Path | None = None, reports: Path | None = None,

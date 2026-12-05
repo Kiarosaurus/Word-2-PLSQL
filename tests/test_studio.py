@@ -99,9 +99,10 @@ def test_deploy_reference_pdf_structure_when_available():
     pdfinfo, pdftotext = shutil.which("pdfinfo"), shutil.which("pdftotext")
     if not archive.is_dir() or not pdfinfo or not pdftotext:
         return
+    emitted_names = ("emitido", "generado")            # el PDF que produce el compilador (cambió de nombre)
     originals = [path for path in archive.rglob("*") if path.suffix.lower() == ".pdf"
                  and any(code in path.name.upper() for code in ("PFR201_3", "PSR308W_1I", "PSR308Y", "RPC004", "FCR118_E"))
-                 and "emitido" not in path.name.lower()]
+                 and not any(name in path.name.lower() for name in emitted_names)]
     assert len(originals) >= 5
     for path in originals:
         metadata = subprocess.run([pdfinfo, str(path)], capture_output=True, text=True, check=True).stdout
@@ -111,7 +112,8 @@ def test_deploy_reference_pdf_structure_when_available():
                                    capture_output=True, text=True, errors="replace", check=True).stdout
         assert len(extracted.strip()) > 100, path
     original = next(path for path in originals if path.name.lower() == "fcr118_e - original.pdf")
-    emitted = next(path for path in archive.rglob("*") if path.name.lower() == "fcr118_e - emitido.pdf")
+    emitted = next(path for path in archive.rglob("*")
+                   if path.name.lower() in {f"fcr118_e - {name}.pdf" for name in emitted_names})
     def numbers(path):
         text = subprocess.run([pdftotext, str(path), "-"], capture_output=True,
                               text=True, errors="replace", check=True).stdout
