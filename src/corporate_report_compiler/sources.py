@@ -204,7 +204,8 @@ def function_spans(code: str, internal: set[str] | None = None) -> list[Function
             last += 2
             while value(last + 1) == "." and last + 2 < len(items) and items[last + 2][0] == "ident":
                 last += 2
-        if (value(last + 1) == "(" and base.upper() not in excluded
+        outer_join = value(last + 2) == "+" and value(last + 3) == ")"   # columna(+): no es una llamada
+        if (value(last + 1) == "(" and not outer_join and base.upper() not in excluded
                 and name.upper() not in excluded
                 and value(index - 1).lower() not in {"function", "procedure"}):
             end = items[last][2] + len(items[last][1])

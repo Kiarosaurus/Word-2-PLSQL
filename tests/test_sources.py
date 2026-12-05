@@ -57,6 +57,11 @@ class TableSpansTests(unittest.TestCase):
         self.assertEqual([(span.function, span.text) for span in function_spans(code, {"F", "HELPER"})], [
             ("MES_ANTERIOR", "mes_anterior"), ("FECHA_TITULO", "Bdatos.fecha_titulo@DL_11G")])
 
+    def test_outer_join_column_is_not_a_function_call(self) -> None:
+        # PFR201_3: «Origen de funciones» convirtió C.COD_ADM (+) en C.COD_ADM@DL_11G (+).
+        code = "select 1 from t a, u c where a.k = c.k (+) and a.j = c.j(+) and pkg.f(a.x) > 0"
+        self.assertEqual([span.text for span in function_spans(code, set())], ["pkg.f"])
+
     def test_srw_is_never_an_external_function(self) -> None:
         # FCR200_A: «Administrar items» convertía SRW.DO_SQL en SRW.DO_SQL@DL_11G.
         code = "function F return char is begin SRW.REFERENCE(:mes); SRW.DO_SQL('select 1 into :x from t'); end;"

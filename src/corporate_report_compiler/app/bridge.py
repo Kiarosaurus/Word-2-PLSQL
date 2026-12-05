@@ -56,6 +56,7 @@ class Api:
         self._busy = threading.Lock()                     # validar y compilar nunca a la vez
         self._validation = Coalescer(self._validate_current, self._validated, started=self._validating,
                                      lock=self._busy)
+        self._review = Coalescer(self._review_current, self._reviewed)   # revisión del SQL, aparte
 
     # ------------------------------------------------------------ avisos a la página
     def _attach(self, window) -> None:
@@ -89,6 +90,16 @@ class Api:
             self._send({"type": "error", "message": f"No se pudo validar: {outcome}", "project": self._project_id()})
         else:
             self._send({"type": "validated", "result": outcome, "project": outcome.get("project")})
+            self._review.request()
+
+    def _review_current(self) -> dict[str, Any]:
+        return self._workbench.review()
+
+    def _reviewed(self, outcome: object) -> None:
+        if isinstance(outcome, BaseException):
+            log.error("Fallo al revisar el SQL: %r", outcome)
+            return
+        self._send({"type": "reviewed", "result": outcome, "project": outcome.get("project")})
 
     def _files_changed(self, paths: list[Path]) -> None:
         project = self._workbench.current
@@ -169,7 +180,9 @@ class Api:
     @_guard
     def compile(self) -> dict[str, Any]:
         with self._busy:
-            return self._workbench.compile()
+            compiled = self._workbench.compile()
+        self._review.request()
+        return compiled
 
     @_guard
     def process_text(self) -> dict[str, Any]:
@@ -177,6 +190,10 @@ class Api:
             return {"text": self._workbench.process_text()}
 
     # ------------------------------------------------------------ SQL
+    @_guard
+    def review_sql(self, path: str, text: str) -> dict[str, Any]:
+        return self._workbench.review_sql(path, text)
+
     @_guard
     def read_sql(self, path: str) -> dict[str, Any]:
         return self._workbench.read_sql(path)

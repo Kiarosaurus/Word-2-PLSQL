@@ -139,6 +139,25 @@ class ServiceTests(AppTestCase):
         self.assertTrue(again["created"])
         self.assertEqual(len(list_versions(self.root / "ventas")), 1)
 
+    def test_sql_review_of_the_project_and_of_unsaved_text(self) -> None:
+        from corporate_report_compiler import sql_review
+
+        if not sql_review.available():
+            self.skipTest("sqlfluff no está instalado")
+        self.bench.open("demo/estado_cuenta")
+        self.bench.validate()                                         # de aquí sale qué columnas usa el Word
+        self.assertEqual(self.bench.review()["files"], [])
+        text = self.bench.read_sql("q_alumno.sql")["text"]
+        live = self.bench.review_sql("q_alumno.sql", text.replace("a.nombre,", "a.nombre_completo,"))
+        self.assertEqual([issue["code"] for issue in live["issues"]], ["SQL-REV-010"])
+        typo = self.bench.review_sql("q_alumno.sql", text.replace("  from ", "  frmo "))["issues"]
+        self.assertEqual(typo[0]["suggestion"], "¿Quiso decir FROM?")
+        self.bench.save_sql("q_alumno.sql", text.replace("  from ", "  frmo "))
+        review = self.bench.review()
+        self.assertEqual((review["errors"], review["files"][0]["path"]), (1, "q_alumno.sql"))
+        with self.assertRaises(ServiceError):
+            self.bench.review_sql("../../otro.sql", "select 1 from dual")
+
     def test_base_version_of_migrated_sql(self) -> None:
         from corporate_report_compiler.studio import create_from_rdf
 
@@ -284,7 +303,7 @@ class ApiTests(AppTestCase):
 
     def tearDown(self) -> None:
         self.api._unwatch()
-        wait_for(lambda: not self.api._validation.running)   # que nada siga leyendo la carpeta
+        wait_for(lambda: not self.api._validation.running and not self.api._review.running)   # nada leyendo la carpeta
         super().tearDown()
 
     def events(self, kind: str) -> list[dict]:
@@ -315,6 +334,15 @@ class ApiTests(AppTestCase):
         self.assertEqual(self.events("changed")[0]["files"], ["entidades.docx"])
         self.assertTrue(self.events("changed")[0]["word"])
         wait_for(lambda: len(self.events("validated")) == 3)
+
+    def test_the_sql_review_follows_each_validation(self) -> None:
+        self.api.open_project("demo/estado_cuenta")
+        self.api.validate()
+        wait_for(lambda: self.events("reviewed"))
+        reviewed = self.events("reviewed")[-1]
+        self.assertEqual(reviewed["project"], "demo/estado_cuenta")
+        self.assertIn("available", reviewed["result"])
+        self.assertIn("issues", self.api.review_sql("q_alumno.sql", "select 1 from dual"))
 
     def test_closing_with_unsaved_sql_asks_the_page_first(self) -> None:
         self.assertTrue(self.api._closing())                       # nada sin guardar: cierra

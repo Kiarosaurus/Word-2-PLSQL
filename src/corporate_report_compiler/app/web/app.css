@@ -197,11 +197,21 @@ code, .code { font-family: var(--mono); font-size: 12px; }
   overflow: hidden; user-select: none;
 }
 .code { position: relative; flex: 1; min-width: 0; }
-#highlight, #sql-text {
+#highlight, #marks, #sql-text {
   position: absolute; inset: 0; margin: 0; padding: 8px 10px; border: 0;
   font: 12.5px/1.5 var(--mono); tab-size: 4; white-space: pre; letter-spacing: 0;
 }
 #highlight { overflow: hidden; color: var(--ink); pointer-events: none; }
+/* Revisión del SQL: la misma letra, transparente; solo se ve el subrayado */
+#marks { overflow: hidden; color: transparent; pointer-events: none; }
+#marks .sq-error, #marks .sq-aviso {
+  text-decoration: underline wavy; text-decoration-skip-ink: none; text-underline-offset: 3px;
+  text-decoration-thickness: 1.5px;
+}
+#marks .sq-error { text-decoration-color: var(--error); background: rgba(196, 43, 28, .07); }
+#marks .sq-aviso { text-decoration-color: #d29a1d; }
+#gutter .ln-error { color: var(--error); font-weight: 700; }
+#gutter .ln-aviso { color: var(--warning); font-weight: 700; }
 #sql-text {
   resize: none; outline: none; overflow: auto; background: transparent;
   color: transparent; caret-color: var(--ink);
@@ -227,6 +237,12 @@ code, .code { font-family: var(--mono); font-size: 12px; }
 .badge.base { background: var(--accent-soft); color: var(--accent); }
 .sql-problems { max-height: 30%; overflow: auto; }
 .sql-problems .issue { margin-bottom: 6px; }
+.review-head {
+  display: flex; align-items: baseline; gap: 8px; margin: 14px 0 8px;
+  font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; font-weight: 600;
+}
+.review-head span { text-transform: none; letter-spacing: 0; font-weight: 400; }
+.sql-review-state { font-size: 12px; color: var(--muted); }
 
 /* --------------------------------------------------------------- versiones */
 .save-version { display: flex; gap: 6px; }

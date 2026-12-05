@@ -23,6 +23,7 @@ from ..diagnostics import Diagnostics
 from ..layout_compiler import is_layout_project
 from ..project import locate_project_inputs
 from ..source_map import describe_origin
+from ..sql_review import QueryExpectation, available as review_available, expectations, review_text
 from ..versions import (
     BASE_ID, VersionError, compare_version, list_versions, record_compilation, restore_from_base,
     restore_version, save_version, text_diff, user_sql_files,
@@ -137,6 +138,10 @@ class Workbench:
     def __init__(self, root: Path | None = None) -> None:
         self.root = Path(root or default_projects_root()).resolve()
         self.current: ProjectRef | None = None
+        # Revisión del SQL: lo que el reporte espera de cada consulta (de la última validación
+        # correcta) y lo ya revisado por archivo, para no volver a leer lo que no cambió.
+        self._expected: dict[str, QueryExpectation] = {}
+        self._reviewed: dict[str, tuple[Any, list[dict[str, Any]]]] = {}
 
     # ------------------------------------------------------------ biblioteca
     def library(self) -> dict[str, Any]:
@@ -175,6 +180,7 @@ class Workbench:
     # ------------------------------------------------------------ proyecto
     def open(self, project_id: str) -> dict[str, Any]:
         self.current = self._project(project_id)
+        self._expected, self._reviewed = {}, {}
         return self.details()
 
     def details(self) -> dict[str, Any]:
@@ -206,6 +212,7 @@ class Workbench:
         project = project or self._require()
         started = time.perf_counter()
         result = validate_project(project.report, strict=True)
+        self._remember(project, result)
         payload = diagnostics_payload(result, project)
         payload["elapsed"] = round(time.perf_counter() - started, 2)
         payload["at"] = datetime.now().strftime("%H:%M:%S")
@@ -218,6 +225,7 @@ class Workbench:
         output, process_directory = workspace_outputs(project.report)
         started = time.perf_counter()
         result = compile_project(project.report, output, strict=True, process_directory=process_directory)
+        self._remember(project, result)
         version, warning = record_compilation(result)
         payload = diagnostics_payload(result, project)
         payload.update(
@@ -228,6 +236,48 @@ class Workbench:
             process=bool(process_code(result)), project=project.id,
         )
         return payload
+
+    # ------------------------------------------------------------ revisión del SQL
+    def _remember(self, project: ProjectRef, result: CompilationResult) -> None:
+        if result.definition is not None and self.current is not None and self.current.id == project.id:
+            self._expected = expectations(result.definition)
+
+    def review(self) -> dict[str, Any]:
+        """Revisión de todos los SQL editables del proyecto (sintaxis y coherencia con el reporte)."""
+
+        project = self._require()
+        files = []
+        for path in editable_sql(project):
+            relative = path.relative_to(project.generated).as_posix()
+            expected = self._expected.get(relative)
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            key = (stat.st_mtime_ns, stat.st_size, repr(expected))
+            cached = self._reviewed.get(relative)
+            if cached is not None and cached[0] == key:
+                issues = cached[1]
+            else:
+                try:
+                    text = path.read_text(encoding="utf-8-sig")
+                except (OSError, UnicodeError):
+                    continue
+                issues = [issue.to_dict() for issue in review_text(text, relative, expected)]
+                self._reviewed[relative] = (key, issues)
+            if issues:
+                files.append({"path": relative, "issues": issues})
+        every = [issue for entry in files for issue in entry["issues"]]
+        return {"project": project.id, "available": review_available(), "files": files,
+                "errors": sum(issue["severity"] == "error" for issue in every),
+                "warnings": sum(issue["severity"] != "error" for issue in every)}
+
+    def review_sql(self, relative: str, text: str) -> dict[str, Any]:
+        """Revisión del texto que se está escribiendo (aún sin guardar)."""
+
+        self._sql_path(relative)                       # solo SQL editables del proyecto
+        issues = review_text(text, relative, self._expected.get(relative))
+        return {"path": relative, "available": review_available(), "issues": [issue.to_dict() for issue in issues]}
 
     def process_text(self) -> str:
         """El bloque PL/SQL del proceso APEX (se genera en memoria, como «Copiar código APEX»)."""

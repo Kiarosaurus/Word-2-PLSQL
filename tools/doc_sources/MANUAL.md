@@ -156,11 +156,34 @@ La ventana se abre acoplada al borde derecho de la pantalla, para trabajar con W
 - **Proyectos.** Lista los proyectos de `proyectos\` con su estado: compilado sin errores, cambios desde la última compilación válida, o sin compilar. Desde aquí se crean proyectos desde un Word o desde Oracle Reports.
 - **Validación al guardar.** Con un proyecto abierto, la ventana vigila su Word, su `.report.json` y sus SQL. Cada vez que guarda el Word (Ctrl+S) o un SQL, valida sola en segundo plano y muestra el resultado: no hay que pulsar «Actualizar Word» ni «Validar».
 - **Problemas.** Cada error indica dónde está: en el Word (cuerpo, encabezado o pie; tabla, fila y celda; y el texto del párrafo), o el archivo SQL, que se abre con un clic. Si el marcador tiene una corrección inequívoca, la muestra («en el Word cambie `{{SUM:X}}` por `{{COLUMN:X}}`»). «Copiar el texto» copia el párrafo para buscarlo en Word con Ctrl+B.
-- **SQL.** Editor de las consultas `q_*.sql` y de las fórmulas de Reports, con colores de sintaxis (palabras reservadas, funciones, textos, `:parámetros`, `@dblink`, comentarios). Ctrl+S guarda y valida. Si el archivo cambió fuera de la ventana, avisa antes de sobrescribirlo.
+- **SQL.** Editor de las consultas `q_*.sql` y de las fórmulas de Reports, con colores de sintaxis (palabras reservadas, funciones, textos, `:parámetros`, `@dblink`, comentarios) y revisión mientras se escribe (sección 3.3.1). Ctrl+S guarda y valida. Si el archivo cambió fuera de la ventana, avisa antes de sobrescribirlo. Si cierra la ventana con cambios sin guardar, pregunta si guardarlos.
 - **Versiones.** Lista las versiones del proyecto (sección 2.2), permite guardar una con nota, ver qué cambió (el Word se compara por su texto) y restaurarla.
 - **Compilar.** Genera los archivos, guarda la versión válida y deja a mano «Copiar el proceso APEX» y «Abrir la carpeta».
 
 Page Items, esquemas y DB links de tablas y funciones, y los archivos temporales se administran todavía en la **ventana clásica**, que se abre desde la ventana de trabajo («Abrir la ventana clásica»).
+
+#### 3.3.1 Revisión del SQL
+
+Como en un editor de SQL, la ventana revisa el SQL mientras se escribe, sin conectarse a ninguna base: subraya en rojo el lugar exacto del error, marca el número de línea y explica el problema en la lista de abajo, con una sugerencia. Al guardar, la pestaña **Problemas** muestra la revisión de todos los SQL del proyecto («Revisión del SQL»); un clic lleva al lugar del error.
+
+Revisa la **sintaxis** con la gramática de Oracle (consultas y PL/SQL de las fórmulas):
+
+| Error | Ejemplo | Lo que dice |
+|---|---|---|
+| Palabra mal escrita | `selec`, `frmo`, `wher`, `order byy`, `inot` | ¿Quiso decir SELECT / FROM / WHERE / BY / INTO? |
+| Falta o sobra una coma | `total decode(…)`, `tipo,` antes de `FROM` | ¿Falta una coma…? / Coma de más antes de FROM |
+| Paréntesis | `nvl(sum(x, 0)`, `0))` | Este paréntesis no se cierra / Paréntesis de más |
+| Comilla sin cerrar | `'Otro)` | Comilla sin cerrar |
+| Palabra repetida o incompleta | `and and`, `group a.cod` | «AND» está repetido / Falta BY |
+| DB link en una columna | `C.COD_ADM@DL_11G (+)` | El @DBLINK va después de la tabla en el FROM |
+
+Y la **coherencia con el reporte**:
+
+- Una columna que el Word usa y el SELECT no devuelve («El Word usa ALUMNO.NOMBRE, pero la consulta no devuelve una columna NOMBRE»).
+- En proyectos migrados, columnas que faltan o que se movieron de lugar: el reporte toma las columnas por su posición, así que las nuevas van al final.
+- En proyectos no migrados, un ORDER BY que no junta las filas de los grupos del Word.
+
+La revisión es una ayuda: nunca impide compilar y no cambia los archivos generados. No sabe si una tabla o columna existe en la base: eso lo dice Oracle al instalar el package. Desde la línea de comandos: `revisar-sql --project <carpeta>`. Usa sqlfluff (se instala con «Abrir compilador.bat», sin red si las dependencias están en `vendor\wheels`); sin él, solo se revisa la coherencia con el Word.
 
 #### Versión base del SQL migrado
 

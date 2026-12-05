@@ -122,7 +122,37 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Vuelve el proyecto a esa versión (antes guarda el estado actual); "
                              "«base» vuelve solo el SQL a lo migrado.")
     versions.add_argument("--debug", action="store_true", help="Muestra traceback ante un fallo interno.")
+    review = commands.add_parser(
+        "revisar-sql", help="Revisa la sintaxis del SQL del proyecto y su coherencia con el Word (sin conexión).")
+    review.add_argument("--project", required=True, type=Path,
+                        help="Carpeta proyectos/<nombre>, su .report.json o su Word.")
+    review.add_argument("--debug", action="store_true", help="Muestra traceback ante un fallo interno.")
     return parser
+
+
+def _review_sql(arguments: argparse.Namespace) -> int:
+    from .sql_review import available, review_project
+    from .versions import project_folder
+
+    folder = project_folder(arguments.project)
+    report = next(iter(sorted((folder / "generado").glob("*.report.json"))), None) if folder else None
+    if report is None:
+        print("No es un proyecto de proyectos/<nombre>/ (falta su .report.json).", file=sys.stderr)
+        return 2
+    if not available():
+        print("La revisión de sintaxis no está disponible (falta sqlfluff): solo se revisa la coherencia con el Word.",
+              file=sys.stderr)
+    found = review_project(report)
+    errors = warnings = 0
+    for relative, issues in found:
+        for issue in issues:
+            errors += issue.severity == "error"
+            warnings += issue.severity != "error"
+            print(f"{relative}:{issue.line}:{issue.column}: {issue.severity} {issue.code} {issue.message}")
+            if issue.suggestion:
+                print(f"    Sugerencia: {issue.suggestion}")
+    print(f"Revisión del SQL: {errors} error(es), {warnings} aviso(s)." if found else "Revisión del SQL: sin observaciones.")
+    return 1 if errors else 0
 
 
 def _versions(arguments: argparse.Namespace) -> int:
@@ -329,6 +359,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _temporary(arguments)
         if arguments.command == "versiones":
             return _versions(arguments)
+        if arguments.command == "revisar-sql":
+            return _review_sql(arguments)
         result = _run_project(arguments, parser)
         if arguments.corregir and result.diagnostics.marker_issues:
             revision = _revision(result.diagnostics.marker_issues)

@@ -30,6 +30,8 @@ const state = {
   tab: "problems",
   sql: { path: null, saved: "", stamp: null, outside: false },
   open: new Set(),        // versiones con la lista de cambios desplegada
+  review: null,           // revisión del SQL de todo el proyecto (sintaxis y coherencia con el Word)
+  live: { path: null, text: null, issues: [] },   // revisión del texto que se está escribiendo
 };
 
 class UserError extends Error {}
@@ -168,6 +170,8 @@ function enterProject(details) {
   state.validating = true;
   state.sql = { path: null, saved: "", stamp: null, outside: false };
   state.open.clear();
+  state.review = null;
+  state.live = { path: null, text: null, issues: [] };
   localStorage.setItem("last", details.id);
   $("library").hidden = true;
   $("project").hidden = false;
@@ -176,6 +180,7 @@ function enterProject(details) {
   $("p-mode").textContent = details.mode === "layout" ? "PDF (layout)" : "Tabla (APEX_DATA_EXPORT)";
   $("open-word").disabled = !details.docx;
   $("sql-text").value = "";
+  $("marks").textContent = "";
   fillSqlFiles();
   renderStatus();
   renderProblems();
@@ -224,6 +229,11 @@ function renderStatus() {
   } else {
     box.classList.add("ok");
     summary = "Sin errores";
+  }
+  const sqlErrors = state.review ? state.review.errors : 0;
+  if (sqlErrors) {
+    summary += ` · ${plural(sqlErrors, "error", "errores")} en el SQL`;
+    if (!result.errors) { box.classList.remove("ok"); box.classList.add("warn"); }
   }
   box.replaceChildren(
     el("span", { class: "summary" }, summary),
@@ -297,11 +307,65 @@ function renderProblems() {
   if (result.errors) { count.textContent = result.errors; count.classList.add("bad"); }
   else if (result.warnings) { count.textContent = result.warnings; count.classList.add("warn"); }
   if (!result.items.length) {
+    const sqlErrors = state.review && state.review.errors;
     box.append(el("div", { class: "clean" }, el("strong", {}, "Sin problemas"),
-      "El Word y el SQL están listos para compilar."));
+      sqlErrors ? "El compilador no encontró problemas, pero revise el SQL: Oracle lo rechazaría al instalar."
+                : "El Word y el SQL están listos para compilar."));
   }
   for (const item of result.items) box.append(issueCard(item));
+  renderReview(box);
   renderSqlProblems();
+}
+
+// Revisión del SQL (aparte del compilador: ayuda, nunca impide compilar).
+function reviewCard(path, issue) {
+  const error = issue.severity === "error";
+  const card = el("article", { class: `issue ${error ? "error" : "warning"}` },
+    el("div", { class: "head" }, el("span", { class: "sev" }, error ? "Error de SQL" : "Aviso de SQL"),
+      el("code", {}, issue.code)),
+    el("p", { class: "msg" }, issue.message));
+  if (issue.suggestion) card.append(el("p", { class: "solution" }, el("b", {}, "Sugerencia: "), issue.suggestion));
+  if (path !== null) {
+    card.append(el("div", { class: "where" }, el("button", { class: "link",
+      onclick: () => run(() => goToIssue(path, issue)) }, `${path.split("/").pop()} · línea ${issue.line}`)));
+  } else {
+    card.style.cursor = "pointer";
+    card.addEventListener("click", () => selectRange(issue));
+  }
+  return card;
+}
+
+function renderReview(box) {
+  const review = state.review;
+  if (!review) return;
+  const count = review.errors + review.warnings;
+  box.append(el("div", { class: "review-head" }, "Revisión del SQL",
+    el("span", {}, count ? plural(count, "observación", "observaciones") : "sin observaciones")));
+  if (!review.available) {
+    box.append(el("p", { class: "sql-review-state" }, "La revisión de sintaxis no está disponible en este equipo " +
+      "(falta sqlfluff): vuelva a abrir con «Abrir compilador.bat» para instalarla. Mientras tanto solo se " +
+      "revisa la coherencia con el Word."));
+  }
+  for (const file of review.files) for (const issue of file.issues) box.append(reviewCard(file.path, issue));
+}
+
+async function goToIssue(path, issue) {
+  await openSql(path, true);
+  if (state.sql.path === path) selectRange(issue);
+}
+
+// Selecciona en el editor el lugar de una observación y lo deja a la vista.
+function selectRange(issue) {
+  const area = sqlText();
+  const lines = area.value.split("\n");
+  let start = 0;
+  for (let index = 0; index < issue.line - 1 && index < lines.length; index += 1) start += lines[index].length + 1;
+  start += Math.max(0, issue.column - 1);
+  area.focus();
+  area.setSelectionRange(start, Math.min(area.value.length, start + Math.max(1, issue.length)));
+  const lineHeight = parseFloat(getComputedStyle(area).lineHeight) || 18.75;
+  area.scrollTop = Math.max(0, (issue.line - 1) * lineHeight - area.clientHeight / 3);
+  syncScroll();
 }
 
 function renderProjectTab() {
@@ -351,6 +415,11 @@ window.app = {
       state.validation = event.result;
       renderStatus();
       renderProblems();
+    } else if (event.type === "reviewed") {
+      state.review = event.result;
+      renderStatus();
+      renderProblems();
+      if (!sqlDirty()) showLiveIssues(currentReviewIssues());
     } else if (event.type === "changed") {
       state.compiled = null;
       state.changed = event.files.map((path) => path.split("/").pop()).join(", ");
@@ -423,9 +492,74 @@ function updateHighlight(now = false) {
 }
 
 function syncScroll() {
-  $("highlight").scrollTop = sqlText().scrollTop;
-  $("highlight").scrollLeft = sqlText().scrollLeft;
+  for (const id of ["highlight", "marks"]) {
+    $(id).scrollTop = sqlText().scrollTop;
+    $(id).scrollLeft = sqlText().scrollLeft;
+  }
   $("gutter").scrollTop = sqlText().scrollTop;
+}
+
+// ------------------------------------------------------------------ revisión del SQL en el editor
+function currentReviewIssues() {
+  const file = state.review && state.review.files.find((entry) => entry.path === state.sql.path);
+  return file ? file.issues : [];
+}
+
+// Subrayado ondulado en el lugar exacto (capa transparente con el mismo texto) y marca en la línea.
+function paintMarks() {
+  const text = sqlText().value;
+  const issues = state.live.path === state.sql.path ? state.live.issues : [];
+  const lines = text.split("\n");
+  const starts = [];
+  let offset = 0;
+  for (const line of lines) { starts.push(offset); offset += line.length + 1; }
+  const ranges = issues.map((issue) => {
+    const line = Math.min(Math.max(issue.line, 1), lines.length) - 1;
+    const begin = Math.min(starts[line] + Math.max(0, issue.column - 1), starts[line] + lines[line].length);
+    let end = Math.min(begin + Math.max(1, issue.length), starts[line] + lines[line].length);
+    if (end <= begin) end = begin;                       // al final de la línea: se marca solo la línea
+    return { begin, end, kind: issue.severity === "error" ? "error" : "aviso" };
+  }).filter((range) => range.end > range.begin).sort((a, b) => a.begin - b.begin);
+  let html = "";
+  let last = 0;
+  for (const range of ranges) {
+    if (range.begin < last) continue;                    // superpuestos: basta el primero
+    html += escapeHtml(text.slice(last, range.begin)) +
+      `<span class="sq-${range.kind}">${escapeHtml(text.slice(range.begin, range.end))}</span>`;
+    last = range.end;
+  }
+  $("marks").innerHTML = html + escapeHtml(text.slice(last)) + "\n";
+  updateGutter(true);
+  syncScroll();
+}
+
+function showLiveIssues(issues, text = sqlText().value) {
+  state.live = { path: state.sql.path, text, issues };
+  paintMarks();
+  renderSqlProblems();
+}
+
+let reviewTimer = 0;
+let reviewTurn = 0;
+function scheduleReview(delay = 600) {
+  clearTimeout(reviewTimer);
+  reviewTimer = setTimeout(reviewNow, delay);
+}
+
+async function reviewNow() {
+  const path = state.sql.path;
+  if (!path) return;
+  const text = sqlText().value;
+  const turn = ++reviewTurn;
+  let result;
+  try {
+    result = await window.pywebview.api.review_sql(path, text);
+  } catch (error) {
+    return;                                               // la revisión es una ayuda: sin aviso
+  }
+  if (turn !== reviewTurn || result.error || state.sql.path !== path) return;
+  if (sqlText().value !== text) return;                   // ya cambió: viene otra revisión
+  showLiveIssues(result.issues, text);
 }
 
 function diffView(diff, empty) {
@@ -484,7 +618,8 @@ async function openSql(path, show = false) {
   updateGutter(true);
   updateHighlight(true);
   updateSqlState();
-  renderSqlProblems();
+  showLiveIssues(currentReviewIssues(), file.text);
+  scheduleReview(0);
   renderSqlBase();
   if (show) selectTab("sql");
 }
@@ -513,7 +648,17 @@ function updateGutter(force = false) {
   const lines = sqlText().value.split("\n").length;
   if (force || lines !== gutterLines) {
     gutterLines = lines;
-    $("gutter").textContent = Array.from({ length: lines }, (_, index) => index + 1).join("\n");
+    const marked = new Map();
+    const issues = state.live.path === state.sql.path ? state.live.issues : [];
+    for (const issue of issues) {
+      if (!marked.has(issue.line) || issue.severity === "error") marked.set(issue.line, issue);
+    }
+    $("gutter").replaceChildren(...Array.from({ length: lines }, (_, index) => {
+      const issue = marked.get(index + 1);
+      const number = String(index + 1) + (index + 1 < lines ? "\n" : "");
+      return issue ? el("span", { class: issue.severity === "error" ? "ln-error" : "ln-aviso", title: issue.message }, number)
+                   : document.createTextNode(number);
+    }));
   }
   syncScroll();
 }
@@ -521,7 +666,8 @@ function updateGutter(force = false) {
 function renderSqlProblems() {
   const box = $("sql-problems");
   const items = (state.validation && state.validation.items || []).filter((item) => item.file && item.file === state.sql.path);
-  box.replaceChildren(...items.map(issueCard));
+  const review = state.live.path === state.sql.path ? state.live.issues : [];
+  box.replaceChildren(...review.map((issue) => reviewCard(null, issue)), ...items.map(issueCard));
 }
 
 async function saveSql(force = false) {
@@ -624,6 +770,7 @@ async function backToBase(path, adjustment = false) {
   if (restored.removed.includes(path)) {
     state.sql = { path: null, saved: "", stamp: null, outside: false };
     sqlText().value = "";
+    $("marks").textContent = "";
     await refreshSqlList();
     if (state.project.sql.length) await openSql(state.project.sql[0].path);
   } else {
@@ -856,7 +1003,12 @@ function bind() {
   $("sql-file").addEventListener("change", (event) => run(() => openSql(event.target.value)));
   $("sql-save").addEventListener("click", () => run(() => saveSql()));
   $("sql-revert").addEventListener("click", () => run(() => openSql(state.sql.path).then(() => toast("Cambios descartados."))));
-  sqlText().addEventListener("input", () => { updateGutter(); updateHighlight(); updateSqlState(); });
+  sqlText().addEventListener("input", () => {
+    updateGutter(); updateHighlight(); updateSqlState();
+    // Mientras se escribe, las marcas viejas se mueven con el texto: se quitan hasta la próxima revisión.
+    if (state.live.issues.length) { state.live = { path: state.sql.path, text: null, issues: [] }; paintMarks(); }
+    scheduleReview();
+  });
   sqlText().addEventListener("scroll", syncScroll);
   sqlText().addEventListener("keydown", insertTab);
   $("save-version").addEventListener("click", () => run(saveVersion));
