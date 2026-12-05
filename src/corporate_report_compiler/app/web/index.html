@@ -39,6 +39,7 @@
     <nav class="tabs" role="tablist">
       <button data-tab="problems" class="active">Problemas <span id="count" class="count"></span></button>
       <button data-tab="sql">SQL</button>
+      <button data-tab="preview">Vista previa</button>
       <button data-tab="versions">Versiones</button>
       <button data-tab="project">Proyecto</button>
     </nav>
@@ -62,6 +63,19 @@
         </div>
       </div>
       <div id="sql-problems" class="sql-problems"></div>
+    </div>
+
+    <div id="tab-preview" class="tab preview" hidden>
+      <div class="preview-bar">
+        <div class="segmented" role="group" aria-label="Datos de ejemplo">
+          <button data-mode="normal" class="active" title="Pocas filas y textos cortos">Normal</button>
+          <button data-mode="estres" title="Muchas filas, textos largos y números enormes">Estrés</button>
+          <button data-mode="extremo" title="Ultra compresión: 200 filas, palabras sin espacios, máximos dígitos">Extremo</button>
+        </div>
+        <span id="preview-state" class="muted"></span>
+        <button id="preview-open" title="Abre la vista previa en una ventana grande, a la izquierda">Abrir en grande</button>
+      </div>
+      <iframe id="preview-frame" title="Vista previa del reporte"></iframe>
     </div>
 
     <div id="tab-versions" class="tab scroll" hidden>

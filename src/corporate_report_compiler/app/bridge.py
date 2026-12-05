@@ -57,6 +57,8 @@ class Api:
         self._validation = Coalescer(self._validate_current, self._validated, started=self._validating,
                                      lock=self._busy)
         self._review = Coalescer(self._review_current, self._reviewed)   # revisión del SQL, aparte
+        self._preview_window: Any = None                  # vista previa en grande (segunda ventana)
+        self._preview_mode = "normal"
 
     # ------------------------------------------------------------ avisos a la página
     def _attach(self, window) -> None:
@@ -91,6 +93,7 @@ class Api:
         else:
             self._send({"type": "validated", "result": outcome, "project": outcome.get("project")})
             self._review.request()
+            self._refresh_preview_window()
 
     def _review_current(self) -> dict[str, Any]:
         return self._workbench.review()
@@ -190,6 +193,52 @@ class Api:
             return {"text": self._workbench.process_text()}
 
     # ------------------------------------------------------------ SQL
+    # ------------------------------------------------------------ vista previa
+    @_guard
+    def preview(self, mode: str = "normal") -> dict[str, Any]:
+        return self._workbench.preview(mode)
+
+    @_guard
+    def open_preview(self, mode: str = "normal") -> dict[str, Any]:
+        """La vista previa en una ventana grande, a la izquierda (donde suele estar Word)."""
+
+        import webview
+
+        page = self._workbench.preview(mode)
+        self._preview_mode = mode
+        if self._preview_window is not None:
+            self._preview_window.load_html(page["html"])
+            self._preview_window.show()
+            return {"opened": True}
+        area = _work_area() or (0, 0, 1366, 728)
+        width = max(640, min(1100, area[2] - min(PANEL_WIDTH, max(460, area[2] // 3)) - 20))
+        window = webview.create_window(f"Vista previa · {self._workbench.current.name}", html=page["html"],
+                                       width=width, height=area[3], x=area[0], y=area[1], min_size=(480, 400),
+                                       background_color="#E9E7E2")
+        window.events.closed += self._preview_closed
+        self._preview_window = window
+        return {"opened": True}
+
+    def _preview_closed(self) -> None:
+        self._preview_window = None
+
+    def _refresh_preview_window(self) -> None:
+        window = self._preview_window
+        if window is None or self._workbench.current is None:
+            return
+        try:
+            window.load_html(self._workbench.preview(self._preview_mode)["html"])
+        except Exception:  # pragma: no cover - ventana cerrándose o proyecto con errores
+            log.debug("No se pudo actualizar la vista previa", exc_info=True)
+
+    def _close_preview(self) -> None:
+        window, self._preview_window = self._preview_window, None
+        if window is not None:
+            try:
+                window.destroy()
+            except Exception:  # pragma: no cover
+                log.debug("No se pudo cerrar la vista previa", exc_info=True)
+
     @_guard
     def review_sql(self, path: str, text: str) -> dict[str, Any]:
         return self._workbench.review_sql(path, text)
@@ -355,6 +404,7 @@ def main(argv: list[str] | None = None) -> int:
     api._attach(window)
     window.events.closing += api._closing
     window.events.closed += api._unwatch
+    window.events.closed += api._close_preview          # sin la ventana principal, la vista previa se cierra
     webview.start(gui="edgechromium", debug="--debug" in (argv if argv is not None else sys.argv[1:]),
                   private_mode=False, storage_path=str(Path(tempfile.gettempdir()) / "compilador-reportes-webview"))
     return 0

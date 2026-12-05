@@ -109,6 +109,8 @@ def build_parser() -> argparse.ArgumentParser:
     preview = commands.add_parser("studio-preview", help="Genera HTML inspeccionable con datos ficticios.")
     preview.add_argument("--project", required=True, type=Path)
     preview.add_argument("--output", required=True, type=Path)
+    preview.add_argument("--modo", choices=("normal", "estres", "extremo"), default="normal",
+                         help="Datos de ejemplo: normal, estres (textos largos, muchas filas) o extremo (ultra compresión).")
     versions = commands.add_parser(
         "versiones", help="Lista, guarda, compara o restaura las versiones locales de un proyecto (hasta 3).")
     versions.add_argument("--project", required=True, type=Path,
@@ -350,7 +352,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 payload = create_from_queries(arguments.name, {name: Path(path) for name, path in entries.items()},
                                               arguments.projects_dir, page=arguments.page)
             else:
-                payload = preview_project(arguments.project, arguments.output)
+                payload = preview_project(arguments.project, arguments.output, arguments.modo)
             print(json.dumps(payload, ensure_ascii=False, indent=2))
             return 0 if payload.get("project") or payload.get("valid") else 1
         if arguments.command == "new":

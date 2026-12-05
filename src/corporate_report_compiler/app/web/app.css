@@ -137,6 +137,15 @@ input[type="text"], input[type="search"], select {
   background: none; padding: 8px 10px; color: var(--muted);
 }
 .tabs button.active { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
+.tab.preview { display: flex; flex-direction: column; gap: 8px; min-height: 0; flex: 1; }
+.preview-bar { display: flex; align-items: center; gap: 8px; }
+.preview-bar #preview-state { flex: 1; min-width: 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.preview-bar #preview-state.stale { color: var(--warning); }
+.segmented { display: inline-flex; border: 1px solid var(--line-strong); border-radius: var(--radius); overflow: hidden; }
+.segmented button { border: 0; border-radius: 0; padding: 5px 12px; background: var(--surface); }
+.segmented button + button { border-left: 1px solid var(--line-strong); }
+.segmented button.active { background: var(--accent); color: #fff; }
+#preview-frame { flex: 1; min-height: 200px; width: 100%; border: 1px solid var(--line-strong); border-radius: var(--radius); background: #e9e7e2; }
 .count { font-size: 11px; padding: 0 6px; border-radius: 8px; }
 .count.bad { background: var(--error); color: #fff; }
 .count.warn { background: var(--warning-soft); color: var(--warning); }

@@ -157,6 +157,7 @@ La ventana se abre acoplada al borde derecho de la pantalla, para trabajar con W
 - **Validación al guardar.** Con un proyecto abierto, la ventana vigila su Word, su `.report.json` y sus SQL. Cada vez que guarda el Word (Ctrl+S) o un SQL, valida sola en segundo plano y muestra el resultado: no hay que pulsar «Actualizar Word» ni «Validar».
 - **Problemas.** Cada error indica dónde está: en el Word (cuerpo, encabezado o pie; tabla, fila y celda; y el texto del párrafo), o el archivo SQL, que se abre con un clic. Si el marcador tiene una corrección inequívoca, la muestra («en el Word cambie `{{SUM:X}}` por `{{COLUMN:X}}`»). «Copiar el texto» copia el párrafo para buscarlo en Word con Ctrl+B.
 - **SQL.** Editor de las consultas `q_*.sql` y de las fórmulas de Reports, con colores de sintaxis (palabras reservadas, funciones, textos, `:parámetros`, `@dblink`, comentarios) y revisión mientras se escribe (sección 3.3.1). Ctrl+S guarda y valida. Si el archivo cambió fuera de la ventana, avisa antes de sobrescribirlo. Si cierra la ventana con cambios sin guardar, pregunta si guardarlos.
+- **Vista previa.** Dibuja el reporte con datos de ejemplo, desde lo que dejó la última validación (sección 3.3.2).
 - **Versiones.** Lista las versiones del proyecto (sección 2.2), permite guardar una con nota, ver qué cambió (el Word se compara por su texto) y restaurarla.
 - **Compilar.** Genera los archivos, guarda la versión válida y deja a mano «Copiar el proceso APEX» y «Abrir la carpeta».
 
@@ -184,6 +185,22 @@ Y la **coherencia con el reporte**:
 - En proyectos no migrados, un ORDER BY que no junta las filas de los grupos del Word.
 
 La revisión es una ayuda: nunca impide compilar y no cambia los archivos generados. No sabe si una tabla o columna existe en la base: eso lo dice Oracle al instalar el package. Desde la línea de comandos: `revisar-sql --project <carpeta>`. Usa sqlfluff (se instala con «Abrir compilador.bat», sin red si las dependencias están en `vendor\wheels`); sin él, solo se revisa la coherencia con el Word.
+
+#### 3.3.2 Vista previa
+
+La pestaña **Vista previa** dibuja las hojas del reporte con datos de ejemplo, sin base de datos: márgenes, encabezado y pie de página, tablas de datos con sus títulos de grupo, cierres y totales, columnas laterales, bordes, imágenes y saltos de página, con «Pág. N de M». Se rehace sola cada vez que la validación termina bien (al guardar el Word o un SQL). Si la última validación tiene errores, sigue mostrando la última correcta y lo avisa.
+
+Tres juegos de datos ficticios:
+
+| Datos | Qué muestra | Para qué sirve |
+|---|---|---|
+| **Normal** | Pocas filas, textos cortos, grupos de pocas filas | Ver el diseño como se espera |
+| **Estrés** | 60 filas, textos largos (Lorem Ipsum), números de miles de millones y valores vacíos | Ver qué se corta, qué se desborda y cuántas páginas salen |
+| **Extremo** | 200 filas, palabras sin espacios que no se pueden partir, números con todos los dígitos y grupos de una sola fila | Ultra compresión: el peor caso posible para columnas angostas y saltos de página |
+
+Lo que no cabe en el espacio de la hoja (por ejemplo, una fila más alta que la página) se enmarca en rojo y se cuenta arriba («2 bloques no caben»). «Abrir en grande» abre la vista previa en otra ventana, a la izquierda, que también se actualiza sola.
+
+Es una aproximación: los datos son inventados, las condiciones y fórmulas PL/SQL no se evalúan y el tipo de letra es parecido pero no igual al del PDF. La paginación definitiva se comprueba en APEX. Desde la línea de comandos: `studio-preview --project <.report.json> --output <archivo.html> [--modo normal|estres|extremo]`.
 
 #### Versión base del SQL migrado
 
@@ -218,7 +235,7 @@ Una llamada sin prefijo como `SACA_NOMBRE@DL_11G` pasa a `SACA_NOMBRE` al elimin
 
 **Control de DB link al compilar.** Si alguna tabla o función del package usa un DB link, el compilador exige que todas las demás tablas y funciones externas también lo tengan. Revisa el SQL de cada consulta y el código convertido de cada fórmula (también las tablas dentro de `SRW.DO_SQL`). Cada objeto sin DB link da `LAYOUT-DBLINK-001` (tabla) o `LAYOUT-DBLINK-002` (función), con su nombre, el DB link esperado y el archivo o la fórmula donde aparece. Corríjalo en esta ventana. Si el objeto existe a propósito en el esquema local de APEX (o tiene un sinónimo local), declárelo en el `.report.json`: `"local_objects": ["APEX_COLLECTIONS", "SACA_NOMBRE"]`. Los objetos de Oracle y APEX (`APEX_*`, `DBMS_*`, `UTL_*`, `SYS`, `ALL_*`, `USER_*`…) nunca se exigen. `SRW.DO_SQL`, `SRW.REFERENCE` y el resto del paquete SRW de Reports no llevan DB link: la ventana ya no se lo agrega, y si aparece escrito a mano da `LAYOUT-DBLINK-003`.
 
-Los filtros PL/SQL simples de grupo del RDF con forma `TRUNC(:FORMULA) > 0` y los marcos repetitivos condicionados a un total de grupo `:CS_TOTAL > 0` se trasladan al layout del PDF. En PSR308W_1I esto excluye préstamos sin saldo de Q_LINEA y Q_4 y oculta la planilla completa cuando su saldo agrupado no es positivo. Los resúmenes `CS_` que vuelven a recorrer esas consultas aplican también el filtro por préstamo: `CF_TOTAL_LINEA2`, que suma `CS_SAL_CAP_ACT_1` y `CS_SAL_CAP_ACT11`, ya no incorpora préstamos excluidos. El inspector de la vista previa muestra esas reglas; los datos ficticios no ejecutan fórmulas PL/SQL, por lo que la decisión final de visibilidad se comprueba al instalar `rpt_layout` y el package regenerado en Oracle.
+Los filtros PL/SQL simples de grupo del RDF con forma `TRUNC(:FORMULA) > 0` y los marcos repetitivos condicionados a un total de grupo `:CS_TOTAL > 0` se trasladan al layout del PDF. En PSR308W_1I esto excluye préstamos sin saldo de Q_LINEA y Q_4 y oculta la planilla completa cuando su saldo agrupado no es positivo. Los resúmenes `CS_` que vuelven a recorrer esas consultas aplican también el filtro por préstamo: `CF_TOTAL_LINEA2`, que suma `CS_SAL_CAP_ACT_1` y `CS_SAL_CAP_ACT11`, ya no incorpora préstamos excluidos. La vista previa no aplica esas reglas: los datos ficticios no ejecutan fórmulas PL/SQL, por lo que la decisión final de visibilidad se comprueba al instalar `rpt_layout` y el package regenerado en Oracle.
 
 Al cargar el Word, validar y compilar, el resultado empieza siempre con el bloque «PÁGINA APEX Y PAGE ITEMS»: recuerda la página APEX elegida (o XX si aún no tiene número) y lista los Page Items que deben existir en APEX, con su tipo y el bind o filtro al que alimentan.
 

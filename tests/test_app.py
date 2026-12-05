@@ -158,6 +158,23 @@ class ServiceTests(AppTestCase):
         with self.assertRaises(ServiceError):
             self.bench.review_sql("../../otro.sql", "select 1 from dual")
 
+    def test_preview_comes_from_the_last_valid_layout(self) -> None:
+        self.bench.open("demo/estado_cuenta")
+        page = self.bench.preview("normal")                          # sin validar todavía: valida primero
+        self.assertEqual((page["project"], page["mode"], page["stale"]), ("demo/estado_cuenta", "normal", False))
+        self.assertIn("ESTADO DE CUENTA DEL ALUMNO", page["html"])
+        self.assertIn("estrés", self.bench.preview("estres")["html"].lower())
+        broken = (self.root / "demo" / "estado_cuenta" / "estado_cuenta.docx")
+        broken.write_bytes(b"no es un docx")
+        self.bench.validate()
+        stale = self.bench.preview("normal")
+        self.assertTrue(stale["stale"])                               # se sigue viendo la última correcta
+        self.assertIn("ESTADO DE CUENTA DEL ALUMNO", stale["html"])
+        with self.assertRaises(ServiceError):
+            self.bench.preview("otro")
+        self.bench.open("demo/entidades")
+        self.assertEqual(self.bench.preview("normal")["project"], "demo/entidades")
+
     def test_base_version_of_migrated_sql(self) -> None:
         from corporate_report_compiler.studio import create_from_rdf
 
@@ -343,6 +360,27 @@ class ApiTests(AppTestCase):
         self.assertEqual(reviewed["project"], "demo/estado_cuenta")
         self.assertIn("available", reviewed["result"])
         self.assertIn("issues", self.api.review_sql("q_alumno.sql", "select 1 from dual"))
+
+    def test_the_big_preview_window_follows_each_validation(self) -> None:
+        class PreviewWindow:
+            pages: list[str] = []
+
+            def load_html(self, page: str) -> None:
+                self.pages.append(page)
+
+            def destroy(self) -> None:
+                self.pages.append("cerrada")
+
+        self.api.open_project("demo/entidades")
+        self.assertIn("<html", self.api.preview("estres")["html"])
+        self.assertIn("desconocido", self.api.preview("otro")["error"])
+        big = PreviewWindow()
+        self.api._preview_window, self.api._preview_mode = big, "extremo"
+        self.api.validate()
+        wait_for(lambda: big.pages)
+        self.assertIn("Extremo", big.pages[0])
+        self.api._close_preview()
+        self.assertEqual((big.pages[-1], self.api._preview_window), ("cerrada", None))
 
     def test_closing_with_unsaved_sql_asks_the_page_first(self) -> None:
         self.assertTrue(self.api._closing())                       # nada sin guardar: cierra

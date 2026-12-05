@@ -22,6 +22,7 @@ from ..compiler import CompilationResult, compile_project, validate_project
 from ..diagnostics import Diagnostics
 from ..layout_compiler import is_layout_project
 from ..project import locate_project_inputs
+from ..preview import MODES as PREVIEW_MODES, render as render_preview
 from ..source_map import describe_origin
 from ..sql_review import QueryExpectation, available as review_available, expectations, review_text
 from ..versions import (
@@ -142,6 +143,10 @@ class Workbench:
         # correcta) y lo ya revisado por archivo, para no volver a leer lo que no cambió.
         self._expected: dict[str, QueryExpectation] = {}
         self._reviewed: dict[str, tuple[Any, list[dict[str, Any]]]] = {}
+        # Vista previa: el layout de la última validación correcta (y si la última falló).
+        self._definition: dict[str, Any] | None = None
+        self._definition_at = ""
+        self._definition_stale = False
 
     # ------------------------------------------------------------ biblioteca
     def library(self) -> dict[str, Any]:
@@ -181,6 +186,7 @@ class Workbench:
     def open(self, project_id: str) -> dict[str, Any]:
         self.current = self._project(project_id)
         self._expected, self._reviewed = {}, {}
+        self._definition, self._definition_at, self._definition_stale = None, "", False
         return self.details()
 
     def details(self) -> dict[str, Any]:
@@ -239,8 +245,27 @@ class Workbench:
 
     # ------------------------------------------------------------ revisión del SQL
     def _remember(self, project: ProjectRef, result: CompilationResult) -> None:
-        if result.definition is not None and self.current is not None and self.current.id == project.id:
+        if self.current is None or self.current.id != project.id:
+            return
+        if result.definition is not None:
             self._expected = expectations(result.definition)
+            self._definition = result.definition
+            self._definition_at = datetime.now().strftime("%H:%M:%S")
+        self._definition_stale = result.definition is None
+
+    # ------------------------------------------------------------ vista previa
+    def preview(self, mode: str = "normal") -> dict[str, Any]:
+        """HTML de la vista previa desde el layout compilado de la última validación correcta."""
+
+        project = self._require()
+        if mode not in PREVIEW_MODES:
+            raise ServiceError(f"Modo de vista previa desconocido: {mode}")
+        if self._definition is None:
+            self.validate(project)
+        if self._definition is None:
+            raise ServiceError("El proyecto tiene errores: corríjalos para ver la vista previa.")
+        return {"project": project.id, "mode": mode, "at": self._definition_at, "stale": self._definition_stale,
+                "html": render_preview(self._definition, mode, title=f"Vista previa · {project.name}")}
 
     def review(self) -> dict[str, Any]:
         """Revisión de todos los SQL editables del proyecto (sintaxis y coherencia con el reporte)."""

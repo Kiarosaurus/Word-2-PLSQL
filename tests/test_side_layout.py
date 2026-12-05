@@ -205,10 +205,10 @@ def test_preview_includes_lateral_columns_and_dependencies(tmp_path):
     viewed = preview_project(project, output)
     assert viewed["valid"], viewed
     page = output.read_text(encoding="utf-8")
-    assert '<div class="side-group">' in page
+    assert '<div class="block side">' in page
     assert 'data-side-id="C" data-side-lane="2" data-side-after="A"' in page
-    assert 'left:75.0mm;width:70.0mm' in page
-    assert 'const top=Math.max(lanes[table.dataset.sideLane]||0,ends[table.dataset.sideAfter]||0)' in page
+    assert 'data-x="75.0" data-w="70.0"' in page
+    assert 'start = later(start, ends[lane.dataset.sideAfter])' in page
 
 
 def word_columns(section, count=2, *, widths=None, gaps=None):

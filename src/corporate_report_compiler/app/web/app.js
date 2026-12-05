@@ -31,6 +31,7 @@ const state = {
   sql: { path: null, saved: "", stamp: null, outside: false },
   open: new Set(),        // versiones con la lista de cambios desplegada
   review: null,           // revisión del SQL de todo el proyecto (sintaxis y coherencia con el Word)
+  preview: { mode: "normal", shown: null },     // vista previa: datos de ejemplo y validación que muestra
   live: { path: null, text: null, issues: [] },   // revisión del texto que se está escribiendo
 };
 
@@ -172,6 +173,9 @@ function enterProject(details) {
   state.open.clear();
   state.review = null;
   state.live = { path: null, text: null, issues: [] };
+  state.preview.shown = null;
+  $("preview-frame").srcdoc = "";
+  $("preview-state").textContent = "";
   localStorage.setItem("last", details.id);
   $("library").hidden = true;
   $("project").hidden = false;
@@ -195,8 +199,9 @@ function selectTab(name) {
   for (const button of document.querySelectorAll(".tabs button")) {
     button.classList.toggle("active", button.dataset.tab === name);
   }
-  for (const tab of ["problems", "sql", "versions", "project"]) $(`tab-${tab}`).hidden = tab !== name;
+  for (const tab of ["problems", "sql", "preview", "versions", "project"]) $(`tab-${tab}`).hidden = tab !== name;
   if (name === "sql" && !state.sql.path && state.project.sql.length) run(() => openSql(state.project.sql[0].path));
+  if (name === "preview") run(() => loadPreview());
 }
 
 function renderStatus() {
@@ -415,6 +420,7 @@ window.app = {
       state.validation = event.result;
       renderStatus();
       renderProblems();
+      if (state.tab === "preview") run(() => loadPreview(true));
     } else if (event.type === "reviewed") {
       state.review = event.result;
       renderStatus();
@@ -434,6 +440,37 @@ window.app = {
     }
   },
 };
+
+// ------------------------------------------------------------------ vista previa
+// Se dibuja desde el layout de la última validación correcta: guardar el Word la actualiza sola.
+async function loadPreview(force = false) {
+  const key = `${state.preview.mode}|${state.validation ? state.validation.at : ""}`;
+  if (!force && state.preview.shown === key) return;
+  const label = $("preview-state");
+  label.className = "muted";
+  label.textContent = "Preparando la vista previa…";
+  let page;
+  try {
+    page = await call("preview", state.preview.mode);
+  } catch (error) {
+    label.className = "stale";
+    label.textContent = error.message;
+    throw error;
+  }
+  state.preview.shown = key;
+  $("preview-frame").srcdoc = page.html;
+  label.className = page.stale ? "stale" : "muted";
+  label.textContent = page.stale ? `Hay errores: se muestra la última validación correcta (${page.at})`
+                                 : `Según la validación de las ${page.at}`;
+}
+
+function setPreviewMode(mode) {
+  state.preview.mode = mode;
+  for (const button of document.querySelectorAll(".segmented button")) {
+    button.classList.toggle("active", button.dataset.mode === mode);
+  }
+  run(() => loadPreview(true));
+}
 
 // ------------------------------------------------------------------ colores del SQL
 const SQL_KEYWORDS = new Set(`select from where and or not in is null like between exists group by order having
@@ -1012,6 +1049,13 @@ function bind() {
   sqlText().addEventListener("scroll", syncScroll);
   sqlText().addEventListener("keydown", insertTab);
   $("save-version").addEventListener("click", () => run(saveVersion));
+  for (const button of document.querySelectorAll(".segmented button")) {
+    button.addEventListener("click", () => setPreviewMode(button.dataset.mode));
+  }
+  $("preview-open").addEventListener("click", () => run(async () => {
+    await call("open_preview", state.preview.mode);
+    toast("Vista previa abierta: se actualiza sola al guardar el Word o el SQL.");
+  }));
   $("note").addEventListener("keydown", (event) => { if (event.key === "Enter") run(saveVersion); });
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && closeModal) { closeModal(); return; }

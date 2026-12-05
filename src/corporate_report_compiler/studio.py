@@ -5,7 +5,6 @@ features that require the Oracle PL/SQL renderer instead of claiming PDF parity.
 """
 from __future__ import annotations
 
-import html
 import json
 from pathlib import Path
 import re
@@ -24,7 +23,6 @@ from docx.shared import Mm, Pt, RGBColor
 
 from .compiler import validate_project
 from .diagnostics import Diagnostics
-from .markers import VALUE_PATTERN
 from .reports_model import load_reports_model, reports_xml
 from .workspace import import_docx
 
@@ -378,203 +376,21 @@ def create_from_queries(name: str, query_files: dict[str, Path], projects_dir: P
     return {"project": str(project), "word": str(result.paths.docx), "diagnostics": [], "findings": findings}
 
 
-def _tokens(value: str, query: str | None, queries: dict[str, Any], sample: dict[str, dict[str, Any]],
-            inspector: dict[str, Any], reports: dict[str, Any]) -> str:
-    output, previous = [], 0
-    for match in VALUE_PATTERN.finditer(value):
-        output.append(html.escape(value[previous:match.start()]))
-        kind, name = match.group(1), match.group(2)
-        owner, _, column = name.partition(".")
-        if not column:
-            owner, column = query or "", owner
-        data = queries.get(owner, {})
-        column_model = reports.get("model", {})
-        formula = column_model.get("formulas", {}).get(column)
-        summary = column_model.get("summaries", {}).get(column)
-        key = f"{kind}:{owner}.{column}"
-        inspector[key] = {"tipo": kind, "consulta": owner, "columna": column,
-                          "sql": data.get("sql", ""), "parámetros": data.get("binds", []),
-                          "fórmula": formula, "total": summary,
-                          "ámbito": "grupo" if kind.startswith("GROUP") else ("consulta" if kind in {"SUM", "AVG", "COUNT"} else "fila de detalle"),
-                          "repetición": "una vez por cambio de grupo" if kind.startswith("GROUP") else
-                          ("una vez al cerrar la tabla" if kind in {"SUM", "AVG", "COUNT"} else "una vez por fila de la consulta"),
-                          "sin_filas": "no se imprime la fila de detalle", "salto_de_página": "la cabecera de tabla puede repetirse; verifique en Oracle"}
-        actual = sample.get(owner, {}).get(column)
-        if kind in {"SUM", "AVG", "COUNT"}:
-            actual = {"SUM": "Σ 42.00", "AVG": "x̄ 14.00", "COUNT": "# 3"}[kind] if summary or column else "—"
-        output.append(f'<span class="token inspectable" tabindex="0" data-key="{html.escape(key)}">{html.escape(str(actual if actual is not None else "∅"))}</span>')
-        previous = match.end()
-    output.append(html.escape(value[previous:]))
-    return "".join(output)
+def preview_project(project: Path, output: Path, mode: str = "normal") -> dict[str, Any]:
+    """Vista previa HTML desde el layout compilado (ver preview.py), con datos ficticios."""
 
+    from .preview import element_count, render
 
-def _paragraph(node: dict[str, Any], query: str | None, queries: dict[str, Any],
-               sample: dict[str, dict[str, Any]], inspector: dict[str, Any], reports: dict[str, Any]) -> str:
-    lines = node.get("ln", []) + ([node["im"]] if node.get("im") else [])   # flotantes: al final del párrafo
-
-    def fragment_text(fragment: dict[str, Any]) -> str:
-        # Imagen de Static Application Files: la vista previa muestra su nombre.
-        return f"[imagen static:{fragment['img']}]" if "img" in fragment else fragment.get("t", "")
-
-    return "<p>" + "<br>".join(_tokens("".join(fragment_text(fragment) for fragment in line), query, queries, sample, inspector, reports)
-                                for line in lines) + "</p>"
-
-
-def _blocks(nodes: list[dict[str, Any]], queries: dict[str, Any], sample: dict[str, dict[str, Any]],
-            inspector: dict[str, Any], reports: dict[str, Any]) -> str:
-    out = []
-    for node in nodes:
-        kind = node.get("k")
-        if kind == "P":
-            out.append(_paragraph(node, None, queries, sample, inspector, reports))
-        elif kind in {"D", "G"}:
-            side = node.get("side")
-            if side and side.get("start"):
-                out.append('<div class="side-group">')
-            query = node.get("q")
-            table_key = f"TABLE:{query or 'LAYOUT'}:{len(inspector)}"
-            info = queries.get(query or "", {})
-            inspector[table_key] = {"tipo": "tabla de datos" if kind == "D" else "tabla de maquetación",
-                                    "consulta": query, "sql": info.get("sql", ""), "parámetros": info.get("binds", []),
-                                    "repetición": "una fila por registro" if kind == "D" else "una vez por bloque",
-                                    "ámbito": "consulta" if kind == "D" else "reporte",
-                                    "sin_filas": "no imprime detalle" if kind == "D" else "se mantiene",
-                                    "salto_de_página": "el motor Oracle decide el corte y repite cabeceras configuradas",
-                                    "filtros_registro_RDF": node.get("rf", []),
-                                    "filtros_grupo_RDF": node.get("gt", []),
-                                    "disposición_lateral": side,
-                                    "previsualización": "Los filtros basados en fórmulas PL/SQL se aplican al PDF en Oracle; los datos ficticios no los evalúan."}
-            placement = ""
-            if side:
-                placement = (f' data-side-id="{html.escape(side["id"])}" data-side-lane="{side["lane"]}"'
-                             f' data-side-after="{html.escape(side.get("after", ""))}"'
-                             f' style="position:absolute;left:{side["x"]}mm;width:{side["width"]}mm;'
-                             f'padding-top:{side.get("before", 0)}mm;padding-bottom:{side.get("tail", 0)}mm;box-sizing:border-box"')
-            out.append(f'<section class="table inspectable" data-key="{html.escape(table_key)}" data-query="{html.escape(query or "")}"{placement}>')
-            out.append(f'<h3>{html.escape(query or "Tabla")}</h3><table>')
-            rows = [(row, 0) for row in node.get("hd", [])]
-            if node.get("bd"):
-                rows += [(node["bd"], i) for i in range(1, 7)]
-            rows += [(row, 0) for row in node.get("ft", [])]
-            if not rows:
-                rows = [(row, 0) for row in node.get("rs", node.get("rows", []))]
-            for row, number in rows:
-                if number and query:
-                    names = list(sample.get(query, {}))
-                    sample[query] = {name: (None if number == 4 and i % 3 == 0 else
-                                            (round(12.5 * number * (i + 1), 2) if re.search(r"SALDO|MONTO|TOTAL|IMPORTE|IMP_|DOL_", name)
-                                             else f"{name} {1 if number < 4 else 2}-{number}"))
-                                     for i, name in enumerate(names)}
-                out.append("<tr>")
-                for cell in row.get("cs", []):
-                    css = ["border:none"]
-                    for side_name, border in cell.get("b", {}).items():
-                        direction = {"t": "top", "b": "bottom", "l": "left", "r": "right"}.get(side_name)
-                        if direction and isinstance(border, list) and len(border) in {2, 3}:
-                            style = border[2] if len(border) == 3 else "single"
-                            css_style = {"single": "solid", "thick": "solid", "dotted": "dotted", "dashed": "dashed",
-                                         "dashSmallGap": "dashed", "dotDash": "dashed", "dotDotDash": "dashed",
-                                         "double": "double", "triple": "double"}.get(style, "solid")
-                            color = str(border[1])
-                            if re.fullmatch(r"[0-9A-Fa-f]{6}", color):
-                                css.append(f"border-{direction}:{float(border[0]):g}pt {css_style} #{color}")
-                    if re.fullmatch(r"[0-9A-Fa-f]{6}", str(cell.get("fl", ""))):
-                        css.append(f"background-color:#{cell['fl']}")
-                    attrs = f' style="{html.escape(";".join(css))}"'
-                    if cell.get("sp", 1) > 1:
-                        attrs += f' colspan="{int(cell["sp"])}"'
-                    if cell.get("rs", 1) > 1:
-                        attrs += f' rowspan="{int(cell["rs"])}"'
-                    out.append("<td" + attrs + ">" + "".join(_paragraph(p, query, queries, sample, inspector, reports) for p in cell.get("ps", [])) + "</td>")
-                out.append("</tr>")
-            out.append("</table></section>")
-            if side and side.get("end"):
-                out.append('</div>')
-    return "".join(out)
-
-
-def preview_project(project: Path, output: Path) -> dict[str, Any]:
     result = validate_project(project, strict=False)
     definition = result.definition
     if definition is None:
         return {"valid": False, "diagnostics": result.diagnostics.to_dict()["diagnostics"]}
-    queries = definition.get("queries", {})
-    reports = definition.get("reports", {})
-    sample: dict[str, dict[str, Any]] = {}
-    for query, info in queries.items():
-        names = info.get("columns") or _sql_columns(info.get("sql", ""))
-        sample[query] = {name: (None if i % 5 == 4 else (12.5 * (i + 1) if re.search(r"SALDO|MONTO|TOTAL|IMPORTE", name) else f"{name} 1"))
-                         for i, name in enumerate(names)}
-    inspector: dict[str, Any] = {}
-    layout = definition.get("layout", {})
-    body = _blocks(layout.get("body", []), queries, sample, inspector, reports)
-    header = _blocks(layout.get("header", []), queries, sample, inspector, reports)
-    footer = _blocks(layout.get("footer", []), queries, sample, inspector, reports)
-    if "query" in definition:
-        info = definition["query"]
-        columns = definition.get("columns", [])
-        labels = "".join("<th>" + html.escape(col.get("heading", col["name"])) + "</th>" for col in columns)
-        rows = []
-        for number in range(1, 7):
-            cells = []
-            for index, col in enumerate(columns):
-                name = col["name"]
-                key = f"COLUMN:MAIN.{name}"
-                inspector[key] = {"tipo": "COLUMN", "consulta": "MAIN", "columna": name,
-                                  "sql": info["sql"], "parámetros": info.get("bindings", []),
-                                  "ámbito": "fila de detalle", "repetición": "una vez por fila SQL",
-                                  "sin_filas": "tabla sin filas", "salto_de_página": "APEX_DATA_EXPORT decide el salto"}
-                value = "∅" if number == 4 and index % 3 == 0 else f"{name} {number}"
-                cells.append(f'<td><span class="token inspectable" data-key="{html.escape(key)}">{html.escape(value)}</span></td>')
-            rows.append("<tr>" + "".join(cells) + "</tr>")
-        header = "<h1>" + html.escape(definition["report"].get("title_value", "Reporte")) + "</h1>"
-        body = "<table><tr>" + labels + "</tr>" + "".join(rows) + "</table>"
-        footer = html.escape(definition["report"].get("footer_template", ""))
+    page = render(definition, mode, title=f"Vista previa {Path(project).stem}")
     diagnostics = result.diagnostics.to_dict()["diagnostics"]
     findings_path = Path(project).parent / "studio_findings.json"
     findings = json.loads(findings_path.read_text(encoding="utf-8")).get("findings", []) if findings_path.exists() else []
-    structure_path = Path(project).parent / "studio_model.json"
-    if structure_path.exists():
-        structure = json.loads(structure_path.read_text(encoding="utf-8"))
-        for key, item in inspector.items():
-            column = structure.get("columns", {}).get(item.get("columna"), {})
-            item["grupo"] = column.get("group")
-            item["fórmula_original"] = column.get("formula_code")
-            item["reinicio_total"] = column.get("reset")
-            item["relaciones"] = [link for link in structure.get("links", [])
-                                 if link.get("childQuery", "").upper() == item.get("consulta")]
-    payload = {"inspector": inspector, "diagnostics": diagnostics, "findings": findings}
-    script = "const model=" + json.dumps(payload, ensure_ascii=False).replace("</", "<\\/") + ";" + """
-document.querySelectorAll('.inspectable').forEach(el=>el.addEventListener('click',event=>{
- event.stopPropagation();
- const item=model.inspector[el.dataset.key]; document.querySelector('#inspector').textContent=JSON.stringify(item,null,2);
- document.querySelectorAll('.active').forEach(x=>x.classList.remove('active'));el.classList.add('active');
-}));
-document.querySelector('#diagnostics').textContent=JSON.stringify({diagnósticos:model.diagnostics,hallazgos:model.findings},null,2);
-function placeSideGroups(){
- document.querySelectorAll('.side-group').forEach(group=>{
-  const lanes={},ends={};let bottom=0;
-  Array.from(group.children).forEach(table=>{
-   const top=Math.max(lanes[table.dataset.sideLane]||0,ends[table.dataset.sideAfter]||0);
-   table.style.top=top+'px';
-   const end=top+table.getBoundingClientRect().height;
-   lanes[table.dataset.sideLane]=end;ends[table.dataset.sideId]=end;bottom=Math.max(bottom,end);
-  });group.style.height=bottom+'px';
- });
-}
-placeSideGroups();window.addEventListener('resize',placeSideGroups);
-"""
-    page = f"""<!doctype html><html lang="es"><meta charset="utf-8"><title>Vista previa {html.escape(Path(project).stem)}</title>
-<style>body{{font:14px Arial;margin:0;background:#e7eaf0;display:grid;grid-template-columns:minmax(0,1fr) 390px;height:100vh}}
-main{{overflow:auto;padding:24px}}aside{{overflow:auto;background:#fff;padding:18px;border-left:1px solid #bbc}}
-.paper{{background:white;max-width:850px;min-height:1100px;margin:auto;padding:55px;box-shadow:0 2px 12px #aaa;box-sizing:border-box}}
-table{{border-collapse:collapse;width:100%;font-size:10px}}td{{border:1px solid #bbb;padding:3px;vertical-align:top}}td p{{margin:0}}
-.table{{overflow-x:auto}}.side-group{{position:relative}}.token{{background:#d9edff;cursor:pointer;border-bottom:1px solid #3985bb}}.active{{background:#ffda78}}
-pre{{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}}.note{{background:#fff4d5;padding:10px;margin-bottom:16px}}</style>
-<main><div class="note">Datos ficticios deterministas. Vista estructural del layout compilado; el ajuste de líneas, fórmulas PL/SQL, patrones compuestos de bordes y saltos reales requieren RPT_LAYOUT en Oracle/APEX.</div>
-<div class="paper">{header}{body}{footer}</div></main><aside><h2>Inspector</h2><p>Seleccione un dato azul.</p><pre id="inspector"></pre><h2>Diagnósticos</h2><pre id="diagnostics"></pre></aside>
-<script>{script}</script></html>"""
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(page, encoding="utf-8")
-    return {"valid": result.valid, "preview": str(output), "elements": len(inspector), "diagnostics": diagnostics, "findings": findings}
+    return {"valid": result.valid, "preview": str(output), "elements": element_count(page), "diagnostics": diagnostics,
+            "findings": findings}
