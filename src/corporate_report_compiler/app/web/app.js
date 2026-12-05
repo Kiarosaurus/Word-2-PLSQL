@@ -143,7 +143,7 @@ function renderLibrary() {
     groups.get(group).push(item);
   }
   for (const [group, items] of [...groups].sort(([a], [b]) => (a === "" ? -1 : b === "" ? 1 : a.localeCompare(b)))) {
-    box.append(el("div", { class: "group-title" }, group || "Proyectos"));
+    box.append(el("div", { class: "group-title" }, group || "En la carpeta principal"));
     for (const item of items.sort((a, b) => a.name.localeCompare(b.name, "es"))) box.append(projectItem(item));
   }
 }
@@ -152,9 +152,42 @@ function projectItem(item) {
   return el("button", { class: "project-item", title: item.id, onclick: () => run(() => openProject(item.id)) },
     el("span", { class: `dot ${item.state}` }),
     el("span", { class: "name" }, item.name),
-    el("span", { class: "chip" }, item.mode === "layout" ? "PDF" : "Tabla"),
-    el("span", { class: "state" }, item.state_text + (item.modified ? ` · modificado el ${item.modified}` : "")
-      + (item.has_word ? "" : " · falta el Word")));
+    el("span", { class: "kind" }, item.mode === "layout" ? "PDF" : "Tabla"),
+    el("span", { class: "state" }, sentence(item.state_text) + "." + (item.modified ? ` Modificado el ${item.modified}.` : "")
+      + (item.has_word ? "" : " Falta el Word.")));
+}
+
+function sentence(text) {
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : "";
+}
+
+// La hoja del reporte a escala: tamaño, orientación y área de impresión (márgenes).
+function renderSheet(page) {
+  const mark = $("p-sheet");
+  const paper = mark.querySelector(".paper");
+  paper.replaceChildren();
+  const layout = state.project && state.project.mode === "layout";
+  if (!page) {
+    mark.classList.add("empty");
+    paper.style.width = "20px";
+    paper.style.height = "26px";
+    $("p-mode").textContent = layout ? "PDF (layout)" : "Tabla (APEX_DATA_EXPORT)";
+    mark.title = "";
+    return;
+  }
+  mark.classList.remove("empty");
+  const scale = 28 / Math.max(page.w, page.h);
+  paper.style.width = `${Math.round(page.w * scale)}px`;
+  paper.style.height = `${Math.round(page.h * scale)}px`;
+  const area = el("span", { class: "area" });
+  area.style.left = `${page.ml * scale}px`;
+  area.style.right = `${page.mr * scale}px`;
+  area.style.top = `${page.mt * scale}px`;
+  area.style.bottom = `${page.mb * scale}px`;
+  paper.append(area);
+  const size = page.name || `${Math.round(page.w)} × ${Math.round(page.h)} mm`;
+  $("p-mode").textContent = `PDF en ${size} ${page.landscape ? "horizontal" : "vertical"}`;
+  mark.title = `Hoja de ${Math.round(page.w)} × ${Math.round(page.h)} mm; márgenes ${page.mt}, ${page.mb}, ${page.ml} y ${page.mr} mm`;
 }
 
 // ------------------------------------------------------------------ proyecto
@@ -181,7 +214,7 @@ function enterProject(details) {
   $("project").hidden = false;
   $("p-name").textContent = details.name;
   $("p-name").title = details.folder;
-  $("p-mode").textContent = details.mode === "layout" ? "PDF (layout)" : "Tabla (APEX_DATA_EXPORT)";
+  renderSheet(null);
   $("open-word").disabled = !details.docx;
   $("sql-text").value = "";
   $("marks").textContent = "";
@@ -223,27 +256,27 @@ function renderStatus() {
     box.replaceChildren(el("span", { class: "detail" }, "Sin validar todavía."));
     return;
   }
+  if (result.page !== undefined) renderSheet(result.page);
   let summary;
   if (result.errors) {
     box.classList.add("bad");
     summary = plural(result.errors, "error", "errores") +
-      (result.warnings ? ` · ${plural(result.warnings, "advertencia", "advertencias")}` : "");
+      (result.warnings ? ` y ${plural(result.warnings, "advertencia", "advertencias")}` : "");
   } else if (result.warnings) {
     box.classList.add("warn");
-    summary = `Sin errores · ${plural(result.warnings, "advertencia", "advertencias")}`;
+    summary = `Sin errores, ${plural(result.warnings, "advertencia", "advertencias")}`;
   } else {
     box.classList.add("ok");
     summary = "Sin errores";
   }
   const sqlErrors = state.review ? state.review.errors : 0;
+  let detail = `${result.compiled !== undefined ? "Compilado" : "Validado"} a las ${result.at} en ${seconds(result.elapsed)}.`;
   if (sqlErrors) {
-    summary += ` · ${plural(sqlErrors, "error", "errores")} en el SQL`;
+    detail = `El SQL tiene ${plural(sqlErrors, "error", "errores")}: Oracle lo rechazaría. ` + detail;
     if (!result.errors) { box.classList.remove("ok"); box.classList.add("warn"); }
   }
-  box.replaceChildren(
-    el("span", { class: "summary" }, summary),
-    el("span", { class: "detail" }, `${result.compiled !== undefined ? "compilado" : "validado"} a las ${result.at}` +
-      ` (${seconds(result.elapsed)})` + (word ? ` · al guardar ${word} se vuelve a validar` : "")));
+  if (word) detail += ` Se vuelve a validar al guardar ${word}.`;
+  box.replaceChildren(el("span", { class: "summary" }, summary), el("span", { class: "detail" }, detail));
 }
 
 function issueCard(item) {
@@ -313,9 +346,10 @@ function renderProblems() {
   else if (result.warnings) { count.textContent = result.warnings; count.classList.add("warn"); }
   if (!result.items.length) {
     const sqlErrors = state.review && state.review.errors;
-    box.append(el("div", { class: "clean" }, el("strong", {}, "Sin problemas"),
-      sqlErrors ? "El compilador no encontró problemas, pero revise el SQL: Oracle lo rechazaría al instalar."
-                : "El Word y el SQL están listos para compilar."));
+    box.append(sqlErrors
+      ? el("div", { class: "clean partial" }, el("strong", {}, "El Word está bien"),
+          "Falta corregir el SQL (abajo): Oracle lo rechazaría al instalar el package.")
+      : el("div", { class: "clean" }, el("strong", {}, "Sin problemas"), "El Word y el SQL están listos para compilar."));
   }
   for (const item of result.items) box.append(issueCard(item));
   renderReview(box);
@@ -332,7 +366,7 @@ function reviewCard(path, issue) {
   if (issue.suggestion) card.append(el("p", { class: "solution" }, el("b", {}, "Sugerencia: "), issue.suggestion));
   if (path !== null) {
     card.append(el("div", { class: "where" }, el("button", { class: "link",
-      onclick: () => run(() => goToIssue(path, issue)) }, `${path.split("/").pop()} · línea ${issue.line}`)));
+      onclick: () => run(() => goToIssue(path, issue)) }, `${path.split("/").pop()}, línea ${issue.line}`)));
   } else {
     card.style.cursor = "pointer";
     card.addEventListener("click", () => selectRange(issue));
@@ -629,7 +663,7 @@ const sqlDirty = () => state.sql.path !== null && sqlText().value !== state.sql.
 function fillSqlFiles() {
   const select = $("sql-file");
   select.replaceChildren(...state.project.sql.map((file) =>
-    el("option", { value: file.path }, file.formula ? `Fórmula de Reports · ${file.name}` : file.name)));
+    el("option", { value: file.path }, file.formula ? `Fórmula de Reports: ${file.name}` : file.name)));
   if (!state.project.sql.length) select.append(el("option", { value: "" }, "El proyecto no tiene SQL editable"));
   if (state.sql.path) select.value = state.sql.path;
   updateSqlState();
@@ -781,7 +815,7 @@ function renderSqlBase() {
     return;
   }
   box.replaceChildren(
-    el("span", { class: "label", title: base.reason }, el("b", {}, "Versión base: "), `${base.reason} · ${base.label}`),
+    el("span", { class: "label", title: base.reason }, el("b", {}, "Versión base: "), `${base.reason} (${base.label})`),
     el("button", { onclick: () => run(() => compareWithBase(path)) }, "Comparar con la base"),
     el("button", { onclick: () => run(() => backToBase(path)) }, "Volver a la base"));
 }
@@ -849,7 +883,7 @@ function renderBaseCard() {
   box.replaceChildren(el("article", { class: "version base" },
     el("div", { class: "top" }, el("span", { class: "when" }, "Versión base del SQL"),
       el("span", { class: "badge base" }, "Permanente")),
-    el("div", { class: "reason" }, `${base.reason} · ${base.label} · ${plural(base.files.length, "archivo", "archivos")}`),
+    el("div", { class: "reason" }, `${base.reason}. ${base.label}, ${plural(base.files.length, "archivo", "archivos")}.`),
     el("div", { class: "buttons" },
       el("button", { onclick: () => run(() => toggleChanges(base, changes, false, true)) }, "Ver cambios"),
       el("button", { onclick: () => run(allBackToBase) }, "Volver todo el SQL a la base")),
@@ -911,7 +945,7 @@ async function toggleChanges(version, box, keep = false, base = false) {
     const name = change.generated ? el("span", { class: "code" }, change.path)
       : el("button", { class: "link code", onclick: () => run(() => toggleDiff(version, change.path, diff, base)) },
            change.path);
-    let status = change.status + (change.generated ? " · se rehace al compilar" : "");
+    let status = change.status + (change.generated ? ", se rehace al compilar" : "");
     if (base && change.status === "solo ahora") {
       status = change.path.split("/").length > 2 ? "ajuste posterior (la base usa la función del .rdf)"
                                                   : "agregada después de la migración";

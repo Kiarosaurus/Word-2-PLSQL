@@ -453,16 +453,18 @@ _PAGE = """<!doctype html>
 <html lang="es"><head><meta charset="utf-8"><title>__TITLE__</title>
 <style>
   * { box-sizing: border-box; }
-  html, body { margin: 0; background: #e9e7e2; font-family: Arial, Helvetica, sans-serif; color: #000; }
-  .bar { position: sticky; top: 0; z-index: 2; display: flex; gap: 12px; align-items: baseline; padding: 6px 12px;
-         font: 12px "Segoe UI", Arial, sans-serif; color: #50555b; background: #f6f5f2; border-bottom: 1px solid #ddd9d0; }
-  .bar b { color: #1d2125; }
+  html, body { margin: 0; background: #eceef1; font-family: Arial, Helvetica, sans-serif; color: #000; }
+  .bar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: baseline;
+         padding: 7px 12px; font: 12px "Segoe UI", Arial, sans-serif; color: #5d646d; background: #fff;
+         border-bottom: 1px solid #d6dade; }
+  .bar b { font: 600 13px Bahnschrift, "Segoe UI", sans-serif; color: #1f1f1f; }
+  #summary { color: #1f1f1f; }
   #pages { padding: 14px 0 30px; transform-origin: top left; }
   .sheet { position: relative; background: #fff; margin: 0 auto 14px; box-shadow: 0 1px 4px rgba(0,0,0,.18); overflow: hidden; }
   .sheet .num { position: absolute; right: 2mm; bottom: 1mm; font: 8pt Arial; color: #b9b5ad; }
   .zone { position: absolute; }
   .zone.body { overflow: visible; }
-  .overflow { outline: 2px dashed #c42b1c; outline-offset: -1px; }
+  .overflow { outline: 2px dashed #b3261e; outline-offset: -1px; }
   #source, #measure { position: absolute; left: -10000px; top: 0; visibility: hidden; }
   .p { line-height: 1.2; }
   .ln { line-height: 1.2; min-height: 1.2em; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -470,11 +472,11 @@ _PAGE = """<!doctype html>
   td { overflow-wrap: anywhere; }
   .clip { overflow: hidden; white-space: nowrap; }
   .clip .ln { white-space: nowrap; }
-  .value { background: rgba(15, 95, 99, .07); }
+  .value { background: rgba(36, 80, 143, .07); }
   .image { display: inline-block; padding: 2mm 3mm; border: 1px dashed #8a8f96; color: #6b7076; font-size: 7pt; }
   .piece { position: absolute; display: flow-root; }
   #measure { display: flow-root; }
-  .note { font: 11px "Segoe UI", Arial, sans-serif; color: #6b7076; }
+  .note { flex-basis: 100%; font: 11px "Segoe UI", Arial, sans-serif; color: #8b929b; }
 </style></head>
 <body>
 <div class="bar"><b>__MODE__</b><span id="summary"></span>

@@ -10,7 +10,7 @@
 
   <section id="library" class="view">
     <header class="bar project-bar">
-      <div class="title"><h1>Proyectos</h1></div>
+      <h1 class="library-title">Proyectos</h1>
       <div class="actions">
         <button id="new-docx">Nuevo desde Word…</button>
         <button id="new-rdf">Nuevo desde Oracle Reports…</button>
@@ -33,7 +33,10 @@
           <button id="compile" class="primary">Compilar</button>
         </div>
       </div>
-      <div class="title"><h1 id="p-name"></h1><span id="p-mode" class="chip"></span></div>
+      <div class="title">
+        <span id="p-sheet" class="sheet-mark empty" aria-hidden="true"><span class="paper"></span></span>
+        <div class="title-text"><h1 id="p-name"></h1><span id="p-mode"></span></div>
+      </div>
     </header>
     <div id="status" class="status"></div>
     <nav class="tabs" role="tablist">
@@ -72,9 +75,9 @@
           <button data-mode="estres" title="Muchas filas, textos largos y números enormes">Estrés</button>
           <button data-mode="extremo" title="Ultra compresión: 200 filas, palabras sin espacios, máximos dígitos">Extremo</button>
         </div>
-        <span id="preview-state" class="muted"></span>
         <button id="preview-open" title="Abre la vista previa en una ventana grande, a la izquierda">Abrir en grande</button>
       </div>
+      <span id="preview-state" class="muted"></span>
       <iframe id="preview-frame" title="Vista previa del reporte"></iframe>
     </div>
 

@@ -224,6 +224,7 @@ class Workbench:
         payload["at"] = datetime.now().strftime("%H:%M:%S")
         payload["process"] = bool(process_code(result))
         payload["project"] = project.id
+        payload["page"] = _page_of(result.definition)
         return payload
 
     def compile(self) -> dict[str, Any]:
@@ -239,7 +240,7 @@ class Workbench:
             compiled=result.valid and bool(result.artifacts),
             artifacts=[_relative_to(project.folder, path) for path in result.artifacts],
             version=_version_dict(version) if version is not None else None, version_warning=warning,
-            process=bool(process_code(result)), project=project.id,
+            process=bool(process_code(result)), project=project.id, page=_page_of(result.definition),
         )
         return payload
 
@@ -495,3 +496,22 @@ def _relative_to(base: Path, path: Path) -> str:
 
 
 __all__ = ["ProjectRef", "ServiceError", "Workbench", "diagnostics_payload", "editable_sql", "find_projects"]
+
+
+_PAPERS = (("A4", 210, 297), ("A3", 297, 420), ("A5", 148, 210), ("Carta", 215.9, 279.4),
+           ("Oficio", 215.9, 330.2), ("Legal", 215.9, 355.6))
+
+
+def _page_of(definition: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Tamaño de hoja del layout (mm), con su nombre si es uno conocido: para el dibujo del encabezado."""
+
+    page = ((definition or {}).get("layout") or {}).get("page")
+    if not page:
+        return None
+    width, height = float(page.get("w", 0)), float(page.get("h", 0))
+    if width <= 0 or height <= 0:
+        return None
+    short, long = sorted((width, height))
+    name = next((paper for paper, a, b in _PAPERS if abs(short - a) <= 2 and abs(long - b) <= 2), None)
+    margins = {key: float(page.get(key, 0) or 0) for key in ("mt", "mb", "ml", "mr")}
+    return {"w": width, "h": height, "name": name, "landscape": width > height, **margins}

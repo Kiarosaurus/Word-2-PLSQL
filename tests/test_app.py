@@ -163,6 +163,8 @@ class ServiceTests(AppTestCase):
         page = self.bench.preview("normal")                          # sin validar todavía: valida primero
         self.assertEqual((page["project"], page["mode"], page["stale"]), ("demo/estado_cuenta", "normal", False))
         self.assertIn("ESTADO DE CUENTA DEL ALUMNO", page["html"])
+        sheet = self.bench.validate()["page"]                          # la hoja que se dibuja en el encabezado
+        self.assertEqual((sheet["name"], sheet["landscape"]), ("A4", False))
         self.assertIn("estrés", self.bench.preview("estres")["html"].lower())
         broken = (self.root / "demo" / "estado_cuenta" / "estado_cuenta.docx")
         broken.write_bytes(b"no es un docx")
