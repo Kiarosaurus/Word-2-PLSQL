@@ -729,10 +729,11 @@ Usuario final | Descargar | el package ejecuta las consultas y dibuja el PDF
 | Maquetación | Tablas sin {{COLUMN:...}}, con bordes por celda: visibles, blancos o sin borde; rellenos; celdas combinadas en horizontal o vertical | Se dibujan tal cual; las filas de una celda vertical permanecen juntas |
 | Sangría y espaciado | Formato > Párrafo en Word: sangría «Antes del texto», «Después del texto», «Primera línea» o «Francesa», y espaciado «Anterior»/«Posterior»; en las filas, «Alto de fila» (mínimo o exacto) | Se respetan en celdas y párrafos, también si vienen del estilo. Una sangría negativa entra en el margen de la celda, como en Word. Con alto exacto, la fila igual crece si el texto no cabe |
 | Encabezado y pie | Párrafos y tablas en el encabezado/pie de Word | Se repiten en cada página |
+| Imagen | Una imagen del Word con el Texto alternativo `static:archivo.jpg` (sección 13.9) | El archivo de Static Application Files, en el lugar y con el tamaño de la imagen del Word |
 
 La primera versión del Word puede generarse con el prompt `docs\PROMPT_IA_PLANTILLA.txt` a partir de capturas del reporte original. La IA escribe nombres técnicos detectados o propuestos en FIELD, COLUMN y SUM y colorea el texto completo del marcador según su confianza: verde alta, amarillo media y rojo baja o nula. Los recortes, solapamientos y asociaciones dudosas reducen la confianza. Si no puede leer el nombre, igualmente propone uno en rojo. Informática revisa los nombres, especialmente los amarillos y rojos; con el .rdf puede usar el campo del diseño o su Origen, y sin él debe completar CONSULTA.COLUMNA. El color no valida que el nombre exista. El prompt también permite elegir tablas en columnas explícitas cuando las capturas muestran bloques al costado (sección 13.6).
 
-Se mantienen las restricciones de seguridad del modo simple (sin imágenes, macros, campos de Word ni contenido externo). Se admiten celdas combinadas horizontal y verticalmente en tablas de maquetación. En tablas de datos, la combinación vertical puede ocupar filas estáticas de cabecera o de totales de una misma consulta, o títulos consecutivos del mismo grupo que se imprimen juntos. No puede cruzar una fila de detalle ni grupos distintos. Las filas que comparten una celda se mantienen juntas al paginar. No se admiten tablas anidadas. El texto se ajusta automáticamente al ancho de cada celda después de sustituir los marcadores; la fila crece para contenerlo, incluso si Word tenía una altura exacta. Las fuentes se imprimen como Helvetica; negrita, cursiva, subrayado y tachado sí se imprimen (cualquier tipo de subrayado sale como línea simple).
+Se mantienen las restricciones de seguridad del modo simple (sin macros, campos de Word ni contenido externo). Las imágenes solo se admiten como marca del lugar de un archivo de Static Application Files (sección 13.9): el contenido de la imagen del Word nunca se usa. Se admiten celdas combinadas horizontal y verticalmente en tablas de maquetación. En tablas de datos, la combinación vertical puede ocupar filas estáticas de cabecera o de totales de una misma consulta, o títulos consecutivos del mismo grupo que se imprimen juntos. No puede cruzar una fila de detalle ni grupos distintos. Las filas que comparten una celda se mantienen juntas al paginar. No se admiten tablas anidadas. El texto se ajusta automáticamente al ancho de cada celda después de sustituir los marcadores; la fila crece para contenerlo, incluso si Word tenía una altura exacta. Las fuentes se imprimen como Helvetica; negrita, cursiva, subrayado y tachado sí se imprimen (cualquier tipo de subrayado sale como línea simple).
 
 Ejemplo comentado (extracto de `proyectos\demo\estado_cuenta\estado_cuenta.docx`, un ejemplo ficticio):
 
@@ -1232,3 +1233,82 @@ El modo simple con APEX_DATA_EXPORT conserva sus bordes continuos y avisa con DO
 Para actualizar Oracle ejecute `sql/modo_layout/install.sql` desde su carpeta. Si actualiza archivos por separado, ejecute `rpt_pdf.pks`, `rpt_pdf.pkb` y `rpt_layout.pkb`, en ese orden, y compruebe que los paquetes estén VALID. La nueva opción p_style de RPT_PDF.LINE es opcional: las llamadas anteriores siguen siendo válidas. Recompile los reportes para incorporar los estilos del Word.
 
 Las pruebas locales están en `tests/test_border_styles.py`. Con los paquetes actualizados y la conexión de pruebas configurada, ejecute `python -m pytest tests/test_border_styles_oracle.py -q` para comprobar los patrones PDF, los trazos horizontales/verticales y la compatibilidad con bordes anteriores. Sin Oracle se omiten; la aceptación del PDF real sigue pendiente.
+
+### 13.9 Imágenes de Static Application Files
+
+Los logos, encabezados, firmas, sellos y fondos se guardan en la aplicación APEX, en Shared Components > Static Application Files. El Word solo indica dónde va cada imagen y de qué tamaño. El compilador nunca copia al paquete la imagen que trae el Word: al generar el PDF, el package lee el archivo de la aplicación. Por eso, para cambiar un logo o un sello basta con reemplazar el archivo en APEX con el mismo nombre, sin recompilar el reporte.
+
+Estado (diciembre de 2026): el compilador ya acepta y valida las imágenes, y RPT_PDF ya sabe dibujarlas. Falta la versión de RPT_LAYOUT que las coloca en el PDF. Hasta instalarla, no publique reportes que tengan imágenes.
+
+#### Cómo se pone una imagen en el Word
+
+1. Insertar > Imágenes: inserte una copia del archivo, o cualquier imagen provisional, donde debe ir.
+2. Ajuste su tamaño en Word. Es el tamaño máximo que tendrá en el PDF.
+3. Elija el ajuste de texto (Formato de imagen > Ajustar texto) según la tabla siguiente.
+4. Clic derecho en la imagen > Ver texto alternativo, y escriba `static:` seguido del nombre exacto del archivo en Static Application Files, con sus espacios, mayúsculas y extensión. Por ejemplo: `static:SELLO CARTA.jpg`.
+
+| Quiero que la imagen… | Ajuste en Word | Ejemplos |
+|---|---|---|
+| Ocupe su lugar en el párrafo o la celda y se adapte a la celda | En línea con el texto | Logos, encabezados, firmas |
+| Flote encima, con su tamaño exacto, aunque se salga de la celda | Delante del texto | Sellos sobre la firma |
+| Quede de fondo, debajo de todo el texto | Detrás del texto | Membretes y fondos de hoja |
+
+Una imagen «En línea con el texto» funciona como una letra muy grande: ocupa espacio y empuja el texto. Una imagen «Delante del texto» o «Detrás del texto» flota: no ocupa espacio y se ubica con una posición. En Diseño > Posición, la posición horizontal puede ser relativa a Columna, Margen o Página, y la vertical, a Párrafo, Margen o Página. Con «Mover objeto con texto» marcado, Word la mide desde el párrafo y la imagen acompaña a ese párrafo en el PDF. Dentro de una celda, con «Diseño en celda de tabla» marcado, la columna es la celda.
+
+#### Dónde sale: las mismas marcas de siempre
+
+Una imagen pertenece al párrafo o a la celda donde está en el Word (si flota, al párrafo donde está su ancla). Por eso obedece las mismas marcas que el texto, sin marcas especiales:
+
+| Dónde está la imagen en el Word | Dónde sale en el PDF |
+|---|---|
+| Encabezado o pie de página | En todas las hojas |
+| En un párrafo después de `{{REPORT_BOTTOM}}` | Al pie de la última hoja |
+| Entre `{{KEEP}}` y `{{KEEP_END}}` | El bloque completo, con la imagen, en una sola hoja |
+| En la tabla `{{GROUP_BOTTOM:...}}` o `{{KEEP_BOTTOM:...}}` | Al pie de cada grupo |
+| En una fila con `{{ROW_IF:...}}`, `SHOW_IF` o `HIDE_EMPTY` | Solo si esa fila o ese grupo se imprime |
+| En un párrafo normal del cuerpo | Donde le toque en el recorrido |
+
+Una imagen flotante que sobresale de su párrafo se tiene en cuenta al decidir el salto de hoja: nunca queda cortada entre dos hojas.
+
+#### Tamaño dentro de una celda
+
+- El tamaño puesto en Word es el máximo. La imagen nunca se agranda, porque se vería pixelada; si debe llenar la celda, póngala de ese ancho en Word.
+- Una imagen «En línea con el texto» más ancha que el espacio útil de su celda (el ancho menos los márgenes de la celda y la sangría) se achica proporcionalmente hasta caber. En una fila de alto «Exactamente», también se achica hasta caber en ese alto; con alto automático o «Al menos», la fila crece como con el texto.
+- Fuera de las tablas, el límite es el ancho entre márgenes o el de su columna lateral.
+- Si el archivo real tiene otras proporciones que la imagen del Word, se encaja en el recuadro sin deformarse, con la alineación del párrafo (izquierda, centro o derecha) y la alineación vertical de la celda.
+
+#### Sellos «Delante del texto»
+
+Un sello «Delante del texto» no se achica para caber en su celda, por estas razones:
+
+- Un sello suele ir a propósito sobre la línea de firma y cruzando el borde de la celda, como un sello estampado sobre el papel. Achicarlo cambiaría el diseño.
+- El tamaño de un sello importa: si mide 4 cm en Word, mide 4 cm en el PDF.
+- Su posición se mide desde la celda; achicarlo desplazaría su centro.
+- En Word tampoco se achica: el PDF queda igual que el Word.
+
+Si un sello debe quedar dentro de su celda, póngalo «En línea con el texto».
+
+Los sellos y firmas escaneados suelen ser JPEG sobre fondo blanco. Una imagen «Delante del texto» se dibuja en modo Multiplicar: el blanco del archivo no tapa la línea de firma ni el texto de abajo, y la tinta se ve como un sello real sobre el papel. No hace falta preparar los archivos con transparencia.
+
+#### Nombre del archivo desde los datos
+
+El Texto alternativo admite `{{FIELD:...}}` para que el archivo dependa de los datos, por ejemplo la firma de cada departamento: `static:firma_{{FIELD:DEPARTAMENTO}}.jpg` o `static:{{FIELD:FIRMAS.ARCHIVO}}`. En la fila de detalle de una tabla de datos, un campo de su consulta toma el valor de cada fila, como en el texto. No se admiten otras marcas en el nombre.
+
+#### Formatos admitidos
+
+- JPEG (`.jpg`, `.jpeg`): de base o progresivo, en color, en grises o CMYK. El archivo se guarda en el PDF tal cual, sin recomprimir, una sola vez aunque aparezca en todas las hojas.
+- Una foto que la cámara guardó «girada» (orientación EXIF) se rechaza: el PDF no aplica esa rotación. Ábrala en un editor, gírela, guárdela y súbala de nuevo.
+- PNG, GIF, SVG y WebP todavía no se admiten.
+- En Word no gire, voltee ni recorte la imagen: haga esos cambios en el archivo de Static Application Files.
+
+#### Errores del compilador
+
+| Código | Causa | Solución |
+|---|---|---|
+| LAYOUT-IMAGE-001 | La imagen no tiene `static:` en el Texto alternativo; es una forma, un gráfico o un SmartArt; está girada, volteada o recortada; usa otro ajuste de texto (Cuadrado, Estrecho, Transparente, Arriba y abajo); o su posición es relativa a la línea, a un margen interior o exterior | Siga el mensaje: escriba `static:archivo` o cambie el ajuste o la posición en Word |
+| LAYOUT-IMAGE-002 | El nombre del archivo tiene marcas distintas de `{{FIELD:...}}` (o `{{COLUMN:...}}` en una fila de datos) | Deje solo texto y `{{FIELD:...}}` |
+| LAYOUT-IMAGE-003 | Imagen flotante anclada al párrafo que solo tiene `{{GROUP_BOTTOM:...}}` | Arrastre su ancla a un párrafo con contenido de la tabla de cierre |
+| LAYOUT-IMAGE-004 | Imagen en un párrafo de espacio entre columnas laterales | Póngala dentro de una de las tablas de las columnas |
+| LAYOUT-IMAGE-005 | Imagen dentro de un hipervínculo, un campo o un contenido que el modo layout no lee | Muévala a un párrafo o a una celda |
+
+El modo simple sigue rechazando las imágenes.

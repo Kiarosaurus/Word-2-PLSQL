@@ -410,8 +410,13 @@ def _tokens(value: str, query: str | None, queries: dict[str, Any], sample: dict
 
 def _paragraph(node: dict[str, Any], query: str | None, queries: dict[str, Any],
                sample: dict[str, dict[str, Any]], inspector: dict[str, Any], reports: dict[str, Any]) -> str:
-    lines = node.get("ln", [])
-    return "<p>" + "<br>".join(_tokens("".join(fragment.get("t", "") for fragment in line), query, queries, sample, inspector, reports)
+    lines = node.get("ln", []) + ([node["im"]] if node.get("im") else [])   # flotantes: al final del párrafo
+
+    def fragment_text(fragment: dict[str, Any]) -> str:
+        # Imagen de Static Application Files: la vista previa muestra su nombre.
+        return f"[imagen static:{fragment['img']}]" if "img" in fragment else fragment.get("t", "")
+
+    return "<p>" + "<br>".join(_tokens("".join(fragment_text(fragment) for fragment in line), query, queries, sample, inspector, reports)
                                 for line in lines) + "</p>"
 
 

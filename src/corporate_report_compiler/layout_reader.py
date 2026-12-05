@@ -28,8 +28,10 @@ from docx.enum.section import WD_SECTION_START
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.text.paragraph import Paragraph
+from docx.text.run import Run
 
 from .diagnostics import Diagnostics
+from .layout_images import PictureError, alt_text, read_picture
 from .docx_reader import (
     FONT_MAP,
     MARKERS,
@@ -235,6 +237,20 @@ def _native_column_items(document: Any, diagnostics: Diagnostics, content_width:
     return output, openings, lanes
 
 
+def _line_has_content(line: list[dict[str, Any]]) -> bool:
+    return any("img" in run or run.get("t", "").strip() for run in line)
+
+
+def _paragraph_has_content(block: dict[str, Any]) -> bool:
+    """Texto visible o imágenes (en línea o flotantes ancladas al párrafo)."""
+
+    return bool(block.get("im")) or any(_line_has_content(line) for line in block.get("ln", []))
+
+
+def _paragraph_has_images(block: dict[str, Any]) -> bool:
+    return bool(block.get("im")) or any("img" in run for line in block.get("ln", []) for run in line)
+
+
 def is_layout_docx(path: Path) -> bool:
     """Plantilla en modo layout: usa marcadores con CONSULTA.COLUMNA."""
 
@@ -282,6 +298,7 @@ class _Reader:
         self._current_paragraph: Any = None            # párrafo de Word que se revisa (para la copia de revisión)
         self._current_token: str | None = None         # marcador que se revisa (reescrito)
         self._p_index: dict[Any, dict[Any, int]] = {}  # raíz XML -> posición de cada párrafo
+        self._pictures: dict[Any, dict[str, Any] | None] = {}  # w:drawing leído -> su imagen (None: con error)
         normal = document.styles["Normal"].font
         self.default_size = float(normal.size.pt) if normal.size is not None else 11.0
 
@@ -571,19 +588,27 @@ class _Reader:
         hide_empty = False              # {{HIDE_EMPTY}}
         show_empty = False              # {{SHOW_EMPTY}}
         lines: list[list[dict[str, Any]]] = [[]]
+        floats: list[dict[str, Any]] = []   # imágenes «Delante/Detrás del texto» ancladas a este párrafo
         for run in paragraph.runs:
             style = self.run_style(run, paragraph, location)
-            text = run.text.replace("\t", "    ")
-            for index, piece in enumerate(text.split("\n")):
-                if index:
-                    lines.append([])
-                if not piece:
+            for part in self._run_parts(run, paragraph):
+                if not isinstance(part, str):
+                    picture = self._picture(part, location)
+                    if picture is not None and "z" in picture:
+                        floats.append(picture)
+                    elif picture is not None:
+                        lines[-1].append({"t": "", **picture})
                     continue
-                line = lines[-1]
-                if line and all(line[-1].get(key) == style.get(key) for key in ("f", "s", "c", "u", "x")):
-                    line[-1]["t"] += piece
-                else:
-                    line.append({"t": piece, **style})
+                for index, piece in enumerate(part.replace("\t", "    ").split("\n")):
+                    if index:
+                        lines.append([])
+                    if not piece:
+                        continue
+                    line = lines[-1]
+                    if line and all(line[-1].get(key) == style.get(key) for key in ("f", "s", "c", "u", "x")):
+                        line[-1]["t"] += piece
+                    else:
+                        line.append({"t": piece, **style})
         self._current_paragraph = element
         # Marcadores ya reescritos al leer la tabla: se recuerda cómo estaban escritos en esta celda.
         cell = next(element.iterancestors(qn("w:tc")), None)
@@ -595,8 +620,13 @@ class _Reader:
                 "LAYOUT-SIDE-001", "Las directivas COLUMNS, TABLE y AFTER deben estar en párrafos propios del cuerpo, fuera de tablas.",
                 location=location)
         self._context = (written[:87] + "...") if len(written) > 90 else (written or None)
+        for picture in [run for line in lines for run in line if "img" in run] + floats:
+            picture["img"] = self._image_name(picture["img"], zone=zone, location=location, query=query,
+                                              auto_kind=auto_kind)
         for line in lines:
             for run in line:
+                if "img" in run:
+                    continue
                 had_directive = False
                 conditions = ROW_IF_PATTERN.findall(run["t"])
                 if conditions:
@@ -732,14 +762,85 @@ class _Reader:
             **({"_si": show_if} if show_if else {}),
             **({"_hx": True} if hide_empty else {}),
             **({"_se": True} if show_empty else {}),
+            **({"im": floats} if floats else {}),
             # Párrafo que solo contenía {{KEEP}}/{{KEEP_END}}: se quita del cuerpo.
             **({"_ko": True} if keep_flags and not group_ends and not report_bottom
-               and not any(run["t"].strip() for line in lines for run in line) else {}),
+               and not _paragraph_has_content({"ln": lines, "im": floats}) else {}),
             **({"_ge": group_ends} if group_ends else {}),
             # Párrafo que solo contenía {{GROUP_END:...}}: marca el final y se quita del cuerpo.
             **({"_geo": True} if group_ends and not report_bottom
-               and not any(run["t"].strip() for line in lines for run in line) else {}),
+               and not _paragraph_has_content({"ln": lines, "im": floats}) else {}),
         }
+
+    @staticmethod
+    def _run_parts(run: Any, paragraph: Paragraph) -> list[Any]:
+        """Texto e imágenes de un fragmento de Word, en su orden: str o el elemento ``w:drawing``."""
+
+        element = run._element
+        if element.find(qn("w:drawing")) is None:
+            return [run.text]
+        parts: list[Any] = []
+        segment: list[Any] = []
+
+        def flush() -> None:
+            if segment:
+                copy = deepcopy(element)
+                for child in list(copy):
+                    if child.tag != qn("w:rPr"):
+                        copy.remove(child)
+                for child in segment:
+                    copy.append(deepcopy(child))
+                parts.append(Run(copy, paragraph).text)
+                segment.clear()
+
+        for child in element:
+            if child.tag == qn("w:rPr"):
+                continue
+            if child.tag == qn("w:drawing"):
+                flush()
+                parts.append(child)
+            else:
+                segment.append(child)
+        flush()
+        return parts
+
+    def _picture(self, drawing: Any, location: str) -> dict[str, Any] | None:
+        """Tamaño y posición de una imagen del Word; None (con error) si no se puede usar."""
+
+        if drawing in self._pictures:                       # párrafo leído otra vez: sin repetir el error
+            cached = self._pictures[drawing]
+            return deepcopy(cached) if cached is not None else None
+        try:
+            picture = read_picture(drawing, in_cell=next(drawing.iterancestors(qn("w:tc")), None) is not None)
+        except PictureError as exc:
+            written = alt_text(drawing)
+            self.diagnostics.error(
+                "LAYOUT-IMAGE-001",
+                (f"La imagen «{written}» " if written else "Una imagen ") + f"{exc}.",
+                location=location)
+            picture = None
+        self._pictures[drawing] = picture
+        return deepcopy(picture) if picture is not None else None
+
+    def _image_name(self, name: str, *, zone: str, location: str, query: str | None,
+                    auto_kind: str | dict[str, str] | None) -> str:
+        """Nombre del archivo de Static Application Files; admite {{FIELD:...}} (y {{COLUMN:...}} en filas de datos)."""
+
+        name = self.resolve_text(name, location, auto_kind=auto_kind)
+        if query and zone in {"data-body", "data-group"}:
+            # Como en el texto: en una fila que se repite, un campo de su consulta es el valor de cada fila.
+            name = re.sub(r"\{\{\s*FIELD\s*:\s*" + re.escape(query) + r"\.", "{{COLUMN:" + query + ".",
+                          name, flags=re.IGNORECASE)
+        kinds = {kind.upper() for kind in re.findall(r"\{\{\s*([A-Za-z_]+)", name)}
+        if kinds - {"FIELD", "COLUMN"} or name.count("{{") != name.count("}}"):
+            self.diagnostics.error(
+                "LAYOUT-IMAGE-002",
+                f"El nombre de archivo de la imagen «static:{self.original_text(name)}» solo admite texto y "
+                "marcadores {{FIELD:...}} (o {{COLUMN:...}} en una fila de una tabla de datos).",
+                location=location)
+            return name
+        self.check_markers(name, zone=zone, location=location, query=query)
+        return name
 
     @staticmethod
     def _indent(element: Any, paragraph: Paragraph) -> dict[str, float]:
@@ -1080,8 +1181,7 @@ class _Reader:
             if is_data:
                 row.update({flag: True for flag in row_flags})
             if (marker_row and not any("_vm" in cell for cell in row["cs"])
-                    and not any(run["t"].strip() for cell in row["cs"] for para in cell["ps"]
-                                for line in para["ln"] for run in line)):
+                    and not any(_paragraph_has_content(para) for cell in row["cs"] for para in cell["ps"])):
                 row["_km"] = True
         if keep_flags and bottom_markers:
             self.diagnostics.error(
@@ -1102,8 +1202,8 @@ class _Reader:
                 end = row_index + 1
                 while end < len(rows) and by_position[end].get(key, {}).get("_vm") == "continue":
                     continuation = by_position[end][key]
-                    if any(run["t"].strip() for para in continuation["ps"] for line in para["ln"] for run in line):
-                        self.diagnostics.error("LAYOUT-TABLE-004", "La continuación de una celda vertical contiene texto.",
+                    if any(_paragraph_has_content(para) for para in continuation["ps"]):
+                        self.diagnostics.error("LAYOUT-TABLE-004", "La continuación de una celda vertical contiene texto o imágenes.",
                                                location=f"{location}, fila {end + 1}, columna {cell['c'] + 1}")
                     consumed.add((end, *key))
                     end += 1
@@ -1179,9 +1279,17 @@ class _Reader:
                         if line_index:
                             prefix_para = deepcopy(marker_para)
                             prefix_para["ln"] = marker_para["ln"][:line_index]
+                            prefix_para.pop("im", None)     # las flotantes quedan con la marca (cierre)
                             before_cell["ps"].append(prefix_para)
                         suffix_lines = marker_para["ln"][line_index:]
-                        if suffix_lines and any(run["t"].strip() for run in suffix_lines[0]):
+                        if marker_para.get("im") and not (suffix_lines and _line_has_content(suffix_lines[0])) \
+                                and len(suffix_lines) <= 1:
+                            self.diagnostics.error(
+                                "LAYOUT-IMAGE-003",
+                                "Una imagen flotante está anclada al párrafo que solo tiene {{GROUP_BOTTOM:...}}.",
+                                location=location,
+                                suggestion="Ancle la imagen (arrastrando su ancla) a un párrafo con contenido de la tabla de cierre.")
+                        if suffix_lines and _line_has_content(suffix_lines[0]):
                             suffix_para = deepcopy(marker_para)
                             suffix_para["ln"] = suffix_lines
                             bottom_cell["ps"].insert(0, suffix_para)
@@ -1826,6 +1934,12 @@ class _Reader:
                         # (o la pendiente). Los saltos estructurales ya se retiraron en _native_body.
                         lane = self._native_lanes.get(child, side["lane"])
                         para = self.paragraph(child, parent, zone=zone, location=f"{label}, espacio en columna {lane}")
+                        if _paragraph_has_images(para):
+                            self.diagnostics.error(
+                                "LAYOUT-IMAGE-004",
+                                "Una imagen está en un párrafo de espacio entre columnas laterales (COLUMNS).",
+                                location=f"{label}, espacio en columna {lane}",
+                                suggestion="Póngala dentro de una de las tablas de las columnas.")
                         fmt = Paragraph(child, parent).paragraph_format
                         style_fmt = Paragraph(child, parent).style.paragraph_format
                         spacing = fmt.line_spacing if fmt.line_spacing is not None else style_fmt.line_spacing
@@ -1880,11 +1994,12 @@ class _Reader:
         if side is not None:
             side_error("COLUMNS sin su COLUMNS_END.")
         # Párrafos vacíos al final del encabezado/pie no ocupan espacio útil.
-        while zone == "page" and result and result[-1]["k"] == "P" and not any(result[-1]["ln"]):
+        while zone == "page" and result and result[-1]["k"] == "P" and not any(result[-1]["ln"]) \
+                and not result[-1].get("im"):
             result.pop()
         if zone == "body":
             def has_visible_paragraph(block: dict[str, Any]) -> bool:
-                return any(run.get("t", "").strip() for line in block.get("ln", []) for run in line)
+                return _paragraph_has_content(block)
 
             for index, block in enumerate(result):
                 if "gb" not in block:
@@ -1959,7 +2074,7 @@ class _Reader:
         """
 
         def visible(block: dict[str, Any]) -> bool:
-            return block["k"] != "P" or any(run.get("t", "").strip() for line in block.get("ln", []) for run in line)
+            return block["k"] != "P" or _paragraph_has_content(block)
 
         def close_kind(table: dict[str, Any], close: dict[str, Any]) -> str:
             if "gf" in table:
@@ -2126,14 +2241,14 @@ class _Reader:
 
 
 def read_layout_template(path: Path, diagnostics: Diagnostics, model: Any = None) -> LayoutTemplate | None:
-    if inspect_docx_zip(path, diagnostics) is None:
+    if inspect_docx_zip(path, diagnostics, allow_images=True) is None:
         return None
     try:
         document = Document(str(path))
     except Exception as exc:
         diagnostics.error("DOCX-STRUCT-001", f"Word no pudo interpretar la plantilla: {exc}", location=str(path))
         return None
-    _scan_prohibited_elements(document, diagnostics)
+    _scan_prohibited_elements(document, diagnostics, allowed=frozenset({"drawing"}))
     if not document.sections or document.element.body.find(qn("w:sectPr")) is None:
         diagnostics.error("DOCX-STRUCT-002", "Faltan las propiedades de la sección final de Word.")
         return None
@@ -2167,6 +2282,19 @@ def read_layout_template(path: Path, diagnostics: Diagnostics, model: Any = None
     footer = [] if section.footer.is_linked_to_previous else reader.blocks(
         section.footer._element, section.footer, zone="page", content_width=content_width, label="Pie")
     body = reader.blocks(document.element.body, document._body, zone="body", content_width=content_width, label="Cuerpo")
+    # Toda imagen del Word debe haberse leído: una que quede fuera (en un hipervínculo, un campo o
+    # un contenido alternativo de Word) no se imprimiría.
+    roots = [document.element.body] + [zone._element for zone in (section.header, section.footer)
+                                       if not zone.is_linked_to_previous]
+    for root in roots:
+        for drawing in root.iter(qn("w:drawing")):
+            if drawing not in reader._pictures:
+                written = alt_text(drawing)
+                diagnostics.error(
+                    "LAYOUT-IMAGE-005",
+                    (f"La imagen «{written}»" if written else "Una imagen")
+                    + " está en un lugar que el modo layout no lee (por ejemplo, dentro de un hipervínculo).",
+                    suggestion="Muévala a un párrafo o a una celda de tabla, fuera de hipervínculos y campos.")
     if not template.data_tables and document.tables:
         diagnostics.warning("LAYOUT-STRUCT-002", "La plantilla no tiene ninguna tabla de datos {{COLUMN:...}}.")
     if diagnostics.has_errors:

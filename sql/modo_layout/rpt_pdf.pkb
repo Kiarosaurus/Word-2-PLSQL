@@ -59,6 +59,20 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
     -- y rectángulo los vuelve a pedir (millones de veces en los reportes grandes).
     c_rgb_max     CONSTANT PLS_INTEGER := 1000;
     g_rgb_cache   t_rgb_cache;
+    -- Imágenes JPEG del documento: cada una es un objeto del PDF, que las hojas reutilizan.
+    TYPE r_image IS RECORD (
+        data   BLOB,                 -- copia temporal del archivo (se libera con NEW_DOCUMENT)
+        width  PLS_INTEGER,          -- píxeles
+        height PLS_INTEGER,
+        colors VARCHAR2(12),         -- DeviceGray, DeviceRGB o DeviceCMYK
+        invert BOOLEAN               -- CMYK de Adobe: tintas guardadas invertidas
+    );
+    TYPE t_images IS TABLE OF r_image INDEX BY PLS_INTEGER;
+    c_images_max  CONSTANT PLS_INTEGER := 500;   -- archivos distintos por documento
+    g_images      t_images;
+    -- Capa de fondo de cada hoja (imágenes «Detrás del texto»): se escribe antes que el resto de
+    -- la hoja, así queda debajo aunque el encabezado se dibuje al final.
+    g_under       t_blobs;
 
     -- ------------------------------------------------------------ utilidades
     PROCEDURE load_widths(p_list IN VARCHAR2, p_target IN OUT NOCOPY t_widths) IS
@@ -179,6 +193,23 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
             END IF;
         END LOOP;
         g_pages.DELETE;
+        FOR i IN 1 .. g_images.COUNT LOOP
+            IF DBMS_LOB.ISTEMPORARY(g_images(i).data) = 1 THEN
+                DBMS_LOB.FREETEMPORARY(g_images(i).data);
+            END IF;
+        END LOOP;
+        g_images.DELETE;
+        DECLARE
+            l_page PLS_INTEGER := g_under.FIRST;
+        BEGIN
+            WHILE l_page IS NOT NULL LOOP
+                IF DBMS_LOB.ISTEMPORARY(g_under(l_page)) = 1 THEN
+                    DBMS_LOB.FREETEMPORARY(g_under(l_page));
+                END IF;
+                l_page := g_under.NEXT(l_page);
+            END LOOP;
+        END;
+        g_under.DELETE;
         g_page_count := 0;
         g_current    := 0;
         g_width_pt   := 210 * c_pt_per_mm;
@@ -369,13 +400,220 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
             || pt(p_x) || ' ' || y_pt(p_y + p_h) || ' ' || pt(p_w) || ' ' || pt(p_h) || ' re ' || l_op || ' Q');
     END rect;
 
+    -- ------------------------------------------------------------ imágenes
+    -- Lee del JPEG lo que el PDF necesita (tamaño en píxeles y espacio de color) recorriendo
+    -- sus segmentos hasta el encabezado de cuadro (SOF). El archivo no se decodifica.
+    FUNCTION jpeg_info(p_data IN BLOB) RETURN r_image IS
+        l_len    PLS_INTEGER := DBMS_LOB.GETLENGTH(p_data);
+        l_pos    PLS_INTEGER := 3;                 -- después de FFD8
+        l_marker PLS_INTEGER;
+        l_size   PLS_INTEGER;
+        l_img    r_image;
+        l_adobe  BOOLEAN := FALSE;
+        l_found  BOOLEAN := FALSE;
+
+        PROCEDURE fail(p_reason IN VARCHAR2) IS
+        BEGIN
+            RAISE_APPLICATION_ERROR(-20710, 'RPT_PDF: la imagen ' || p_reason || '.');
+        END fail;
+
+        -- Entero sin signo de p_bytes bytes en p_at; p_little: orden Intel (EXIF «II»).
+        FUNCTION uint(p_at IN NUMBER, p_bytes IN PLS_INTEGER, p_little IN BOOLEAN DEFAULT FALSE)
+            RETURN NUMBER IS
+            l_raw RAW(4);
+        BEGIN
+            IF p_at < 1 OR p_at + p_bytes - 1 > l_len THEN
+                fail('es un JPEG incompleto o dañado');
+            END IF;
+            l_raw := DBMS_LOB.SUBSTR(p_data, p_bytes, p_at);
+            IF p_little THEN
+                l_raw := UTL_RAW.REVERSE(l_raw);
+            END IF;
+            RETURN TO_NUMBER(RAWTOHEX(l_raw), 'XXXXXXXX');
+        END uint;
+
+        -- Orientación EXIF (APP1): el PDF no la aplica, así que una foto «girada» por la cámara
+        -- saldría de costado. Se rechaza para que el archivo se guarde ya derecho.
+        PROCEDURE check_orientation(p_start IN PLS_INTEGER, p_end IN PLS_INTEGER) IS
+            l_tiff   PLS_INTEGER := p_start + 6;     -- después de 'Exif' 00 00
+            l_little BOOLEAN;
+            l_ifd    NUMBER;                              -- desplazamiento de 4 bytes (hasta 4 GB)
+            l_count  PLS_INTEGER;
+            l_entry  NUMBER;
+            l_value  PLS_INTEGER;
+        BEGIN
+            IF p_end - p_start < 14 OR DBMS_LOB.SUBSTR(p_data, 6, p_start) <> HEXTORAW('457869660000') THEN
+                RETURN;                                       -- APP1 que no es EXIF (XMP, etc.)
+            END IF;
+            IF DBMS_LOB.SUBSTR(p_data, 2, l_tiff) = HEXTORAW('4949') THEN
+                l_little := TRUE;
+            ELSIF DBMS_LOB.SUBSTR(p_data, 2, l_tiff) = HEXTORAW('4D4D') THEN
+                l_little := FALSE;
+            ELSE
+                RETURN;
+            END IF;
+            l_ifd := l_tiff + uint(l_tiff + 4, 4, l_little);
+            IF l_ifd + 1 > p_end THEN RETURN; END IF;
+            l_count := uint(l_ifd, 2, l_little);
+            FOR k IN 0 .. l_count - 1 LOOP
+                l_entry := l_ifd + 2 + 12 * k;
+                EXIT WHEN l_entry + 11 > p_end;
+                IF uint(l_entry, 2, l_little) = 274 THEN      -- 0x0112 Orientation (SHORT)
+                    l_value := uint(l_entry + 8, 2, l_little);
+                    IF l_value BETWEEN 2 AND 8 THEN
+                        fail('tiene una rotación EXIF (la cámara la guardó girada); ábrala en un editor, '
+                             || 'gírela y guárdela de nuevo antes de subirla a Static Application Files');
+                    END IF;
+                    RETURN;
+                END IF;
+            END LOOP;
+        END check_orientation;
+    BEGIN
+        IF l_len IS NULL OR l_len < 4 OR DBMS_LOB.SUBSTR(p_data, 2, 1) <> HEXTORAW('FFD8') THEN
+            fail('no es un JPEG (por ahora solo se admiten archivos .jpg)');
+        END IF;
+        WHILE NOT l_found LOOP
+            IF l_pos + 3 > l_len THEN
+                fail('es un JPEG sin tamaño o dañado');
+            END IF;
+            IF uint(l_pos, 1) <> 255 THEN
+                fail('es un JPEG dañado');
+            END IF;
+            l_marker := uint(l_pos + 1, 1);
+            IF l_marker = 255 THEN                            -- byte de relleno
+                l_pos := l_pos + 1;
+            ELSIF l_marker = 1 OR l_marker BETWEEN 208 AND 215 THEN
+                l_pos := l_pos + 2;                           -- TEM y RSTn no tienen longitud
+            ELSE
+                l_size := uint(l_pos + 2, 2);
+                IF l_size < 2 THEN
+                    fail('es un JPEG dañado');
+                END IF;
+                IF l_marker IN (192, 193, 194) THEN           -- SOF0 base, SOF1 extendido, SOF2 progresivo
+                    IF uint(l_pos + 4, 1) <> 8 THEN
+                        fail('usa una profundidad de color distinta de 8 bits');
+                    END IF;
+                    l_img.height := uint(l_pos + 5, 2);
+                    l_img.width  := uint(l_pos + 7, 2);
+                    l_img.colors := CASE uint(l_pos + 9, 1)
+                                        WHEN 1 THEN 'DeviceGray'
+                                        WHEN 3 THEN 'DeviceRGB'
+                                        WHEN 4 THEN 'DeviceCMYK'
+                                    END;
+                    IF l_img.colors IS NULL THEN
+                        fail('usa un espacio de color no admitido');
+                    END IF;
+                    IF l_img.width = 0 OR l_img.height = 0 THEN
+                        fail('no indica su tamaño en píxeles');
+                    END IF;
+                    l_found := TRUE;
+                ELSIF l_marker BETWEEN 195 AND 207 AND l_marker NOT IN (196, 200, 204) THEN
+                    fail('usa una compresión JPEG que los lectores de PDF no muestran (sin pérdida o aritmética)');
+                ELSIF l_marker = 225 THEN                     -- APP1: EXIF
+                    check_orientation(l_pos + 4, l_pos + 1 + l_size);
+                ELSIF l_marker = 238 AND l_size >= 7
+                      AND DBMS_LOB.SUBSTR(p_data, 5, l_pos + 4) = UTL_RAW.CAST_TO_RAW('Adobe') THEN
+                    l_adobe := TRUE;                          -- APP14 de Adobe
+                ELSIF l_marker IN (217, 218) THEN             -- EOI o SOS antes del SOF
+                    fail('es un JPEG sin tamaño o dañado');
+                END IF;
+                l_pos := l_pos + 2 + l_size;
+            END IF;
+        END LOOP;
+        l_img.invert := l_adobe AND l_img.colors = 'DeviceCMYK';
+        RETURN l_img;
+    END jpeg_info;
+
+    FUNCTION add_image(p_data IN BLOB) RETURN PLS_INTEGER IS
+        l_img r_image;
+        l_id  PLS_INTEGER;
+    BEGIN
+        IF g_current = 0 THEN
+            RAISE_APPLICATION_ERROR(-20700, 'RPT_PDF: llame a NEW_DOCUMENT antes de dibujar.');
+        END IF;
+        IF g_images.COUNT >= c_images_max THEN
+            RAISE_APPLICATION_ERROR(-20712, 'RPT_PDF: el documento usa más de ' || c_images_max
+                || ' imágenes distintas.');
+        END IF;
+        IF p_data IS NULL THEN
+            RAISE_APPLICATION_ERROR(-20710, 'RPT_PDF: la imagen está vacía.');
+        END IF;
+        l_img := jpeg_info(p_data);
+        l_id := g_images.COUNT + 1;
+        g_images(l_id) := l_img;
+        -- La copia se crea en el elemento: asignar un LOB temporal ya lleno lo duplicaría.
+        DBMS_LOB.CREATETEMPORARY(g_images(l_id).data, TRUE);
+        DBMS_LOB.COPY(g_images(l_id).data, p_data, DBMS_LOB.GETLENGTH(p_data));
+        RETURN l_id;
+    END add_image;
+
+    PROCEDURE check_image(p_image IN PLS_INTEGER) IS
+    BEGIN
+        IF p_image IS NULL OR NOT g_images.EXISTS(p_image) THEN
+            RAISE_APPLICATION_ERROR(-20711, 'RPT_PDF: imagen inexistente ' || p_image || '.');
+        END IF;
+    END check_image;
+
+    FUNCTION image_width_px(p_image IN PLS_INTEGER) RETURN PLS_INTEGER IS
+    BEGIN
+        check_image(p_image);
+        RETURN g_images(p_image).width;
+    END image_width_px;
+
+    FUNCTION image_height_px(p_image IN PLS_INTEGER) RETURN PLS_INTEGER IS
+    BEGIN
+        check_image(p_image);
+        RETURN g_images(p_image).height;
+    END image_height_px;
+
+    PROCEDURE image(
+        p_image IN PLS_INTEGER,
+        p_x     IN NUMBER,
+        p_y     IN NUMBER,
+        p_w     IN NUMBER,
+        p_h     IN NUMBER,
+        p_mode  IN VARCHAR2 DEFAULT 'N'
+    ) IS
+        l_mode VARCHAR2(10) := UPPER(NVL(p_mode, 'N'));
+        l_cmd  VARCHAR2(400);
+        l_lob  BLOB;
+    BEGIN
+        check_image(p_image);
+        IF l_mode NOT IN ('N', 'M', 'B') THEN
+            RAISE_APPLICATION_ERROR(-20711, 'RPT_PDF: modo de imagen no admitido ' || p_mode || '.');
+        END IF;
+        IF g_current = 0 THEN
+            RAISE_APPLICATION_ERROR(-20700, 'RPT_PDF: llame a NEW_DOCUMENT antes de dibujar.');
+        END IF;
+        IF p_w IS NULL OR p_h IS NULL OR p_w <= 0 OR p_h <= 0 THEN
+            RETURN;
+        END IF;
+        -- La imagen ocupa el cuadrado unidad: cm la lleva al rectángulo (origen abajo a la izquierda).
+        l_cmd := 'q ' || CASE WHEN l_mode = 'M' THEN '/GSM gs ' END
+            || pt(p_w) || ' 0 0 ' || pt(p_h) || ' ' || pt(p_x) || ' ' || y_pt(p_y + p_h)
+            || ' cm /Im' || p_image || ' Do Q';
+        IF l_mode = 'B' THEN
+            IF NOT g_under.EXISTS(g_current) THEN
+                DBMS_LOB.CREATETEMPORARY(l_lob, TRUE);
+                g_under(g_current) := l_lob;
+            END IF;
+            append(g_under(g_current), l_cmd || CHR(10));
+        ELSE
+            out(l_cmd);
+        END IF;
+    END image;
+
     -- ------------------------------------------------------------ salida
     FUNCTION get_pdf RETURN BLOB IS
         TYPE t_offsets IS TABLE OF PLS_INTEGER INDEX BY PLS_INTEGER;
         l_pdf     BLOB;
         l_offsets t_offsets;
-        l_objects PLS_INTEGER := 6 + g_page_count * 2;
+        l_images  PLS_INTEGER := g_images.COUNT;
+        l_base    PLS_INTEGER := 6 + g_page_count * 2;     -- la imagen k es el objeto l_base + k
+        l_objects PLS_INTEGER := l_base + l_images;
         l_kids    VARCHAR2(32767);
+        l_res     VARCHAR2(32767) := '/Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >>';
+        l_content BLOB;
         l_xref    PLS_INTEGER;
         l_len     PLS_INTEGER;
         l_zip     BLOB;
@@ -388,6 +626,36 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
             l_offsets(p_number) := DBMS_LOB.GETLENGTH(l_pdf);
             append(l_pdf, p_number || ' 0 obj' || CHR(10));
         END begin_object;
+
+        -- Contenido de una hoja, comprimido si se puede.
+        PROCEDURE page_stream(p_page IN BLOB) IS
+        BEGIN
+            l_len := DBMS_LOB.GETLENGTH(p_page);
+            l_zip := NULL;
+            IF l_try AND l_len > 0 THEN
+                -- Sin Java o con un error, esta hoja y las siguientes van sin comprimir: el PDF
+                -- sigue siendo válido (cada stream declara su propio filtro).
+                BEGIN
+                    l_zip := zlib_deflate(p_page, c_deflate_level);
+                EXCEPTION
+                    WHEN OTHERS THEN
+                        l_try := FALSE;
+                        g_compress_err := SUBSTR(SQLERRM, 1, 4000);
+                END;
+            END IF;
+            IF l_zip IS NOT NULL THEN
+                append(l_pdf, '<< /Length ' || DBMS_LOB.GETLENGTH(l_zip) || ' /Filter /FlateDecode >>'
+                    || CHR(10) || 'stream' || CHR(10));
+                DBMS_LOB.APPEND(l_pdf, l_zip);
+                DBMS_LOB.FREETEMPORARY(l_zip);
+            ELSE
+                append(l_pdf, '<< /Length ' || l_len || ' >>' || CHR(10) || 'stream' || CHR(10));
+                IF l_len > 0 THEN
+                    DBMS_LOB.APPEND(l_pdf, p_page);
+                END IF;
+            END IF;
+            append(l_pdf, CHR(10) || 'endstream' || CHR(10) || 'endobj' || CHR(10));
+        END page_stream;
     BEGIN
         flush_buffer;                                       -- lo último dibujado aún está en el buffer
         g_compress_err := NULL;
@@ -410,36 +678,45 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
                 || ' /Encoding /WinAnsiEncoding >>' || CHR(10) || 'endobj' || CHR(10));
         END LOOP;
 
+        -- Sin imágenes, los recursos son exactamente los de siempre (mismo PDF byte a byte).
+        IF l_images > 0 THEN
+            l_res := l_res || ' /XObject <<';
+            FOR k IN 1 .. l_images LOOP
+                l_res := l_res || ' /Im' || k || ' ' || (l_base + k) || ' 0 R';
+            END LOOP;
+            l_res := l_res || ' >> /ExtGState << /GSM << /Type /ExtGState /BM /Multiply >> >>';
+        END IF;
+
         FOR i IN 1 .. g_page_count LOOP
             begin_object(5 + i * 2);
             append(l_pdf, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' || num(g_width_pt) || ' '
-                || num(g_height_pt) || '] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >> >>'
+                || num(g_height_pt) || '] /Resources << ' || l_res || ' >>'
                 || ' /Contents ' || (6 + i * 2) || ' 0 R >>' || CHR(10) || 'endobj' || CHR(10));
             begin_object(6 + i * 2);
-            l_len := DBMS_LOB.GETLENGTH(g_pages(i));
-            l_zip := NULL;
-            IF l_try AND l_len > 0 THEN
-                -- Sin Java o con un error, esta hoja y las siguientes van sin comprimir: el PDF
-                -- sigue siendo válido (cada stream declara su propio filtro).
-                BEGIN
-                    l_zip := zlib_deflate(g_pages(i), c_deflate_level);
-                EXCEPTION
-                    WHEN OTHERS THEN
-                        l_try := FALSE;
-                        g_compress_err := SUBSTR(SQLERRM, 1, 4000);
-                END;
-            END IF;
-            IF l_zip IS NOT NULL THEN
-                append(l_pdf, '<< /Length ' || DBMS_LOB.GETLENGTH(l_zip) || ' /Filter /FlateDecode >>'
-                    || CHR(10) || 'stream' || CHR(10));
-                DBMS_LOB.APPEND(l_pdf, l_zip);
-                DBMS_LOB.FREETEMPORARY(l_zip);
-            ELSE
-                append(l_pdf, '<< /Length ' || l_len || ' >>' || CHR(10) || 'stream' || CHR(10));
-                IF l_len > 0 THEN
-                    DBMS_LOB.APPEND(l_pdf, g_pages(i));
+            IF g_under.EXISTS(i) THEN
+                -- Capa de fondo primero: lo demás de la hoja se dibuja encima.
+                DBMS_LOB.CREATETEMPORARY(l_content, TRUE);
+                DBMS_LOB.APPEND(l_content, g_under(i));
+                IF DBMS_LOB.GETLENGTH(g_pages(i)) > 0 THEN
+                    DBMS_LOB.APPEND(l_content, g_pages(i));
                 END IF;
+                page_stream(l_content);
+                DBMS_LOB.FREETEMPORARY(l_content);
+            ELSE
+                page_stream(g_pages(i));
             END IF;
+        END LOOP;
+
+        -- Imágenes: el JPEG tal cual (DCTDecode), una vez por documento.
+        FOR k IN 1 .. l_images LOOP
+            begin_object(l_base + k);
+            append(l_pdf, '<< /Type /XObject /Subtype /Image /Width ' || g_images(k).width
+                || ' /Height ' || g_images(k).height || ' /ColorSpace /' || g_images(k).colors
+                || ' /BitsPerComponent 8'
+                || CASE WHEN g_images(k).invert THEN ' /Decode [1 0 1 0 1 0 1 0]' END
+                || ' /Filter /DCTDecode /Length ' || DBMS_LOB.GETLENGTH(g_images(k).data) || ' >>'
+                || CHR(10) || 'stream' || CHR(10));
+            DBMS_LOB.APPEND(l_pdf, g_images(k).data);
             append(l_pdf, CHR(10) || 'endstream' || CHR(10) || 'endobj' || CHR(10));
         END LOOP;
 

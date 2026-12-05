@@ -382,7 +382,10 @@ def _validate_page_size(section: object, diagnostics: Diagnostics) -> None:
         )
 
 
-def _scan_prohibited_elements(document: object, diagnostics: Diagnostics) -> None:
+def _scan_prohibited_elements(document: object, diagnostics: Diagnostics, *,
+                               allowed: frozenset[str] = frozenset()) -> None:
+    """``allowed``: etiquetas que otro lector valida una por una (modo layout: ``drawing``)."""
+
     roots: list[object] = [document.element]
     for section in document.sections:
         roots.extend([section.header._element, section.footer._element])
@@ -391,7 +394,7 @@ def _scan_prohibited_elements(document: object, diagnostics: Diagnostics) -> Non
     reported: set[str] = set()
     for root in roots:
         for local_name, label in PROHIBITED_TAGS.items():
-            if label in reported:
+            if label in reported or local_name in allowed:
                 continue
             elements = root.iter(qn(f"w:{local_name}"))
             if local_name in HIDDEN_TEXT_TAGS:

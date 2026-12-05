@@ -171,6 +171,37 @@ Los párrafos vacíos conservan altura de línea y espaciado en su columna, incl
 
 Para la aceptación del PDF real, instale los paquetes en un esquema de pruebas y ejecute `python -m pytest tests/test_side_layout_oracle.py -q` con oracledb y las variables de entorno PRINT_ORACLE_DSN, PRINT_ORACLE_USER y PRINT_ORACLE_PASSWORD. Las pruebas solo ejecutan consultas a DUAL y llaman a RPT_LAYOUT; no instalan objetos. Sin conexión configurada se omiten. Verifique también la distribución y los saltos con datos representativos desde APEX.
 
+### Imágenes de Static Application Files
+
+RPT_PDF dibuja imágenes JPEG. RPT_LAYOUT las tomará de Static Application Files de la aplicación de la sesión APEX (Manual de uso, sección 13.9):
+
+| Llamada | Qué hace |
+|---|---|
+| `rpt_pdf.add_image(p_data)` | Registra un JPEG después de `new_document` y devuelve su número (1, 2...). Lee del archivo el tamaño en píxeles y el espacio de color, sin decodificarlo |
+| `rpt_pdf.image_width_px(n)`, `rpt_pdf.image_height_px(n)` | Tamaño en píxeles, para respetar las proporciones |
+| `rpt_pdf.image(n, x, y, ancho, alto, modo)` | Dibuja la imagen en el rectángulo (mm, esquina superior izquierda) |
+
+Modos de `image`:
+
+- `N`: normal, en el orden de dibujo.
+- `M`: modo Multiplicar (`/BM /Multiply`, PDF 1.4). El blanco del archivo no tapa lo de abajo; es el modo de las imágenes «Delante del texto».
+- `B`: capa de fondo de la hoja. Se escribe antes que el resto del contenido, así queda debajo aunque se dibuje al final, como el encabezado de Word; es el modo de las imágenes «Detrás del texto».
+
+Cada archivo es un objeto `/XObject /Image /DCTDecode` que se escribe una vez en el PDF y que todas las hojas reutilizan. Los objetos de imagen van después de las hojas, y los recursos `/XObject` y `/ExtGState` solo se agregan si el documento tiene imágenes. Un PDF sin imágenes sale idéntico byte a byte al de la versión anterior.
+
+Se admiten JPEG de base, extendidos y progresivos, de 8 bits, en grises, RGB o CMYK; el CMYK de Adobe se invierte con `/Decode`. Errores:
+
+- `-20710`: el archivo no es un JPEG admitido (PNG u otro formato, compresión sin pérdida o aritmética, otra profundidad de color, archivo dañado, o rotación EXIF, que el PDF no aplica).
+- `-20711`: número de imagen o modo inexistente.
+- `-20712`: más de 500 archivos distintos en un documento.
+
+Para actualizar, ejecute `rpt_pdf.pks` y `rpt_pdf.pkb`, y después `ALTER PACKAGE rpt_layout COMPILE;`. Compruebe que no queden objetos inválidos. No hace falta recompilar ni reinstalar los reportes. La verificación está en `verificacion/probar_imagenes.sql`:
+
+1. Los mismos 7 reportes antes y después de instalar deben salir idénticos.
+2. Lectura de JPEG de prueba incluidos en el script.
+3. Lectura de los JPEG reales de la aplicación.
+4. Un PDF de prueba con logo, sellos (modos `M` y `N`) y fondo (modo `B`), que se abre en el navegador con RPT_VISOR.
+
 ### Estilos de borde del modo layout
 
 RPT_PDF.LINE recibe p_style opcional, con valor predeterminado single. Admite dotted, dashed, dashSmallGap, dotDash, dotDotDash, double y triple; thick utiliza el grosor indicado. Cada trazo conserva y restaura el estado gráfico PDF para no trasladar los puntos o guiones a las líneas posteriores. Double y triple dibujan trazos paralelos horizontales o verticales dentro del grosor total solicitado.

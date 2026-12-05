@@ -332,6 +332,9 @@ def load_layout_project(path: Path, diagnostics: Diagnostics) -> tuple[LayoutPro
         def paragraph_text(block: dict[str, Any]) -> str:
             return "".join(run["t"] for line in block.get("ln", []) for run in line).strip()
 
+        def has_images(block: dict[str, Any]) -> bool:
+            return bool(block.get("im")) or any("img" in run for line in block.get("ln", []) for run in line)
+
         marked = [i for i, block in enumerate(body) if block.get("rb")]
         start = None
         if len(marked) > 1:
@@ -356,9 +359,9 @@ def load_layout_project(path: Path, diagnostics: Diagnostics) -> tuple[LayoutPro
         if start is not None:
             before = body[:start]
             anchored = body[start:]
-            while before and before[-1].get("k") == "P" and not paragraph_text(before[-1]):
+            while before and before[-1].get("k") == "P" and not paragraph_text(before[-1]) and not has_images(before[-1]):
                 before.pop()
-            while anchored and anchored[-1].get("k") == "P" and not paragraph_text(anchored[-1]):
+            while anchored and anchored[-1].get("k") == "P" and not paragraph_text(anchored[-1]) and not has_images(anchored[-1]):
                 anchored.pop()
             for index, block in enumerate(before):
                 if index + block.get("kg", 1) > start:

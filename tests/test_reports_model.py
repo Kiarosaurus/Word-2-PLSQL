@@ -802,7 +802,7 @@ class LayoutEngineStaticTests(unittest.TestCase):
         # Las hojas se comprimen con la clase Java RptZlib; sin ella, el PDF sale sin comprimir.
         self.assertIn("AS LANGUAGE JAVA NAME 'RptZlib.deflate(oracle.sql.BLOB, int) return oracle.sql.BLOB';", pdf)
         self.assertIn("' /Filter /FlateDecode >>'", get_pdf)
-        self.assertLess(get_pdf.index("l_zip := zlib_deflate(g_pages(i), c_deflate_level);"),
+        self.assertLess(get_pdf.index("l_zip := zlib_deflate(p_page, c_deflate_level);"),
                         get_pdf.index("g_compress_err := SUBSTR(SQLERRM, 1, 4000);"))
         self.assertIn("DBMS_LOB.FREETEMPORARY(l_zip);", get_pdf)
         spec = (root / "rpt_pdf.pks").read_text(encoding="utf-8")

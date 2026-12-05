@@ -1,7 +1,8 @@
 -- RPT_PDF: primitivas de dibujo de PDF en PL/SQL puro (las usa RPT_LAYOUT).
 -- No usa librerías externas ni servidores de impresión: escribe el PDF byte a byte con las
 -- fuentes estándar (Helvetica) que todo lector trae. Las páginas se comprimen con la clase
--- Java RptZlib (rpt_zlib.sql) si está instalada; si no, salen sin comprimir.
+-- Java RptZlib (rpt_zlib.sql) si está instalada; si no, salen sin comprimir. Las imágenes JPEG
+-- se copian sin recomprimir (RPT_LAYOUT las lee de Static Application Files).
 -- Coordenadas en milímetros desde la esquina superior izquierda de la página.
 CREATE OR REPLACE PACKAGE rpt_pdf AUTHID CURRENT_USER AS
 
@@ -47,6 +48,29 @@ CREATE OR REPLACE PACKAGE rpt_pdf AUTHID CURRENT_USER AS
         p_fill     IN VARCHAR2 DEFAULT NULL,       -- NULL = sin relleno
         p_stroke   IN VARCHAR2 DEFAULT '000000',   -- NULL = sin borde
         p_width_pt IN NUMBER   DEFAULT 0.5
+    );
+
+    -- ---------------------------------------------------------- imágenes
+    -- JPEG (DCTDecode): el archivo se copia tal cual al PDF, una sola vez por documento, y cada
+    -- hoja que lo dibuja lo reutiliza. Se registran después de NEW_DOCUMENT; devuelve el número
+    -- de la imagen (1, 2...). Error -20710 si el archivo no es un JPEG que el PDF pueda mostrar.
+    FUNCTION  add_image(p_data IN BLOB) RETURN PLS_INTEGER;
+    FUNCTION  image_width_px(p_image IN PLS_INTEGER)  RETURN PLS_INTEGER;
+    FUNCTION  image_height_px(p_image IN PLS_INTEGER) RETURN PLS_INTEGER;
+    -- Dibuja la imagen en el rectángulo indicado (mm; p_x, p_y es la esquina superior izquierda).
+    -- p_mode:
+    --   N  normal, en el orden de dibujo (logos, firmas en línea con el texto);
+    --   M  encima, en modo Multiplicar: el blanco del archivo no tapa lo de abajo (sellos y firmas
+    --      escaneadas sobre fondo blanco, «Delante del texto»);
+    --   B  debajo de todo lo de la hoja aunque se dibuje al final, como el encabezado (fondos y
+    --      membretes, «Detrás del texto»).
+    PROCEDURE image(
+        p_image IN PLS_INTEGER,
+        p_x     IN NUMBER,
+        p_y     IN NUMBER,
+        p_w     IN NUMBER,
+        p_h     IN NUMBER,
+        p_mode  IN VARCHAR2 DEFAULT 'N'
     );
 
     -- ---------------------------------------------------------- compresión

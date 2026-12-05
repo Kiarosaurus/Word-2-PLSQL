@@ -182,7 +182,14 @@ def _empty_word_bibliography_parts(archive: zipfile.ZipFile) -> set[str]:
     return expected
 
 
-def inspect_docx_zip(path: Path, diagnostics: Diagnostics) -> ZipInspection | None:
+def inspect_docx_zip(path: Path, diagnostics: Diagnostics, *, allow_images: bool = False) -> ZipInspection | None:
+    """Revisa el ZIP del Word antes de abrirlo.
+
+    ``allow_images``: modo layout. Admite las imágenes de ``word/media`` (y su relación interna),
+    porque ahí solo marcan el lugar de un archivo de Static Application Files: el compilador
+    nunca lee esos bytes ni los copia al paquete. Cada imagen se valida al leer el Word.
+    """
+
     location = str(path)
     if path.suffix.lower() != ".docx":
         diagnostics.error(
@@ -253,6 +260,8 @@ def inspect_docx_zip(path: Path, diagnostics: Diagnostics) -> ZipInspection | No
                     diagnostics.error("ZIP-009", "Se detectó una posible bomba ZIP.", location=name)
 
                 label = _prohibited_part(name)
+                if allow_images and normalized.startswith("word/media/"):
+                    label = None
                 if label and normalized not in empty_bibliography:
                     diagnostics.error(
                         "OOXML-001",
@@ -308,6 +317,8 @@ def inspect_docx_zip(path: Path, diagnostics: Diagnostics) -> ZipInspection | No
                     for relationship in root.findall(f"{{{REL_NS}}}Relationship"):
                         relation_type = relationship.attrib.get("Type", "").rstrip("/").rsplit("/", 1)[-1].casefold()
                         label = PROHIBITED_RELATIONSHIP_TYPES.get(relation_type)
+                        if allow_images and relation_type == "image":
+                            label = None        # una imagen vinculada sigue siendo una relación externa
                         allowed_bibliography_link = (
                             bool(empty_bibliography)
                             and name.casefold() == "word/_rels/document.xml.rels"

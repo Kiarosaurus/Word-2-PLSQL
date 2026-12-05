@@ -89,7 +89,7 @@ El papel de salida es A4. La orientación pública puede ser `AUTO`, `PORTRAIT` 
 
 - Conversión fiel de DOCX a PDF.
 - Word o LibreOffice automatizado en servidor.
-- Imágenes, logotipos, gráficos, formas y WordArt.
+- Imágenes, logotipos, gráficos, formas y WordArt. En el modo layout se admiten imágenes, pero solo como lugar de un archivo de Static Application Files de APEX (Manual de uso, sección 13.9).
 - Varias tablas, tablas anidadas, celdas combinadas o subreportes.
 - Maestros-detalles y múltiples datasets independientes.
 - Macros, VBA, campos ejecutables y expresiones dentro de Word.
