@@ -33,7 +33,7 @@ from .layout_reader import is_layout_docx, read_layout_template
 from .reports_convert import CODE_DIR as REPORTS_CODE_DIR, plan_conversion, with_break_order
 from .reports_model import LEGACY_TEMP_PREFIX, TEMP_DIR, discard_conversion, load_reports_model, reports_xml
 from .project import GENERATED_DIRNAME
-from .versions import VERSIONS_DIRNAME, Version, VersionError, save_version
+from .versions import VERSIONS_DIRNAME, Version, VersionError, base_version, save_base, save_version
 
 
 PROJECTS_DIRNAME = "proyectos"
@@ -316,6 +316,7 @@ class ImportResult:
     skeleton: ProjectSkeleton | None = None
     written: tuple[Path, ...] = ()
     version: Version | None = None          # versión con el proyecto anterior a esta carga
+    base: Version | None = None             # versión base del SQL migrado, si esta carga la creó
     layout: bool = False
     notes: tuple[str, ...] = ()
     skipped: tuple[str, ...] = ()      # consultas del Modelo de Datos que no se copiaron, con el motivo
@@ -694,7 +695,16 @@ def _import_layout_docx(source: Path, root: Path, *, replace: bool, page: str = 
     except (OSError, VersionError) as exc:
         diagnostics.error("IO-010", f"No se pudo preparar la carpeta del proyecto: {exc}", location=str(paths.project_dir))
         return ImportResult(diagnostics, paths=paths, version=version)
-    return ImportResult(diagnostics, paths=paths, written=tuple(written), version=version, layout=True,
+    base = None
+    if model is not None and base_version(paths.project_dir) is None:
+        # El SQL recién migrado de Oracle Reports queda intacto como versión base (una sola vez).
+        origin = (reports or xml_path or source).name
+        try:
+            base = save_base(paths.project_dir, f"SQL migrado de Oracle Reports ({origin})")
+        except VersionError as exc:
+            diagnostics.warning("IO-012", f"No se guardó la versión base del SQL migrado: {exc}",
+                                location=str(paths.project_dir))
+    return ImportResult(diagnostics, paths=paths, written=tuple(written), version=version, base=base, layout=True,
                         notes=tuple(notes), skipped=tuple(skipped))
 
 
@@ -787,6 +797,9 @@ def format_import(result: ImportResult, page: str) -> str:
         lines += [f"  {path.relative_to(paths.project_dir).as_posix()}" for path in result.written]
         if result.version is not None:
             lines += ["", f"El proyecto anterior quedó guardado en la versión del {result.version.label}."]
+        if result.base is not None:
+            lines += ["", f"El SQL migrado quedó como versión base ({len(result.base.files)} archivo(s)): "
+                          "no se borra y sirve para comparar o volver a lo migrado."]
         if any(path.name.endswith(".reports.xml") for path in result.written):
             lines += ["", "Convertido de Oracle Reports automáticamente: el SQL de cada consulta, las fórmulas,",
                       "los marcadores de posición, los totales y los Data Links que usa el Word."]

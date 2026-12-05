@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 import json
+import shutil
 from pathlib import Path
 import tempfile
 import unittest
@@ -182,6 +183,81 @@ class VersionsTests(unittest.TestCase):
         self.assertIn(":P20_NRO", self.query.read_text(encoding="utf-8"))
         version_files = self.folder / ".versiones" / change.version.id / "archivos" / "generado" / "q_q.sql"
         self.assertIn(":P10_NRO", version_files.read_text(encoding="utf-8"))   # el renombre no entra en .versiones
+
+
+class BaseVersionTests(unittest.TestCase):
+    """Versión base: el SQL migrado queda intacto, fuera de la rotación de 3 versiones."""
+
+    def setUp(self) -> None:
+        from corporate_report_compiler.studio import create_from_rdf
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.projects = Path(self._tmp.name) / "proyectos"
+        fixture = Path(__file__).resolve().parent / "fixtures" / "reports_demo.xml"
+        created = create_from_rdf(fixture, self.projects)
+        self.assertTrue(created["project"], created)
+        self.folder = Path(created["project"]).parent.parent
+        self.query = sorted((self.folder / "generado").glob("q_*.sql"))[0]
+        self.relative = f"generado/{self.query.name}"
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_migration_saves_the_sql_as_base_once(self) -> None:
+        base = versions.base_version(self.folder)
+        self.assertIsNotNone(base)
+        self.assertIn("Oracle Reports", base.reason)
+        self.assertIn(self.relative, base.files)
+        self.assertTrue(all(path.endswith(".sql") for path in base.files))
+        self.assertEqual(list_versions(self.folder), [])                 # no es una de las 3
+        with self.assertRaises(VersionError):
+            versions.save_base(self.folder, "otra vez")
+
+    def test_base_survives_rotation_and_reloading_the_word(self) -> None:
+        from corporate_report_compiler.workspace import import_docx
+
+        original = versions.base_version(self.folder)
+        for minute in range(5):
+            self.query.write_text(f"select {minute} from dual\n", encoding="utf-8")
+            save_version(self.folder, f"cambio {minute}", now=T0 + timedelta(minutes=minute))
+        self.assertEqual(len(list_versions(self.folder)), MAX_VERSIONS)
+        docx = next(self.folder.glob("*.docx"))
+        source = Path(self._tmp.name) / docx.name
+        source.write_bytes(docx.read_bytes())
+        xml = next((self.folder / "generado").glob("*.reports.xml"))
+        reloaded = import_docx(source, projects_root=self.projects, reports=xml, replace=True)
+        self.assertFalse(reloaded.diagnostics.has_errors, reloaded.diagnostics.to_dict())
+        self.assertIsNone(reloaded.base)                                 # ya existía: no se reemplaza
+        kept = versions.base_version(self.folder)
+        self.assertEqual((kept.created, kept.files), (original.created, original.files))
+        self.assertNotIn("select 4 from dual", kept.file(self.relative).read_text(encoding="utf-8"))
+
+    def test_compare_and_go_back_to_the_base_file_by_file(self) -> None:
+        migrated = self.query.read_text(encoding="utf-8")
+        self.query.write_text(migrated + "-- ajuste del usuario\n", encoding="utf-8")
+        extra = self.folder / "generado" / "q_nueva.sql"
+        extra.write_text("select 1 from dual\n", encoding="utf-8")
+        changes = {change.path: change.status for change in compare_version(self.folder, versions.BASE_ID)}
+        self.assertEqual(changes, {self.relative: "cambiado", "generado/q_nueva.sql": "solo ahora"})
+        self.assertIn("+-- ajuste del usuario", text_diff(self.folder, versions.BASE_ID, self.relative))
+
+        result = versions.restore_from_base(self.folder, [self.relative])
+        self.assertIsNone(result.error)
+        self.assertEqual(result.written, [self.relative])
+        self.assertEqual(self.query.read_text(encoding="utf-8"), migrated)
+        self.assertTrue(extra.exists())                                  # lo nuevo no se toca
+        self.assertIn("-- ajuste del usuario",
+                      result.saved.file(self.relative).read_text(encoding="utf-8"))
+        self.assertIn("generado/q_nueva.sql", versions.restore_from_base(self.folder, ["generado/q_nueva.sql"]).error)
+        again = restore_version(self.folder, versions.BASE_ID)           # todo el SQL: ya está como la base
+        self.assertEqual((again.error, again.written), (None, []))
+
+    def test_projects_migrated_before_can_fix_their_base(self) -> None:
+        shutil.rmtree(self.folder / ".versiones" / versions.BASE_ID)
+        self.assertIsNone(versions.base_version(self.folder))
+        fixed = versions.save_base(self.folder, "fijada a mano")
+        self.assertEqual(fixed.id, versions.BASE_ID)
+        self.assertEqual(versions.base_version(self.folder).reason, "fijada a mano")
 
 
 if __name__ == "__main__":

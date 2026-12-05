@@ -57,7 +57,7 @@ Cada vez que cambia la plantilla Word basta con volver a compilar: `template.jso
 
 ## Inicio rápido en Windows
 
-Haga doble clic en **Compilador de reportes APEX** (acceso directo de esta carpeta) o en **Abrir compilador.bat**. La primera vez prepara `.venv` automáticamente; requiere Python 3.12 o superior. El acceso directo sigue funcionando si la carpeta se mueve o se entrega comprimida.
+Haga doble clic en **Compilador de reportes APEX** (acceso directo de esta carpeta) o en **Abrir compilador.bat**. La primera vez prepara `.venv` automáticamente; requiere Python 3.12 o superior. Se abre la ventana de trabajo, acoplada a la derecha para usarla junto a Word: valida sola cada vez que guarda el Word o un SQL, edita el SQL con colores, guarda versiones locales y conserva intacta la versión base del SQL migrado. El acceso directo sigue funcionando si la carpeta se mueve o se entrega comprimida.
 
 Instalación manual equivalente:
 

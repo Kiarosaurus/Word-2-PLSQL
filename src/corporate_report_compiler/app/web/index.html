@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Compilador de reportes APEX</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<main id="app">
+
+  <section id="library" class="view">
+    <header class="bar project-bar">
+      <div class="title"><h1>Proyectos</h1></div>
+      <div class="actions">
+        <button id="new-docx">Nuevo desde Word…</button>
+        <button id="new-rdf">Nuevo desde Oracle Reports…</button>
+      </div>
+    </header>
+    <div class="search"><input id="filter" type="search" placeholder="Buscar por nombre" autocomplete="off"></div>
+    <div id="projects" class="scroll"></div>
+    <footer class="foot">
+      <span id="root" class="muted"></span>
+      <button id="classic" class="link">Abrir la ventana clásica</button>
+    </footer>
+  </section>
+
+  <section id="project" class="view" hidden>
+    <header class="bar project-bar">
+      <div class="row">
+        <button id="back" class="back" title="Volver a la lista de proyectos">‹ Proyectos</button>
+        <div class="actions">
+          <button id="open-word">Abrir Word</button>
+          <button id="compile" class="primary">Compilar</button>
+        </div>
+      </div>
+      <div class="title"><h1 id="p-name"></h1><span id="p-mode" class="chip"></span></div>
+    </header>
+    <div id="status" class="status"></div>
+    <nav class="tabs" role="tablist">
+      <button data-tab="problems" class="active">Problemas <span id="count" class="count"></span></button>
+      <button data-tab="sql">SQL</button>
+      <button data-tab="versions">Versiones</button>
+      <button data-tab="project">Proyecto</button>
+    </nav>
+
+    <div id="tab-problems" class="tab scroll"></div>
+
+    <div id="tab-sql" class="tab sql" hidden>
+      <div class="sql-bar">
+        <select id="sql-file" title="Archivo SQL"></select>
+        <span id="sql-state" class="muted"></span>
+        <button id="sql-revert">Descartar cambios</button>
+        <button id="sql-save" class="primary" title="Ctrl+S">Guardar</button>
+      </div>
+      <div id="sql-base" class="sql-base"></div>
+      <div class="editor">
+        <pre id="gutter" aria-hidden="true"></pre>
+        <div class="code">
+          <pre id="highlight" aria-hidden="true"></pre>
+          <textarea id="sql-text" spellcheck="false" wrap="off" autocomplete="off"></textarea>
+        </div>
+      </div>
+      <div id="sql-problems" class="sql-problems"></div>
+    </div>
+
+    <div id="tab-versions" class="tab scroll" hidden>
+      <div class="save-version">
+        <input id="note" type="text" maxlength="200" placeholder="Nota opcional, por ejemplo: antes de cambiar los totales">
+        <button id="save-version">Guardar versión</button>
+      </div>
+      <p class="hint">Una versión es una copia del proyecto completo (Word, SQL y lo generado). Se guarda sola antes
+        de que la herramienta cambie archivos y al compilar sin errores. Se conservan las 3 más recientes, sin
+        borrar nunca la última válida.</p>
+      <div id="base-card"></div>
+      <div id="versions"></div>
+    </div>
+
+    <div id="tab-project" class="tab scroll" hidden>
+      <dl class="facts">
+        <dt>Carpeta</dt><dd id="p-folder"></dd>
+        <dt>Word</dt><dd id="p-docx"></dd>
+      </dl>
+      <div class="stack">
+        <button id="open-folder">Abrir la carpeta del proyecto</button>
+        <button id="copy-process">Copiar el proceso APEX</button>
+        <button id="classic-2">Abrir la ventana clásica</button>
+      </div>
+      <p class="hint">Page Items, esquemas y DB links de tablas y funciones, y los archivos temporales se siguen
+        administrando en la ventana clásica.</p>
+    </div>
+  </section>
+</main>
+
+<div id="modal" class="modal" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <h2 id="modal-title"></h2>
+    <div id="modal-body" class="body"></div>
+    <div id="modal-buttons" class="buttons"></div>
+  </div>
+</div>
+<div id="toast" class="toast" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>

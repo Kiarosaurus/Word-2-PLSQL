@@ -1,0 +1,320 @@
+"""La ventana de trabajo (pywebview + WebView2): API para la página y arranque.
+
+Cada método público de ``Api`` lo llama la página (``window.pywebview.api``) y devuelve
+JSON; los errores para el usuario llegan como ``{"error": "..."}``. Los avisos que no
+pide la página (validando, validado, archivos cambiados) se envían con ``app.receive``.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import json
+import logging
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import traceback
+from typing import Any, Callable
+
+from .service import ServiceError, Workbench
+from .watcher import Coalescer, FileWatcher
+
+WEB_DIR = Path(__file__).resolve().parent / "web"
+TITLE = "Compilador de reportes APEX"
+LOG_PATH = Path(tempfile.gettempdir()) / "compilador-reportes-ventana.log"
+PANEL_WIDTH = 600
+log = logging.getLogger("corporate_report_compiler.app")
+
+
+def _guard(method: Callable[..., Any]) -> Callable[..., Any]:
+    def wrapper(self: "Api", *args: Any, **kwargs: Any) -> Any:
+        try:
+            return method(self, *args, **kwargs)
+        except ServiceError as exc:
+            return {"error": str(exc)}
+        except Exception as exc:  # pragma: no cover - se registra para diagnóstico
+            log.error("Fallo en %s:\n%s", method.__name__, traceback.format_exc())
+            return {"error": f"Error interno inesperado: {exc}. Detalle en {LOG_PATH}."}
+
+    wrapper.__name__ = method.__name__
+    wrapper.__doc__ = method.__doc__
+    return wrapper
+
+
+class Api:
+    """Métodos que la página puede llamar. Los atributos privados no se exponen."""
+
+    def __init__(self, workbench: Workbench | None = None) -> None:
+        self._workbench = workbench or Workbench()
+        self._window = None
+        self._watcher: FileWatcher | None = None
+        self._busy = threading.Lock()                     # validar y compilar nunca a la vez
+        self._validation = Coalescer(self._validate_current, self._validated, started=self._validating,
+                                     lock=self._busy)
+
+    # ------------------------------------------------------------ avisos a la página
+    def _attach(self, window) -> None:
+        self._window = window
+
+    def _send(self, event: dict[str, Any]) -> None:
+        if self._window is None:
+            return
+        try:
+            self._window.evaluate_js(f"window.app && window.app.receive({json.dumps(event, ensure_ascii=True)})")
+        except Exception:  # pragma: no cover - ventana cerrándose
+            log.debug("No se pudo avisar a la ventana", exc_info=True)
+
+    def _project_id(self) -> str | None:
+        return self._workbench.current.id if self._workbench.current is not None else None
+
+    def _validate_current(self) -> dict[str, Any]:
+        project = self._workbench.current
+        if project is None:
+            raise ServiceError("No hay un proyecto abierto.")
+        return self._workbench.validate(project)
+
+    def _validating(self) -> None:
+        self._send({"type": "validating", "project": self._project_id()})
+
+    def _validated(self, outcome: object) -> None:
+        if isinstance(outcome, ServiceError):
+            self._send({"type": "error", "message": str(outcome), "project": self._project_id()})
+        elif isinstance(outcome, BaseException):
+            log.error("Fallo al validar: %r", outcome)
+            self._send({"type": "error", "message": f"No se pudo validar: {outcome}", "project": self._project_id()})
+        else:
+            self._send({"type": "validated", "result": outcome, "project": outcome.get("project")})
+
+    def _files_changed(self, paths: list[Path]) -> None:
+        project = self._workbench.current
+        relative = []
+        for path in paths:
+            try:
+                relative.append(path.relative_to(project.generated).as_posix() if project else path.name)
+            except ValueError:
+                relative.append(path.name)
+        self._send({"type": "changed", "files": relative, "project": self._project_id(),
+                    "word": any(path.suffix.casefold() == ".docx" for path in paths)})
+        self._validation.request()
+
+    def _watch(self) -> None:
+        self._unwatch()
+        self._watcher = FileWatcher(self._workbench.watched_files, self._files_changed)
+        self._watcher.start()                  # la primera validación la pide la página, ya con el proyecto a la vista
+
+    def _unwatch(self) -> None:
+        if self._watcher is not None:
+            self._watcher.stop()
+            self._watcher = None
+
+    def _rebase(self) -> None:
+        if self._watcher is not None:
+            self._watcher.rebase()
+
+    # ------------------------------------------------------------ biblioteca y proyecto
+    @_guard
+    def library(self) -> dict[str, Any]:
+        return self._workbench.library()
+
+    @_guard
+    def open_project(self, project_id: str) -> dict[str, Any]:
+        details = self._workbench.open(project_id)
+        self._watch()
+        return details
+
+    @_guard
+    def close_project(self) -> dict[str, Any]:
+        self._unwatch()
+        self._workbench.current = None
+        return {}
+
+    @_guard
+    def details(self) -> dict[str, Any]:
+        return self._workbench.details()
+
+    @_guard
+    def validate(self) -> dict[str, Any]:
+        self._validation.request()
+        return {"queued": True}
+
+    @_guard
+    def compile(self) -> dict[str, Any]:
+        with self._busy:
+            return self._workbench.compile()
+
+    @_guard
+    def process_text(self) -> dict[str, Any]:
+        with self._busy:
+            return {"text": self._workbench.process_text()}
+
+    # ------------------------------------------------------------ SQL
+    @_guard
+    def read_sql(self, path: str) -> dict[str, Any]:
+        return self._workbench.read_sql(path)
+
+    @_guard
+    def save_sql(self, path: str, text: str, stamp: str | None = None, force: bool = False) -> dict[str, Any]:
+        saved = self._workbench.save_sql(path, text, stamp, force=force)
+        if not saved.get("conflict"):
+            self._rebase()
+            self._validation.request()
+        return saved
+
+    # ------------------------------------------------------------ versiones
+    @_guard
+    def versions(self) -> dict[str, Any]:
+        return self._workbench.versions()
+
+    @_guard
+    def save_version(self, note: str = "") -> dict[str, Any]:
+        return self._workbench.save_version(note)
+
+    @_guard
+    def compare(self, version_id: str) -> dict[str, Any]:
+        return self._workbench.compare(version_id)
+
+    @_guard
+    def diff(self, version_id: str, path: str) -> dict[str, Any]:
+        return self._workbench.diff(version_id, path)
+
+    @_guard
+    def restore(self, version_id: str) -> dict[str, Any]:
+        with self._busy:
+            restored = self._workbench.restore(version_id)
+        self._rebase()
+        self._validation.request()
+        restored["details"] = self._workbench.details()
+        return restored
+
+    @_guard
+    def base(self) -> dict[str, Any]:
+        return self._workbench.base()
+
+    @_guard
+    def fix_base(self) -> dict[str, Any]:
+        return self._workbench.fix_base()
+
+    @_guard
+    def compare_base(self) -> dict[str, Any]:
+        return self._workbench.compare_base()
+
+    @_guard
+    def diff_base(self, path: str) -> dict[str, Any]:
+        return self._workbench.diff_base(path)
+
+    @_guard
+    def restore_base(self, path: str | None = None) -> dict[str, Any]:
+        with self._busy:
+            restored = self._workbench.restore_base(path)
+        self._rebase()
+        self._validation.request()
+        return restored
+
+    # ------------------------------------------------------------ crear proyectos
+    def _pick(self, types: tuple[str, ...]) -> str | None:
+        import webview
+
+        chosen = self._window.create_file_dialog(webview.FileDialog.OPEN, directory=str(self._workbench.root),
+                                                 file_types=types)
+        return str(chosen[0]) if chosen else None
+
+    @_guard
+    def pick_docx(self) -> dict[str, Any]:
+        path = self._pick(("Documento de Word (*.docx)", "Todos los archivos (*.*)"))
+        if path is None:
+            return {"path": None}
+        return {"path": path, "name": Path(path).name, "page": self._workbench.suggested_page(path),
+                "replaces": self._workbench.replaced_by(path)}
+
+    @_guard
+    def pick_rdf(self) -> dict[str, Any]:
+        path = self._pick(("Oracle Reports (*.rdf;*.RDF;*.xml)", "Todos los archivos (*.*)"))
+        return {"path": path, "name": Path(path).name if path else None}
+
+    @_guard
+    def new_from_docx(self, path: str, page: str = "", replace: bool = False) -> dict[str, Any]:
+        with self._busy:
+            created = self._workbench.new_from_docx(path, page, replace=replace)
+        if created.get("created"):
+            self._watch()
+        return created
+
+    @_guard
+    def new_from_rdf(self, path: str, page: str = "") -> dict[str, Any]:
+        with self._busy:
+            created = self._workbench.new_from_rdf(path, page)
+        if created.get("created"):
+            self._watch()
+        return created
+
+    # ------------------------------------------------------------ Windows
+    @_guard
+    def open_word(self) -> dict[str, Any]:
+        self._workbench.open_word()
+        return {}
+
+    @_guard
+    def open_folder(self) -> dict[str, Any]:
+        self._workbench.open_folder()
+        return {}
+
+    @_guard
+    def classic(self) -> dict[str, Any]:
+        """Abre la ventana anterior (Tkinter) para las herramientas que aún no están aquí."""
+
+        source = Path(__file__).resolve().parents[2]
+        executable = Path(sys.executable)
+        windowless = executable.with_name("pythonw.exe")
+        environment = dict(os.environ, PYTHONPATH=str(source) + os.pathsep + os.environ.get("PYTHONPATH", ""))
+        subprocess.Popen([str(windowless if windowless.exists() else executable), "-c",
+                          "from corporate_report_compiler.gui import main; raise SystemExit(main())"],
+                         env=environment, cwd=str(source.parent))
+        return {}
+
+
+def _work_area() -> tuple[int, int, int, int] | None:
+    """Área de trabajo del monitor principal (sin la barra de tareas), en píxeles lógicos."""
+
+    if sys.platform != "win32":
+        return None
+
+    class Rect(ctypes.Structure):
+        _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                    ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+    rect = Rect()
+    if not ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):   # SPI_GETWORKAREA
+        return None
+    try:
+        scale = ctypes.windll.shcore.GetScaleFactorForDevice(0) / 100 or 1
+    except (AttributeError, OSError):
+        scale = 1
+    if ctypes.windll.user32.IsProcessDPIAware():
+        return (round(rect.left / scale), round(rect.top / scale),
+                round((rect.right - rect.left) / scale), round((rect.bottom - rect.top) / scale))
+    return rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Abre la ventana acoplada al borde derecho de la pantalla, junto a Word."""
+
+    import webview
+
+    logging.basicConfig(filename=LOG_PATH, level=logging.INFO, encoding="utf-8",
+                        format="%(asctime)s %(levelname)s %(message)s")
+    api = Api()
+    area = _work_area() or (0, 0, 1366, 728)
+    width = min(PANEL_WIDTH, max(460, area[2] // 3))
+    window = webview.create_window(
+        TITLE, url=str(WEB_DIR / "index.html"), js_api=api, width=width, height=area[3],
+        x=area[0] + area[2] - width, y=area[1], min_size=(440, 520), text_select=True,
+        background_color="#F6F5F2",
+    )
+    api._attach(window)
+    window.events.closed += api._unwatch
+    webview.start(gui="edgechromium", debug="--debug" in (argv if argv is not None else sys.argv[1:]),
+                  private_mode=False, storage_path=str(Path(tempfile.gettempdir()) / "compilador-reportes-webview"))
+    return 0

@@ -1,0 +1,425 @@
+"""Lo que pide la ventana de trabajo, resuelto con las funciones del compilador.
+
+Aquí no se reimplementa ninguna regla: se valida y compila con ``validate_project`` /
+``compile_project``, se crean proyectos con ``import_docx`` / ``create_from_rdf``, se
+guardan versiones con ``versions`` y cada diagnóstico llega con su lugar en el Word
+(``source_map``). Todo devuelve diccionarios simples, listos para enviarse como JSON.
+Este módulo no depende de la ventana: se prueba sin abrirla.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+import os
+from pathlib import Path
+import re
+import time
+from typing import Any, Callable
+
+from ..apex_guide import PAGE_PLACEHOLDER, process_code
+from ..compiler import CompilationResult, compile_project, validate_project
+from ..diagnostics import Diagnostics
+from ..layout_compiler import is_layout_project
+from ..project import locate_project_inputs
+from ..source_map import describe_origin
+from ..versions import (
+    BASE_ID, VersionError, base_version, compare_version, list_versions, record_compilation, restore_from_base,
+    restore_version, save_base, save_version, text_diff, user_sql_files,
+)
+from ..workspace import (
+    default_projects_root, existing_page, files_to_replace, format_import, import_docx, workspace_outputs,
+)
+
+PROJECT_SUFFIX = ".report.json"
+PAGE_NUMBER = re.compile(r"0|[1-9][0-9]{0,5}")
+
+
+class ServiceError(Exception):
+    """Pedido que no se puede atender; el mensaje es para el usuario."""
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectRef:
+    id: str                    # carpeta del proyecto relativa a proyectos/, con «/»
+    folder: Path
+    report: Path               # generado/<nombre>.report.json
+    docx: Path | None
+
+    @property
+    def name(self) -> str:
+        return self.folder.name
+
+    @property
+    def generated(self) -> Path:
+        return self.report.parent
+
+
+def _skipped(relative: Path) -> bool:
+    return any(part.startswith(".") or part.casefold() == "_temporal" for part in relative.parts)
+
+
+def project_docx(report: Path) -> Path | None:
+    """El Word del proyecto, según su .report.json (con las mismas reglas de ruta del compilador)."""
+
+    _raw, template, _query = locate_project_inputs(report, Diagnostics())
+    return template
+
+
+def find_projects(root: Path) -> list[ProjectRef]:
+    """Proyectos de ``proyectos/``: cada ``<carpeta>/generado/<nombre>.report.json``."""
+
+    root = Path(root).resolve()
+    if not root.is_dir():
+        return []
+    found = []
+    for report in sorted(root.rglob("*" + PROJECT_SUFFIX)):
+        relative = report.relative_to(root)
+        if report.parent.name.casefold() != "generado" or _skipped(relative.parent):
+            continue
+        folder = report.parent.parent
+        found.append(ProjectRef(folder.relative_to(root).as_posix(), folder, report, project_docx(report)))
+    return found
+
+
+def editable_sql(project: ProjectRef) -> list[Path]:
+    """SQL que escribe el usuario: las consultas y las fórmulas de Reports (no los generados)."""
+
+    return user_sql_files(project.folder)
+
+
+def _stamp(moment: float | datetime | None) -> str | None:
+    if moment is None:
+        return None
+    value = moment if isinstance(moment, datetime) else datetime.fromtimestamp(moment)
+    return value.strftime("%d/%m/%Y %H:%M")
+
+
+def _version_dict(version) -> dict[str, Any]:
+    return {"id": version.id, "label": version.label, "reason": version.reason, "note": version.note,
+            "valid": version.valid, "description": version.describe()}
+
+
+def diagnostics_payload(result: CompilationResult, project: ProjectRef | None = None) -> dict[str, Any]:
+    """Los diagnósticos para la ventana, cada uno con su lugar en palabras y su archivo SQL si lo tiene."""
+
+    data = result.diagnostics.to_dict(origins=True)
+    fixes = {(issue.get("code"), issue.get("message"), issue.get("location")): issue
+             for issue in result.diagnostics.marker_issues if issue.get("fix")}
+    items = []
+    for item in data["diagnostics"]:
+        origin = item.get("origin")
+        entry = dict(item, where=describe_origin(origin))
+        issue = fixes.get((item.get("code"), item.get("message"), item.get("location")))
+        if issue is not None:                       # corrección inequívoca del marcador (como la copia de revisión)
+            entry.update(written=issue["written"], fix=issue["fix"])
+        file = (origin or {}).get("file")
+        location = str(item.get("location") or "")
+        if not file and location.casefold().endswith(".sql"):
+            file = location                         # diagnóstico de una consulta sin origen: su archivo
+            entry["where"] = describe_origin({"file": file})
+        if file and project is not None:
+            path = Path(file)
+            path = path if path.is_absolute() else project.generated / path
+            try:
+                entry["file"] = path.resolve().relative_to(project.generated.resolve()).as_posix()
+            except ValueError:
+                pass
+        items.append(entry)
+    return {"valid": data["valid"], "errors": data["errors"], "warnings": data["warnings"],
+            "items": items, "kind": result.kind}
+
+
+class Workbench:
+    """Estado de la ventana: la carpeta de proyectos y el proyecto abierto."""
+
+    def __init__(self, root: Path | None = None) -> None:
+        self.root = Path(root or default_projects_root()).resolve()
+        self.current: ProjectRef | None = None
+
+    # ------------------------------------------------------------ biblioteca
+    def library(self) -> dict[str, Any]:
+        projects = []
+        for project in find_projects(self.root):
+            versions = list_versions(project.folder)
+            valid = next((version for version in versions if version.valid), None)
+            sources = [path for path in [project.docx, project.report, *editable_sql(project)]
+                       if path is not None and path.exists()]
+            modified = max((path.stat().st_mtime for path in sources), default=None)
+            if valid is None:
+                state, text = "new", "Sin compilación válida guardada"
+            elif modified is not None and modified > valid.created.timestamp() + 1:
+                state, text = "changed", f"Cambios desde la versión válida del {_stamp(valid.created)}"
+            else:
+                state, text = "valid", f"Compilado sin errores el {_stamp(valid.created)}"
+            projects.append({
+                "id": project.id, "name": project.name, "group": str(Path(project.id).parent.as_posix()),
+                "mode": "layout" if is_layout_project(project.report) else "simple",
+                "state": state, "state_text": text, "modified": _stamp(modified),
+                "modified_ts": modified or 0, "has_word": project.docx is not None and project.docx.exists(),
+            })
+        return {"root": str(self.root), "projects": projects}
+
+    def _project(self, project_id: str) -> ProjectRef:
+        project = next((item for item in find_projects(self.root) if item.id == project_id), None)
+        if project is None:
+            raise ServiceError(f"No existe el proyecto «{project_id}» en {self.root}.")
+        return project
+
+    def _require(self) -> ProjectRef:
+        if self.current is None:
+            raise ServiceError("Abra un proyecto primero.")
+        return self.current
+
+    # ------------------------------------------------------------ proyecto
+    def open(self, project_id: str) -> dict[str, Any]:
+        self.current = self._project(project_id)
+        return self.details()
+
+    def details(self) -> dict[str, Any]:
+        project = self._require()
+        return {
+            "id": project.id, "name": project.name, "folder": str(project.folder),
+            "mode": "layout" if is_layout_project(project.report) else "simple",
+            "docx": str(project.docx) if project.docx else None,
+            "docx_name": project.docx.name if project.docx else None,
+            "sql": [self._sql_entry(project, path) for path in editable_sql(project)],
+            "versions": self.versions()["versions"],
+            "base": self.base()["base"],
+        }
+
+    @staticmethod
+    def _sql_entry(project: ProjectRef, path: Path) -> dict[str, Any]:
+        relative = path.relative_to(project.generated).as_posix()
+        return {"path": relative, "name": path.name, "formula": "/" in relative}
+
+    def watched_files(self) -> list[Path]:
+        """Lo que escribe el usuario: el Word, el .report.json y sus SQL (no los generados)."""
+
+        if self.current is None:
+            return []
+        project = self.current
+        return [path for path in [project.docx, project.report, *editable_sql(project)] if path is not None]
+
+    def validate(self, project: ProjectRef | None = None) -> dict[str, Any]:
+        project = project or self._require()
+        started = time.perf_counter()
+        result = validate_project(project.report, strict=True)
+        payload = diagnostics_payload(result, project)
+        payload["elapsed"] = round(time.perf_counter() - started, 2)
+        payload["at"] = datetime.now().strftime("%H:%M:%S")
+        payload["process"] = bool(process_code(result))
+        payload["project"] = project.id
+        return payload
+
+    def compile(self) -> dict[str, Any]:
+        project = self._require()
+        output, process_directory = workspace_outputs(project.report)
+        started = time.perf_counter()
+        result = compile_project(project.report, output, strict=True, process_directory=process_directory)
+        version, warning = record_compilation(result)
+        payload = diagnostics_payload(result, project)
+        payload.update(
+            elapsed=round(time.perf_counter() - started, 2), at=datetime.now().strftime("%H:%M:%S"),
+            compiled=result.valid and bool(result.artifacts),
+            artifacts=[_relative_to(project.folder, path) for path in result.artifacts],
+            version=_version_dict(version) if version is not None else None, version_warning=warning,
+            process=bool(process_code(result)), project=project.id,
+        )
+        return payload
+
+    def process_text(self) -> str:
+        """El bloque PL/SQL del proceso APEX (se genera en memoria, como «Copiar código APEX»)."""
+
+        project = self._require()
+        code = process_code(validate_project(project.report, strict=True))
+        if not code:
+            raise ServiceError("El proyecto tiene errores: corríjalos para obtener el proceso APEX.")
+        return code
+
+    # ------------------------------------------------------------ SQL
+    def _sql_path(self, relative: str) -> Path:
+        project = self._require()
+        path = (project.generated / relative).resolve()
+        allowed = {item.resolve() for item in editable_sql(project)}
+        if path not in allowed:
+            raise ServiceError(f"«{relative}» no es un SQL editable de este proyecto.")
+        return path
+
+    def read_sql(self, relative: str) -> dict[str, Any]:
+        path = self._sql_path(relative)
+        raw = path.read_bytes()
+        text = raw.decode("utf-8-sig", errors="replace")
+        # El sello va como texto: en JavaScript un entero de 19 cifras pierde precisión.
+        return {"path": relative, "text": text.replace("\r\n", "\n"), "stamp": str(path.stat().st_mtime_ns),
+                "crlf": b"\r\n" in raw}
+
+    def save_sql(self, relative: str, text: str, stamp: str | int | None = None, *,
+                 force: bool = False) -> dict[str, Any]:
+        """Guarda un SQL editado en la ventana. Si otro programa lo cambió desde que se leyó, avisa."""
+
+        path = self._sql_path(relative)
+        current = path.stat().st_mtime_ns
+        if stamp is not None and str(current) != str(stamp) and not force:
+            return {"conflict": True, "path": relative,
+                    "message": f"{path.name} cambió fuera de esta ventana desde que lo abrió."}
+        raw = path.read_bytes()
+        newline = "\r\n" if b"\r\n" in raw else "\n"
+        content = text.replace("\r\n", "\n")
+        if newline != "\n":
+            content = content.replace("\n", newline)
+        temporary = path.with_name(f".{path.name}.guardando")
+        try:
+            temporary.write_bytes(content.encode("utf-8"))
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+        return {"conflict": False, "path": relative, "stamp": str(path.stat().st_mtime_ns)}
+
+    # ------------------------------------------------------------ versiones
+    def versions(self) -> dict[str, Any]:
+        project = self._require()
+        return {"versions": [_version_dict(version) for version in list_versions(project.folder)]}
+
+    def save_version(self, note: str = "") -> dict[str, Any]:
+        project = self._require()
+        try:
+            version = save_version(project.folder, "guardada a mano", note=note.strip())
+        except VersionError as exc:
+            raise ServiceError(str(exc)) from exc
+        return {"version": _version_dict(version) if version else None, **self.versions()}
+
+    def compare(self, version_id: str) -> dict[str, Any]:
+        project = self._require()
+        changes = compare_version(project.folder, version_id)
+        return {"changes": [{"path": change.path, "status": change.status, "generated": change.generated}
+                            for change in changes]}
+
+    def diff(self, version_id: str, relative: str) -> dict[str, Any]:
+        project = self._require()
+        return {"path": relative, "diff": text_diff(project.folder, version_id, relative)}
+
+    def restore(self, version_id: str) -> dict[str, Any]:
+        project = self._require()
+        result = restore_version(project.folder, version_id)
+        if result.error:
+            raise ServiceError(result.error)
+        return {"written": result.written, "removed": result.removed,
+                "saved": _version_dict(result.saved) if result.saved else None,
+                "restored": _version_dict(result.version), **self.versions()}
+
+    # ------------------------------------------------------------ versión base del SQL
+    @staticmethod
+    def _in_project(relative: str) -> str:
+        """Ruta de un SQL relativa a generado/ (la de la ventana) -> relativa a la carpeta del proyecto."""
+
+        return f"generado/{relative}"
+
+    def base(self) -> dict[str, Any]:
+        project = self._require()
+        base = base_version(project.folder)
+        if base is None:
+            return {"base": None}
+        prefix = "generado/"
+        return {"base": {**_version_dict(base), "files": [path.removeprefix(prefix) for path in base.files]}}
+
+    def fix_base(self) -> dict[str, Any]:
+        """Para proyectos migrados antes de existir la versión base: el SQL actual pasa a serlo."""
+
+        project = self._require()
+        try:
+            save_base(project.folder, "SQL fijado como base desde la ventana")
+        except VersionError as exc:
+            raise ServiceError(str(exc)) from exc
+        return self.base()
+
+    def compare_base(self) -> dict[str, Any]:
+        return self.compare(BASE_ID)
+
+    def diff_base(self, relative: str) -> dict[str, Any]:
+        if relative not in self._base_files():
+            raise ServiceError(f"La versión base no tiene {relative}.")
+        return self.diff(BASE_ID, self._in_project(relative))
+
+    def _base_files(self) -> list[str]:
+        base = self.base()["base"]
+        return base["files"] if base else []
+
+    def restore_base(self, relative: str | None = None) -> dict[str, Any]:
+        """Vuelve un SQL (o todo el SQL) a la versión base; antes guarda una versión."""
+
+        project = self._require()
+        files = None if relative is None else [self._in_project(relative)]
+        result = restore_from_base(project.folder, files)
+        if result.error:
+            raise ServiceError(result.error)
+        return {"written": [path.removeprefix("generado/") for path in result.written],
+                "saved": _version_dict(result.saved) if result.saved else None, **self.versions()}
+
+    # ------------------------------------------------------------ crear proyectos
+    @staticmethod
+    def _page(page: str) -> str:
+        page = (page or "").strip().upper() or PAGE_PLACEHOLDER
+        if page != PAGE_PLACEHOLDER and not PAGE_NUMBER.fullmatch(page):
+            raise ServiceError("El número de página debe ser numérico (por ejemplo 42) o XX.")
+        return page
+
+    def suggested_page(self, docx: str) -> str:
+        return existing_page(Path(docx), self.root) or ""
+
+    def replaced_by(self, docx: str) -> list[str]:
+        """Archivos de un proyecto existente que reemplazaría cargar este Word."""
+
+        return [_relative_to(self.root, path) for path in files_to_replace(Path(docx), self.root)]
+
+    def new_from_docx(self, docx: str, page: str = "", *, replace: bool = False) -> dict[str, Any]:
+        page = self._page(page)
+        result = import_docx(Path(docx), projects_root=self.root, page=page, replace=replace)
+        data = result.diagnostics.to_dict(origins=True)
+        items = [dict(item, where=describe_origin(item.get("origin"))) for item in data["diagnostics"]]
+        created = bool(result.written) and result.paths is not None
+        payload: dict[str, Any] = {"created": created, "items": items, "errors": data["errors"],
+                                   "summary": format_import(result, page) if created else ""}
+        if created:
+            payload["project"] = self.open(result.paths.project_dir.resolve().relative_to(self.root).as_posix())
+        return payload
+
+    def new_from_rdf(self, rdf: str, page: str = "") -> dict[str, Any]:
+        from ..studio import create_from_rdf
+
+        page = self._page(page)
+        source = Path(rdf)
+        target = self.root / source.stem.removesuffix(".reports")
+        if target.exists():
+            raise ServiceError(f"Ya existe el proyecto «{target.name}». Ábralo desde la biblioteca.")
+        try:
+            created = create_from_rdf(source, self.root, page=page)
+        except (ValueError, FileExistsError) as exc:
+            raise ServiceError(str(exc)) from exc
+        items = [dict(item, where=describe_origin(item.get("origin"))) for item in created.get("diagnostics", [])]
+        payload: dict[str, Any] = {"created": bool(created.get("project")), "items": items,
+                                   "findings": created.get("findings") or []}
+        if created.get("project"):
+            folder = Path(created["project"]).resolve().parent.parent
+            payload["project"] = self.open(folder.relative_to(self.root).as_posix())
+        return payload
+
+    # ------------------------------------------------------------ abrir en Windows
+    def open_word(self, opener: Callable[[str], Any] | None = None) -> None:
+        project = self._require()
+        if project.docx is None or not project.docx.exists():
+            raise ServiceError("El proyecto no tiene su Word en la carpeta.")
+        (opener or os.startfile)(str(project.docx))
+
+    def open_folder(self, opener: Callable[[str], Any] | None = None) -> None:
+        (opener or os.startfile)(str(self._require().folder))
+
+
+def _relative_to(base: Path, path: Path) -> str:
+    try:
+        return Path(path).resolve().relative_to(Path(base).resolve()).as_posix()
+    except ValueError:
+        return str(path)
+
+
+__all__ = ["ProjectRef", "ServiceError", "Workbench", "diagnostics_payload", "editable_sql", "find_projects"]

@@ -1,0 +1,32 @@
+@echo off
+rem Descarga y prepara en vendor\wheels las dependencias del compilador
+rem (python-docx, pywebview y las suyas) para instalarlo en equipos sin conexion.
+rem Ejecutelo una vez en un equipo con Internet y con la misma version de Python
+rem (3.12 o superior, 64 bits) que tendran los demas; luego copie la carpeta del
+rem compilador completa, con vendor\wheels. «Abrir compilador.bat» la usa sola.
+setlocal
+cd /d "%~dp0.."
+
+set "BASE_PY="
+py -3 -c "import sys; sys.exit(sys.version_info < (3, 12))" >nul 2>&1
+if not errorlevel 1 set "BASE_PY=py -3"
+if not defined BASE_PY (
+    python -c "import sys; sys.exit(sys.version_info < (3, 12))" >nul 2>&1
+    if not errorlevel 1 set "BASE_PY=python"
+)
+if not defined BASE_PY (
+    echo No se encontro Python 3.12 o superior.
+    pause
+    exit /b 1
+)
+
+%BASE_PY% -m pip wheel --disable-pip-version-check -r requirements.txt -w vendor\wheels
+if errorlevel 1 (
+    echo.
+    echo No se pudieron preparar las dependencias. Revise la conexion a Internet.
+    pause
+    exit /b 1
+)
+echo.
+echo Listo: dependencias en vendor\wheels.
+pause

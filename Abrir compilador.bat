@@ -1,13 +1,14 @@
 @echo off
 rem Abre el Compilador de reportes APEX desde la carpeta donde se encuentre.
-rem La primera vez en un equipo nuevo crea .venv e instala python-docx.
+rem La primera vez en un equipo nuevo crea .venv e instala python-docx y pywebview.
+rem Si existe vendor\wheels (tools\preparar_dependencias.bat), se instala sin conexion.
 setlocal
 cd /d "%~dp0"
 
 set "VENV_PY=.venv\Scripts\python.exe"
 set "VENV_PYW=.venv\Scripts\pythonw.exe"
 
-"%VENV_PY%" -c "import sys, docx, tkinter; sys.exit(sys.version_info < (3, 12))" >nul 2>&1
+"%VENV_PY%" -c "import sys, docx, tkinter, webview; sys.exit(sys.version_info < (3, 12))" >nul 2>&1
 if not errorlevel 1 goto run
 
 echo Preparando el compilador en este equipo (solo la primera vez)...
@@ -22,11 +23,15 @@ if not defined BASE_PY goto nopython
 
 %BASE_PY% -m venv --clear .venv
 if errorlevel 1 goto failed
-"%VENV_PY%" -m pip install --disable-pip-version-check --quiet -r requirements.txt
+if exist "vendor\wheels\" (
+    "%VENV_PY%" -m pip install --disable-pip-version-check --quiet --no-index --find-links vendor\wheels -r requirements.txt
+) else (
+    "%VENV_PY%" -m pip install --disable-pip-version-check --quiet -r requirements.txt
+)
 if errorlevel 1 goto failed
 
 :run
-start "" "%VENV_PYW%" "%~dp0launch_gui.pyw"
+start "" "%VENV_PYW%" "%~dp0launch_app.pyw"
 exit /b 0
 
 :nopython

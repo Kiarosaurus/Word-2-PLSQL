@@ -161,3 +161,28 @@ def build_source_map(layout: dict[str, Any], records: dict[int, tuple[Any, dict[
 
     walk(layout, "")
     return result
+
+
+PART_NAMES = {"body": "Cuerpo", "header": "Encabezado", "footer": "Pie de página"}
+
+
+def describe_origin(origin: dict[str, Any] | None) -> str:
+    """El origen en palabras, para mostrarlo al usuario: «Word · Cuerpo · tabla 2, fila 3, celda 1 · «Total»»."""
+
+    if not origin:
+        return ""
+    if origin.get("file"):
+        return f"SQL · {str(origin['file']).replace(chr(92), '/').rsplit('/', 1)[-1]}"
+    parts = ["Word", PART_NAMES.get(str(origin.get("part")), str(origin.get("part") or "documento"))]
+    place = []
+    if origin.get("table"):
+        place.append(f"tabla {origin['table']}")
+    if origin.get("row"):
+        place.append(f"fila {origin['row']}")
+    if origin.get("cell"):
+        place.append(f"celda {origin['cell']}")
+    if place:
+        parts.append(", ".join(place))
+    if origin.get("text"):
+        parts.append(f"«{origin['text']}»")
+    return " · ".join(parts)

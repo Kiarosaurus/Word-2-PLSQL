@@ -20,6 +20,11 @@ recientes, pero nunca se borra la última válida.
 Los archivos generados (layout.json, validation.json, template.json, apex_process.sql
 y el package) se guardan con la versión, pero no cuentan para decidir si el
 proyecto cambió: se rehacen al compilar.
+
+Aparte está la *versión base* (``.versiones/base``): el SQL tal como salió de la
+migración desde Oracle Reports (consultas q_*.sql y fórmulas de codigo_reports).
+Se guarda una sola vez, no rota con las otras y nunca se reemplaza: sirve para
+comparar lo modificado y volver a lo migrado, archivo por archivo.
 """
 
 from __future__ import annotations
@@ -43,6 +48,7 @@ GENERATED_DIRNAME = "generado"
 FILES_DIRNAME = "archivos"
 METADATA_NAME = "version.json"
 MAX_VERSIONS = 3
+BASE_ID = "base"                           # .versiones/base: el SQL migrado, intacto
 GENERATED_NAMES = {"layout.json", "validation.json", "template.json"}
 TEXT_SUFFIXES = {".sql", ".json", ".txt", ".xml", ".md", ".csv"}
 
@@ -124,6 +130,22 @@ def project_files(folder: Path) -> list[Path]:
                   if path.is_file() and not _ignored(path.relative_to(folder)))
 
 
+def user_sql_files(folder: Path) -> list[Path]:
+    """SQL que escribe el usuario en generado/: consultas y fórmulas de Reports (no los generados).
+
+    Primero los de generado/ (q_*.sql antes que los demás), después los de subcarpetas.
+    """
+
+    folder = Path(folder)
+    generated = folder / GENERATED_DIRNAME
+    if not generated.is_dir():
+        return []
+    files = [path for path in generated.rglob("*.sql")
+             if not _ignored(path.relative_to(folder)) and not is_generated(path)]
+    return sorted(files, key=lambda path: (len(path.relative_to(generated).parts),
+                                           not path.name.casefold().startswith("q_"), path.name.casefold()))
+
+
 def is_generated(path: Path) -> bool:
     """Archivo que el compilador rehace: no cuenta para saber si el proyecto cambió."""
 
@@ -188,7 +210,8 @@ def list_versions(project: Path) -> list[Version]:
     if directory is None or not directory.is_dir():
         return []
     found = [version for path in directory.iterdir()
-             if path.is_dir() and not path.name.startswith(".") and (version := _read_version(path)) is not None]
+             if path.is_dir() and not path.name.startswith(".") and path.name != BASE_ID
+             and (version := _read_version(path)) is not None]
     return sorted(found, key=lambda version: (version.created, version.id), reverse=True)
 
 
@@ -316,7 +339,89 @@ def record_compilation(result) -> tuple[Version | None, str | None]:
 
 
 def find_version(project: Path, version_id: str) -> Version | None:
+    if version_id == BASE_ID:
+        return base_version(project)
     return next((version for version in list_versions(project) if version.id == version_id), None)
+
+
+# ------------------------------------------------------------------ versión base del SQL migrado
+def base_version(project: Path) -> Version | None:
+    """La versión base del SQL (la migración), o None si el proyecto no la tiene."""
+
+    folder = project_folder(project)
+    path = _versions_dir(folder) / BASE_ID if folder is not None else None
+    return _read_version(path) if path is not None and path.is_dir() else None
+
+
+def save_base(project: Path, reason: str, *, now: datetime | None = None) -> Version:
+    """Guarda el SQL actual como versión base. Solo una vez: si ya existe, no se reemplaza."""
+
+    folder = project_folder(project)
+    if folder is None:
+        raise VersionError("No es un proyecto de proyectos/<nombre>/ (falta su carpeta generado).")
+    if base_version(folder) is not None:
+        raise VersionError("El proyecto ya tiene su versión base; no se reemplaza.")
+    files = user_sql_files(folder)
+    if not files:
+        raise VersionError("El proyecto no tiene SQL para guardar como versión base.")
+    directory = _versions_dir(folder)
+    final = directory / BASE_ID
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix=".nueva-", dir=directory))
+        try:
+            for path in files:
+                target = staging / FILES_DIRNAME / path.relative_to(folder)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, target)
+            version = Version(id=BASE_ID, path=final, created=(now or datetime.now()).replace(microsecond=0),
+                              reason=reason, fingerprint=fingerprint(folder, files),
+                              files=tuple(_relative(folder, path) for path in files))
+            _write_metadata(staging, version, files, folder)
+            os.rename(staging, final)                    # falla si otra ventana la creó a la vez
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+    except OSError as exc:
+        raise VersionError(f"No se pudo guardar la versión base en {final}: {exc}") from exc
+    return version
+
+
+def restore_from_base(project: Path, files: Iterable[str] | None = None) -> RestoreResult:
+    """Vuelve SQL a como están en la versión base (todos, o los indicados con su ruta en el proyecto).
+
+    Antes guarda una versión del proyecto. Los SQL nuevos que la base no tiene no se tocan.
+    """
+
+    result = RestoreResult()
+    folder = project_folder(project)
+    base = base_version(project) if folder is not None else None
+    if folder is None or base is None:
+        result.error = "El proyecto no tiene versión base."
+        return result
+    result.version = base
+    wanted = list(base.files) if files is None else [relative for relative in files]
+    outside = [relative for relative in wanted if relative not in base.files]
+    if outside:
+        result.error = "La versión base no tiene " + ", ".join(outside) + "."
+        return result
+    changing = [relative for relative in wanted
+                if not (folder / Path(relative)).is_file()
+                or _digest(folder / Path(relative)) != _digest(base.file(relative))]
+    if not changing:
+        return result
+    busy = locked_files([folder / Path(relative) for relative in changing])
+    if busy:
+        result.error = ("Cierre estos archivos y vuelva a intentar: "
+                        + ", ".join(_relative(folder, path) for path in busy) + ".")
+        return result
+    names = ", ".join(Path(relative).name for relative in changing[:3]) + ("…" if len(changing) > 3 else "")
+    try:
+        result.saved = save_version(folder, f"antes de volver a la versión base: {names}")
+        _apply(folder, replace(base, files=tuple(changing)), [], result)
+    except (OSError, VersionError) as exc:
+        result.error = f"No se pudo volver a la versión base: {exc}."
+    return result
 
 
 def update_note(project: Path, version_id: str, note: str) -> Version | None:
@@ -362,6 +467,8 @@ def _restorable_removal(relative: str, path: Path) -> bool:
 def restore_version(project: Path, version_id: str) -> RestoreResult:
     """Vuelve el proyecto a una versión. Antes guarda el estado actual como otra versión."""
 
+    if version_id == BASE_ID:
+        return restore_from_base(project)
     result = RestoreResult()
     folder = project_folder(project)
     version = find_version(project, version_id) if folder is not None else None
@@ -432,7 +539,8 @@ def compare_version(project: Path, version_id: str) -> list[FileChange]:
     version = find_version(project, version_id) if folder is not None else None
     if folder is None or version is None:
         return []
-    current = {_relative(folder, path): path for path in project_files(folder)}
+    scope = user_sql_files(folder) if version.id == BASE_ID else project_files(folder)
+    current = {_relative(folder, path): path for path in scope}
     changes = []
     for relative in sorted(set(current) | set(version.files)):
         stored = version.file(relative)
@@ -483,5 +591,6 @@ def text_diff(project: Path, version_id: str, relative: str) -> str:
         return ""
     before = _readable_lines(version.file(relative)) if relative in version.files else []
     after = _readable_lines(folder / Path(relative))
-    return "\n".join(difflib.unified_diff(before, after, fromfile=f"versión {version.label}/{relative}",
+    source = "versión base" if version.id == BASE_ID else f"versión {version.label}"
+    return "\n".join(difflib.unified_diff(before, after, fromfile=f"{source}/{relative}",
                                           tofile=f"actual/{relative}", lineterm=""))

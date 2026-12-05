@@ -114,7 +114,7 @@ Usuario | Ajustar SQL y proyecto, validar y compilar | apex_process.sql aparece 
 
 ### 3.1 Forma rápida: acceso directo
 
-En la carpeta raíz del proyecto haga doble clic en **Compilador de reportes APEX** (acceso directo) o en **Abrir compilador.bat**. La primera vez en un equipo nuevo, el lanzador crea la carpeta `.venv` e instala `python-docx` (requiere Python 3.12 o superior y conexión a Internet); las siguientes veces abre la interfaz directamente.
+En la carpeta raíz del proyecto haga doble clic en **Compilador de reportes APEX** (acceso directo) o en **Abrir compilador.bat**. La primera vez en un equipo nuevo, el lanzador crea la carpeta `.venv` e instala `python-docx` y `pywebview` (requiere Python 3.12 o superior y conexión a Internet); las siguientes veces abre la ventana de trabajo directamente (sección 3.3). En equipos sin conexión: en un equipo con Internet ejecute una vez `tools\preparar_dependencias.bat`, que deja las dependencias en `vendor\wheels`, y copie la carpeta completa; el lanzador las instala desde ahí sin usar la red.
 
 El acceso directo funciona aunque la carpeta se mueva, se renombre o se entregue comprimida a otra persona: no guarda ninguna ruta absoluta. Abre PowerShell de Windows, que localiza la carpeta del propio acceso directo y ejecuta **Abrir compilador.bat** que está a su lado. Si una política corporativa bloquea PowerShell, use directamente **Abrir compilador.bat**. El acceso directo debe permanecer en la carpeta raíz junto a ese archivo: no lo copie al Escritorio y extraiga el ZIP antes de abrirlo. Para regenerar el acceso directo:
 
@@ -131,7 +131,7 @@ Instalación inicial en PowerShell, desde la raíz del proyecto:
 py -3.13 -m venv .venv                 # 1. crea el entorno virtual
 .\.venv\Scripts\Activate.ps1           # 2. lo activa en esta ventana
 python -m pip install --upgrade pip    # 3. actualiza pip
-python -m pip install -e .             # 4. instala el compilador y python-docx
+python -m pip install -e .             # 4. instala el compilador, python-docx y pywebview
 ```
 
 Si PowerShell bloquea `Activate.ps1` por la directiva de ejecución, use `Set-ExecutionPolicy -Scope Process Bypass` en esa ventana o invoque directamente `.\.venv\Scripts\apex-report-compiler.exe`.
@@ -142,13 +142,36 @@ Para confirmar la instalación:
 apex-report-compiler --version         # debe imprimir: apex-report-compiler 1.0.0
 ```
 
-La interfaz gráfica también puede abrirse con:
+La ventana de trabajo y la ventana clásica también pueden abrirse con:
 
 ```
-apex-report-compiler-gui
+apex-report-compiler-app               # ventana de trabajo, junto a Word
+apex-report-compiler-gui               # ventana clásica
 ```
 
-### 3.3 Qué ofrece la interfaz gráfica
+### 3.3 La ventana de trabajo junto a Word
+
+La ventana se abre acoplada al borde derecho de la pantalla, para trabajar con Word abierto a su lado todo el tiempo: no hace falta cerrar ni volver a abrir Word. Funciona sin red (usa el WebView2 de Windows) y no se conecta a ninguna base de datos.
+
+- **Proyectos.** Lista los proyectos de `proyectos\` con su estado: compilado sin errores, cambios desde la última compilación válida, o sin compilar. Desde aquí se crean proyectos desde un Word o desde Oracle Reports.
+- **Validación al guardar.** Con un proyecto abierto, la ventana vigila su Word, su `.report.json` y sus SQL. Cada vez que guarda el Word (Ctrl+S) o un SQL, valida sola en segundo plano y muestra el resultado: no hay que pulsar «Actualizar Word» ni «Validar».
+- **Problemas.** Cada error indica dónde está: en el Word (cuerpo, encabezado o pie; tabla, fila y celda; y el texto del párrafo), o el archivo SQL, que se abre con un clic. Si el marcador tiene una corrección inequívoca, la muestra («en el Word cambie `{{SUM:X}}` por `{{COLUMN:X}}`»). «Copiar el texto» copia el párrafo para buscarlo en Word con Ctrl+B.
+- **SQL.** Editor de las consultas `q_*.sql` y de las fórmulas de Reports, con colores de sintaxis (palabras reservadas, funciones, textos, `:parámetros`, `@dblink`, comentarios). Ctrl+S guarda y valida. Si el archivo cambió fuera de la ventana, avisa antes de sobrescribirlo.
+- **Versiones.** Lista las versiones del proyecto (sección 2.2), permite guardar una con nota, ver qué cambió (el Word se compara por su texto) y restaurarla.
+- **Compilar.** Genera los archivos, guarda la versión válida y deja a mano «Copiar el proceso APEX» y «Abrir la carpeta».
+
+Page Items, esquemas y DB links de tablas y funciones, y los archivos temporales se administran todavía en la **ventana clásica**, que se abre desde la ventana de trabajo («Abrir la ventana clásica»).
+
+#### Versión base del SQL migrado
+
+Al crear un proyecto desde Oracle Reports, el SQL migrado (consultas y fórmulas) se guarda también como **versión base** en `proyectos\<nombre>\.versiones\base\`. Es una copia permanente: no cuenta entre las 3 versiones, no se borra y no se reemplaza, ni siquiera al volver a cargar el Word. Sobre ella se graban las modificaciones del SQL, y en cualquier momento se puede:
+
+- **Comparar con la base** un archivo, o ver todos los SQL que cambiaron desde la migración.
+- **Volver a la base** un archivo, o todo el SQL. Antes se guarda una versión del proyecto, así que también esto se puede deshacer. Los SQL que se agregaron después de la migración no se tocan.
+
+En proyectos migrados antes de existir la versión base, use «Fijar el SQL actual como versión base» (pestaña SQL o Versiones) con el SQL tal como salió de la migración. Desde la línea de comandos: `versiones --project <carpeta> --fijar-base`, `--comparar base` y `--restaurar base`.
+
+### 3.4 Qué ofrece la ventana clásica
 
 La creación desde Word/RDF, la actualización del Word, la validación y la compilación se ejecutan en segundo plano. La ventana muestra la operación y los segundos transcurridos; puede moverla o minimizarla mientras espera. Los controles se desactivan hasta recibir el resultado para impedir operaciones simultáneas sobre el mismo proyecto. Si la conversión de Oracle Reports falla o excede su límite, aparece el diagnóstico y los controles vuelven a habilitarse.
 

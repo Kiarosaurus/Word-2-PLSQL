@@ -1,0 +1,851 @@
+"use strict";
+
+// Ventana de trabajo del compilador. Toda la lógica de reportes vive en Python
+// (window.pywebview.api); aquí solo se muestra y se piden acciones.
+
+const $ = (id) => document.getElementById(id);
+
+function el(tag, attrs, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else if (key === "class") node.className = value;
+    else node.setAttribute(key, value === true ? "" : value);
+  }
+  for (const child of children.flat()) {
+    if (child === undefined || child === null || child === false) continue;
+    node.append(child instanceof Node ? child : String(child));
+  }
+  return node;
+}
+
+const state = {
+  projects: [],
+  project: null,          // detalles del proyecto abierto
+  validation: null,       // último resultado (validar o compilar)
+  validating: false,
+  failure: null,          // error al validar
+  compiled: null,         // último resultado de Compilar (hasta que cambie un archivo)
+  tab: "problems",
+  sql: { path: null, saved: "", stamp: null, outside: false },
+  open: new Set(),        // versiones con la lista de cambios desplegada
+};
+
+class UserError extends Error {}
+
+async function call(name, ...args) {
+  const result = await window.pywebview.api[name](...args);
+  if (result && result.error) throw new UserError(result.error);
+  return result;
+}
+
+async function run(action) {
+  try {
+    return await action();
+  } catch (error) {
+    await ask({ title: "No se pudo completar", body: [el("p", {}, error.message || String(error))],
+                buttons: [{ label: "Aceptar", value: true, primary: true }] });
+    return undefined;
+  }
+}
+
+// ------------------------------------------------------------------ diálogo, avisos y portapapeles
+let closeModal = null;
+
+function ask({ title, body = [], buttons, dismiss = true }) {
+  return new Promise((resolve) => {
+    $("modal-title").textContent = title;
+    $("modal-body").replaceChildren(...body);
+    const finish = (value) => {
+      $("modal").hidden = true;
+      closeModal = null;
+      resolve(value);
+    };
+    $("modal-buttons").replaceChildren(...(buttons || []).map((button) => el("button", {
+      class: [button.primary ? "primary" : "", button.danger ? "danger" : ""].join(" ").trim() || undefined,
+      onclick: () => finish(button.value),
+    }, button.label)));
+    closeModal = dismiss ? () => finish(null) : null;
+    $("modal").hidden = false;
+    const focus = $("modal-body").querySelector("input") || $("modal-buttons").querySelector(".primary");
+    if (focus) focus.focus();
+  });
+}
+
+function busy(title, text) {
+  ask({ title, body: [el("div", { class: "status" }, el("span", { class: "spinner" }), text)], buttons: [],
+        dismiss: false });
+  return () => { $("modal").hidden = true; closeModal = null; };
+}
+
+let toastTimer = null;
+function toast(text) {
+  $("toast").textContent = text;
+  $("toast").hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $("toast").hidden = true; }, 3200);
+}
+
+async function copyText(text, done = "Copiado.") {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const area = el("textarea", {}, text);
+    document.body.append(area);
+    area.select();
+    document.execCommand("copy");
+    area.remove();
+  }
+  toast(done);
+}
+
+const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
+const seconds = (value) => `${String(value).replace(".", ",")} s`;
+
+// ------------------------------------------------------------------ biblioteca
+async function showLibrary() {
+  if (!(await leaveSql())) return;
+  if (state.project) await call("close_project");
+  state.project = null;
+  $("project").hidden = true;
+  $("library").hidden = false;
+  const data = await call("library");
+  state.projects = data.projects;
+  $("root").textContent = data.root;
+  $("root").title = data.root;
+  renderLibrary();
+  $("filter").focus();
+}
+
+function renderLibrary() {
+  const query = $("filter").value.trim().toLowerCase();
+  const list = state.projects.filter((item) => !query || item.id.toLowerCase().includes(query));
+  const box = $("projects");
+  box.replaceChildren();
+  const last = localStorage.getItem("last");
+  const recent = !query && state.projects.find((item) => item.id === last);
+  if (recent) {
+    box.append(el("div", { class: "group-title" }, "Último abierto"), projectItem(recent));
+  }
+  if (!list.length) {
+    box.append(el("p", { class: "empty" }, state.projects.length ? "Ningún proyecto coincide." :
+      "Todavía no hay proyectos. Cree uno desde un Word o desde Oracle Reports."));
+    return;
+  }
+  const groups = new Map();
+  for (const item of list) {
+    const group = item.group === "." ? "" : item.group;
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push(item);
+  }
+  for (const [group, items] of [...groups].sort(([a], [b]) => (a === "" ? -1 : b === "" ? 1 : a.localeCompare(b)))) {
+    box.append(el("div", { class: "group-title" }, group || "Proyectos"));
+    for (const item of items.sort((a, b) => a.name.localeCompare(b.name, "es"))) box.append(projectItem(item));
+  }
+}
+
+function projectItem(item) {
+  return el("button", { class: "project-item", title: item.id, onclick: () => run(() => openProject(item.id)) },
+    el("span", { class: `dot ${item.state}` }),
+    el("span", { class: "name" }, item.name),
+    el("span", { class: "chip" }, item.mode === "layout" ? "PDF" : "Tabla"),
+    el("span", { class: "state" }, item.state_text + (item.modified ? ` · modificado el ${item.modified}` : "")
+      + (item.has_word ? "" : " · falta el Word")));
+}
+
+// ------------------------------------------------------------------ proyecto
+async function openProject(id) {
+  if (!(await leaveSql())) return;
+  enterProject(await call("open_project", id));
+}
+
+function enterProject(details) {
+  state.project = details;
+  state.validation = null;
+  state.failure = null;
+  state.compiled = null;
+  state.validating = true;
+  state.sql = { path: null, saved: "", stamp: null, outside: false };
+  state.open.clear();
+  localStorage.setItem("last", details.id);
+  $("library").hidden = true;
+  $("project").hidden = false;
+  $("p-name").textContent = details.name;
+  $("p-name").title = details.folder;
+  $("p-mode").textContent = details.mode === "layout" ? "PDF (layout)" : "Tabla (APEX_DATA_EXPORT)";
+  $("open-word").disabled = !details.docx;
+  $("sql-text").value = "";
+  fillSqlFiles();
+  renderStatus();
+  renderProblems();
+  renderVersions(details.versions);
+  renderProjectTab();
+  selectTab("problems");
+  run(() => call("validate"));
+}
+
+function selectTab(name) {
+  state.tab = name;
+  for (const button of document.querySelectorAll(".tabs button")) {
+    button.classList.toggle("active", button.dataset.tab === name);
+  }
+  for (const tab of ["problems", "sql", "versions", "project"]) $(`tab-${tab}`).hidden = tab !== name;
+  if (name === "sql" && !state.sql.path && state.project.sql.length) run(() => openSql(state.project.sql[0].path));
+}
+
+function renderStatus() {
+  const box = $("status");
+  box.className = "status";
+  const word = state.project && state.project.docx_name;
+  if (state.validating) {
+    box.replaceChildren(el("span", { class: "spinner" }), el("span", { class: "summary" }, "Validando…"),
+      el("span", { class: "detail" }, state.changed ? `cambió ${state.changed}` : ""));
+    return;
+  }
+  if (state.failure) {
+    box.classList.add("bad");
+    box.replaceChildren(el("span", { class: "summary" }, state.failure));
+    return;
+  }
+  const result = state.validation;
+  if (!result) {
+    box.replaceChildren(el("span", { class: "detail" }, "Sin validar todavía."));
+    return;
+  }
+  let summary;
+  if (result.errors) {
+    box.classList.add("bad");
+    summary = plural(result.errors, "error", "errores") +
+      (result.warnings ? ` · ${plural(result.warnings, "advertencia", "advertencias")}` : "");
+  } else if (result.warnings) {
+    box.classList.add("warn");
+    summary = `Sin errores · ${plural(result.warnings, "advertencia", "advertencias")}`;
+  } else {
+    box.classList.add("ok");
+    summary = "Sin errores";
+  }
+  box.replaceChildren(
+    el("span", { class: "summary" }, summary),
+    el("span", { class: "detail" }, `${result.compiled !== undefined ? "compilado" : "validado"} a las ${result.at}` +
+      ` (${seconds(result.elapsed)})` + (word ? ` · al guardar ${word} se vuelve a validar` : "")));
+}
+
+function issueCard(item) {
+  const error = item.severity === "ERROR";
+  const card = el("article", { class: `issue ${error ? "error" : "warning"}` },
+    el("div", { class: "head" }, el("span", { class: "sev" }, error ? "Error" : "Advertencia"), el("code", {}, item.code)),
+    el("p", { class: "msg" }, item.message));
+  if (item.fix) {
+    card.append(el("p", { class: "solution" }, el("b", {}, "Corrección: "), "en el Word cambie ",
+      el("span", { class: "mark" }, item.written), " por ", el("span", { class: "mark" }, item.fix), "."));
+  } else if (item.suggestion) {
+    card.append(el("p", { class: "solution" }, el("b", {}, "Solución: "), item.suggestion));
+  }
+  const where = el("div", { class: "where" });
+  if (item.file) {
+    where.append(el("button", { class: "link", onclick: () => run(() => openSql(item.file, true)) },
+      `Abrir ${item.file}`));
+  } else if (item.where) {
+    where.append(el("span", {}, item.where));
+  } else if (item.location) {
+    where.append(el("span", {}, item.location.split(/[\\/]/).pop()));
+  }
+  const text = item.origin && item.origin.text;
+  if (text && !item.fix) {
+    where.append(el("button", { class: "link", title: "Para buscarlo en Word con Ctrl+B",
+      onclick: () => copyText(text.replace(/\.\.\.$/, ""), "Texto copiado: búsquelo en Word con Ctrl+B.") },
+      "Copiar el texto"));
+  }
+  if (item.fix) {
+    where.append(el("button", { class: "link", onclick: () => copyText(item.written, "Marcador copiado: búsquelo en Word con Ctrl+B.") },
+      "Copiar el marcador"),
+      el("button", { class: "link", onclick: () => copyText(item.fix, "Corrección copiada.") }, "Copiar la corrección"));
+  }
+  if (where.childNodes.length) card.append(where);
+  return card;
+}
+
+function compiledNotice(result) {
+  if (!result.compiled) {
+    return el("div", { class: "notice bad" }, el("h3", {}, "No se compiló"),
+      "Corrija los errores de abajo y vuelva a compilar. No se generó una nueva salida.");
+  }
+  return el("div", { class: "notice ok" },
+    el("h3", {}, `Compilado sin errores (${seconds(result.elapsed)})`),
+    result.version ? el("div", {}, `Versión válida guardada: ${result.version.label}.`) : null,
+    result.version_warning ? el("div", {}, result.version_warning) : null,
+    el("div", {}, "Instale el package actualizado y el proceso en APEX."),
+    el("ul", {}, result.artifacts.map((path) => el("li", { class: "code" }, path))),
+    el("div", { class: "buttons" },
+      el("button", { onclick: () => run(copyProcess) }, "Copiar el proceso APEX"),
+      el("button", { onclick: () => run(() => call("open_folder")) }, "Abrir la carpeta")));
+}
+
+function renderProblems() {
+  const box = $("tab-problems");
+  box.replaceChildren();
+  const result = state.validation;
+  const count = $("count");
+  count.className = "count";
+  count.textContent = "";
+  if (state.compiled) box.append(compiledNotice(state.compiled));
+  if (!result) {
+    box.append(el("p", { class: "muted" }, state.failure || "Validando el proyecto…"));
+    return;
+  }
+  if (result.errors) { count.textContent = result.errors; count.classList.add("bad"); }
+  else if (result.warnings) { count.textContent = result.warnings; count.classList.add("warn"); }
+  if (!result.items.length) {
+    box.append(el("div", { class: "clean" }, el("strong", {}, "Sin problemas"),
+      "El Word y el SQL están listos para compilar."));
+  }
+  for (const item of result.items) box.append(issueCard(item));
+  renderSqlProblems();
+}
+
+function renderProjectTab() {
+  const project = state.project;
+  $("p-folder").textContent = project.folder;
+  $("p-docx").textContent = project.docx || "No se encontró el Word del proyecto.";
+}
+
+async function compileProject() {
+  if (!(await leaveSql())) return;
+  const button = $("compile");
+  button.disabled = true;
+  button.textContent = "Compilando…";
+  try {
+    const result = await call("compile");
+    state.compiled = result;
+    state.validation = result;
+    state.failure = null;
+    state.validating = false;
+    selectTab("problems");
+    renderStatus();
+    renderProblems();
+    renderVersions((await call("versions")).versions);
+  } finally {
+    button.disabled = false;
+    button.textContent = "Compilar";
+  }
+}
+
+async function copyProcess() {
+  const { text } = await call("process_text");
+  await copyText(text, "Proceso APEX copiado: péguelo en el proceso de la página.");
+}
+
+// ------------------------------------------------------------------ avisos desde Python
+window.app = {
+  receive(event) {
+    if (!state.project || (event.project && event.project !== state.project.id)) return;
+    if (event.type === "validating") {
+      state.validating = true;
+      renderStatus();
+    } else if (event.type === "validated") {
+      state.validating = false;
+      state.failure = null;
+      state.changed = null;
+      state.validation = event.result;
+      renderStatus();
+      renderProblems();
+    } else if (event.type === "changed") {
+      state.compiled = null;
+      state.changed = event.files.map((path) => path.split("/").pop()).join(", ");
+      if (state.sql.path && event.files.includes(state.sql.path)) sqlChangedOutside();
+      if (event.files.some((path) => path.endsWith(".sql"))) refreshSqlList();
+      renderStatus();
+    } else if (event.type === "error") {
+      state.validating = false;
+      state.failure = event.message;
+      renderStatus();
+      renderProblems();
+    }
+  },
+};
+
+// ------------------------------------------------------------------ colores del SQL
+const SQL_KEYWORDS = new Set(`select from where and or not in is null like between exists group by order having
+union all intersect minus distinct as on join inner left right full outer cross natural using case when then else
+end with connect start prior level rownum rowid asc desc nulls first last over partition into values insert update
+delete merge set create or replace function procedure package body begin declare return is if elsif loop for while
+exit cursor open fetch close commit rollback type table varchar2 varchar number date char integer pls_integer
+boolean default constant exception raise others sysdate systimestamp true false any some escape offset rows only
+cast within keep dense_rank range unbounded preceding following current row of nocopy out bulk collect forall
+pragma subtype record rowtype view index sequence dual`.split(/\s+/));
+const SQL_FUNCTIONS = new Set(`nvl nvl2 decode to_char to_date to_number trunc round substr instr length upper lower
+trim ltrim rtrim lpad rpad replace sum count avg min max coalesce greatest least abs mod floor ceil sign power sqrt
+add_months months_between last_day next_day extract listagg row_number rank lag lead initcap concat chr ascii
+regexp_replace regexp_substr regexp_like regexp_instr nullif translate to_timestamp numtodsinterval sys_context
+first_value last_value ratio_to_report stddev variance median`.split(/\s+/));
+const SQL_TOKEN = new RegExp([
+  /(--[^\n]*|\/\*[\s\S]*?(?:\*\/|$))/.source,        // 1 comentario
+  /('(?:[^']|'')*'?)/.source,                           // 2 texto
+  /("[^"\n]*"?)/.source,                               // 3 "identificador"
+  /(:[A-Za-z][\w$#]*)/.source,                         // 4 :parámetro / :COLUMNA de Reports
+  /(@[A-Za-z][\w$#.]*)/.source,                        // 5 @dblink
+  /(\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)/.source,          // 6 número
+  /([A-Za-z_][\w$#]*)/.source,                         // 7 palabra
+].join("|"), "g");
+
+function escapeHtml(text) {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function highlightSql(text) {
+  let html = "";
+  let last = 0;
+  for (const match of text.matchAll(SQL_TOKEN)) {
+    html += escapeHtml(text.slice(last, match.index));
+    last = match.index + match[0].length;
+    let kind = match[1] ? "c" : match[2] ? "s" : match[3] ? "q" : match[4] ? "b" : match[5] ? "l" : match[6] ? "n" : "";
+    if (match[7]) {
+      const word = match[7].toLowerCase();
+      if (SQL_FUNCTIONS.has(word) && /^\s*\(/.test(text.slice(last, last + 40))) kind = "f";
+      else if (SQL_KEYWORDS.has(word)) kind = "k";
+    }
+    html += kind ? `<span class="tk-${kind}">${escapeHtml(match[0])}</span>` : escapeHtml(match[0]);
+  }
+  return html + escapeHtml(text.slice(last)) + "\n";
+}
+
+let highlightFrame = 0;
+function updateHighlight(now = false) {
+  const paint = () => {
+    highlightFrame = 0;
+    $("highlight").innerHTML = highlightSql(sqlText().value);
+    syncScroll();
+  };
+  if (now) { cancelAnimationFrame(highlightFrame); paint(); }
+  else if (!highlightFrame) highlightFrame = requestAnimationFrame(paint);
+}
+
+function syncScroll() {
+  $("highlight").scrollTop = sqlText().scrollTop;
+  $("highlight").scrollLeft = sqlText().scrollLeft;
+  $("gutter").scrollTop = sqlText().scrollTop;
+}
+
+function diffView(diff, empty) {
+  const pre = el("pre", { class: "diff" });
+  for (const line of (diff || empty).split("\n")) {
+    const kind = line.startsWith("+++") || line.startsWith("---") || line.startsWith("@@") ? "meta"
+      : line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : "";
+    pre.append(kind ? el("span", { class: kind }, line) : line + "\n");
+  }
+  return pre;
+}
+
+// ------------------------------------------------------------------ SQL
+const sqlText = () => $("sql-text");
+const sqlDirty = () => state.sql.path !== null && sqlText().value !== state.sql.saved;
+
+function fillSqlFiles() {
+  const select = $("sql-file");
+  select.replaceChildren(...state.project.sql.map((file) =>
+    el("option", { value: file.path }, file.formula ? `Fórmula de Reports · ${file.name}` : file.name)));
+  if (!state.project.sql.length) select.append(el("option", { value: "" }, "El proyecto no tiene SQL editable"));
+  if (state.sql.path) select.value = state.sql.path;
+  updateSqlState();
+}
+
+async function refreshSqlList() {
+  const details = await call("details");
+  state.project.sql = details.sql;
+  fillSqlFiles();
+}
+
+async function openSql(path, show = false) {
+  if (path !== state.sql.path && !(await leaveSql())) {
+    $("sql-file").value = state.sql.path || "";
+    return;
+  }
+  const file = await call("read_sql", path);
+  state.sql = { path, saved: file.text, stamp: file.stamp, outside: false };
+  sqlText().value = file.text;
+  sqlText().scrollTop = 0;
+  sqlText().scrollLeft = 0;
+  $("sql-file").value = path;
+  updateGutter(true);
+  updateHighlight(true);
+  updateSqlState();
+  renderSqlProblems();
+  renderSqlBase();
+  if (show) selectTab("sql");
+}
+
+function updateSqlState() {
+  const label = $("sql-state");
+  const dirty = sqlDirty();
+  label.className = dirty ? "dirty" : "muted";
+  label.textContent = state.sql.outside ? "Cambió fuera de esta ventana" : dirty ? "Sin guardar" : "";
+  $("sql-save").disabled = !dirty;
+  $("sql-revert").disabled = !dirty && !state.sql.outside;
+}
+
+let gutterLines = 0;
+function updateGutter(force = false) {
+  const lines = sqlText().value.split("\n").length;
+  if (force || lines !== gutterLines) {
+    gutterLines = lines;
+    $("gutter").textContent = Array.from({ length: lines }, (_, index) => index + 1).join("\n");
+  }
+  syncScroll();
+}
+
+function renderSqlProblems() {
+  const box = $("sql-problems");
+  const items = (state.validation && state.validation.items || []).filter((item) => item.file && item.file === state.sql.path);
+  box.replaceChildren(...items.map(issueCard));
+}
+
+async function saveSql(force = false) {
+  if (!state.sql.path) return true;
+  const text = sqlText().value;
+  const saved = await call("save_sql", state.sql.path, text, state.sql.stamp, force);
+  if (saved.conflict) {
+    const choice = await ask({
+      title: "El archivo cambió",
+      body: [el("p", {}, saved.message), el("p", {}, "¿Guardar de todos modos lo que escribió aquí, o recargar el archivo?")],
+      buttons: [{ label: "Cancelar", value: null }, { label: "Recargar el archivo", value: "reload" },
+                { label: "Guardar lo mío", value: "force", primary: true }],
+    });
+    if (choice === "force") return saveSql(true);
+    if (choice === "reload") { await openSql(state.sql.path); }
+    return false;
+  }
+  state.sql.saved = text;
+  state.sql.stamp = saved.stamp;
+  state.sql.outside = false;
+  updateSqlState();
+  toast(`${state.sql.path.split("/").pop()} guardado. Validando…`);
+  return true;
+}
+
+async function sqlChangedOutside() {
+  if (!sqlDirty()) {
+    await openSql(state.sql.path);
+    toast(`${state.sql.path.split("/").pop()} cambió fuera de esta ventana: se recargó.`);
+  } else {
+    state.sql.outside = true;
+    updateSqlState();
+  }
+}
+
+// Antes de salir del archivo (o del proyecto): guardar o descartar lo no guardado.
+async function leaveSql() {
+  if (!sqlDirty()) return true;
+  const choice = await ask({
+    title: "Cambios sin guardar",
+    body: [el("p", {}, `Hay cambios sin guardar en ${state.sql.path}.`)],
+    buttons: [{ label: "Cancelar", value: null }, { label: "Descartar", value: "discard", danger: true },
+              { label: "Guardar", value: "save", primary: true }],
+  });
+  if (choice === "save") return saveSql();
+  if (choice === "discard") {
+    sqlText().value = state.sql.saved;
+    updateGutter(true);
+    updateHighlight(true);
+    updateSqlState();
+    return true;
+  }
+  return false;
+}
+
+// ------------------------------------------------------------------ versión base del SQL
+function renderSqlBase() {
+  const box = $("sql-base");
+  const base = state.project && state.project.base;
+  const path = state.sql.path;
+  if (!path) { box.replaceChildren(); return; }
+  if (!base) {
+    box.replaceChildren(el("span", { class: "label" }, "Este proyecto no tiene versión base del SQL."),
+      el("button", { onclick: () => run(fixBase) }, "Fijar el SQL actual como versión base"));
+    return;
+  }
+  if (!base.files.includes(path)) {
+    box.replaceChildren(el("span", { class: "label" }, "Este archivo no está en la versión base: se agregó después."));
+    return;
+  }
+  box.replaceChildren(
+    el("span", { class: "label", title: base.reason }, el("b", {}, "Versión base: "), `${base.reason} · ${base.label}`),
+    el("button", { onclick: () => run(() => compareWithBase(path)) }, "Comparar con la base"),
+    el("button", { onclick: () => run(() => backToBase(path)) }, "Volver a la base"));
+}
+
+async function fixBase() {
+  const choice = await ask({ title: "Fijar la versión base",
+    body: [el("p", {}, "El SQL actual del proyecto (consultas y fórmulas) quedará como versión base: una copia " +
+             "permanente que no se borra ni se reemplaza, para comparar o volver a ella."),
+           el("p", {}, "Hágalo con el SQL tal como salió de la migración, antes de modificarlo.")],
+    buttons: [{ label: "Cancelar", value: null }, { label: "Fijar como base", value: true, primary: true }] });
+  if (!choice) return;
+  state.project.base = (await call("fix_base")).base;
+  renderSqlBase();
+  renderBaseCard();
+  toast("Versión base guardada.");
+}
+
+async function compareWithBase(path) {
+  const pending = sqlDirty() ? [el("p", { class: "hint" }, "Se compara lo guardado; los cambios sin guardar no se incluyen.")] : [];
+  const { diff } = await call("diff_base", path);
+  await ask({ title: `${path.split("/").pop()} frente a la versión base`,
+    body: [...pending, diffView(diff, "Igual a la versión base.")],
+    buttons: [{ label: "Cerrar", value: true, primary: true }] });
+}
+
+async function backToBase(path) {
+  const choice = await ask({ title: "Volver a la versión base",
+    body: [el("p", {}, `${path.split("/").pop()} volverá a como quedó en la migración.`),
+           el("p", {}, "Antes se guarda una versión del proyecto, así que puede deshacerlo desde «Versiones»."),
+           sqlDirty() ? el("p", {}, "Los cambios sin guardar de este archivo se descartan.") : null],
+    buttons: [{ label: "Cancelar", value: null }, { label: "Volver a la base", value: true, primary: true }] });
+  if (!choice) return;
+  const restored = await call("restore_base", path);
+  state.sql.saved = sqlText().value;                       // ya no hay nada que preguntar al recargar
+  await openSql(path);
+  renderVersions(restored.versions);
+  toast(restored.written.length ? "El archivo volvió a la versión base. Validando…" : "El archivo ya era igual a la versión base.");
+}
+
+async function allBackToBase() {
+  const choice = await ask({ title: "Volver todo el SQL a la versión base",
+    body: [el("p", {}, "Todas las consultas y fórmulas de la versión base volverán a como quedaron en la migración. " +
+             "Los SQL que se agregaron después no se tocan."),
+           el("p", {}, "Antes se guarda una versión del proyecto, así que puede deshacerlo.")],
+    buttons: [{ label: "Cancelar", value: null }, { label: "Volver todo a la base", value: true, primary: true }] });
+  if (!choice || !(await leaveSql())) return;
+  const restored = await call("restore_base");
+  if (state.sql.path) await openSql(state.sql.path);
+  renderVersions(restored.versions);
+  toast(restored.written.length ? `${plural(restored.written.length, "archivo volvió", "archivos volvieron")} a la versión base.`
+                                : "El SQL ya era igual a la versión base.");
+}
+
+function renderBaseCard() {
+  const box = $("base-card");
+  const base = state.project.base;
+  if (!base) {
+    box.replaceChildren(el("article", { class: "version base" },
+      el("div", { class: "top" }, el("span", { class: "when" }, "Versión base del SQL"),
+        el("span", { class: "badge" }, "Sin fijar")),
+      el("div", { class: "reason" }, "Al migrar desde Oracle Reports se guarda sola. En proyectos migrados antes, " +
+        "fíjela con el SQL tal como salió de la migración."),
+      el("div", { class: "buttons" }, el("button", { onclick: () => run(fixBase) }, "Fijar el SQL actual como versión base"))));
+    return;
+  }
+  const changes = el("div", {});
+  box.replaceChildren(el("article", { class: "version base" },
+    el("div", { class: "top" }, el("span", { class: "when" }, "Versión base del SQL"),
+      el("span", { class: "badge base" }, "Permanente")),
+    el("div", { class: "reason" }, `${base.reason} · ${base.label} · ${plural(base.files.length, "archivo", "archivos")}`),
+    el("div", { class: "buttons" },
+      el("button", { onclick: () => run(() => toggleChanges(base, changes, false, true)) }, "Ver cambios"),
+      el("button", { onclick: () => run(allBackToBase) }, "Volver todo el SQL a la base")),
+    changes));
+}
+
+function insertTab(event) {
+  if (event.key !== "Tab" || event.ctrlKey || event.altKey) return;
+  event.preventDefault();
+  const area = sqlText();
+  area.setRangeText("    ", area.selectionStart, area.selectionEnd, "end");
+  area.dispatchEvent(new Event("input"));
+}
+
+// ------------------------------------------------------------------ versiones
+function renderVersions(versions) {
+  state.project.versions = versions;
+  renderBaseCard();
+  const box = $("versions");
+  box.replaceChildren();
+  if (!versions.length) {
+    box.append(el("p", { class: "empty" }, "Este proyecto todavía no tiene versiones."));
+    return;
+  }
+  for (const version of versions) {
+    const badge = version.valid === true ? ["valid", "Válida"] : version.valid === false ? ["invalid", "Con errores"]
+      : ["", "Sin compilar"];
+    const changes = el("div", {});
+    const card = el("article", { class: "version" },
+      el("div", { class: "top" }, el("span", { class: "when" }, version.label),
+        el("span", { class: `badge ${badge[0]}` }, badge[1])),
+      el("div", { class: "reason" }, version.reason),
+      version.note ? el("div", { class: "note" }, `«${version.note}»`) : null,
+      el("div", { class: "buttons" },
+        el("button", { onclick: () => run(() => toggleChanges(version, changes)) }, "Ver cambios"),
+        el("button", { onclick: () => run(() => restoreVersion(version)) }, "Restaurar")),
+      changes);
+    box.append(card);
+    if (state.open.has(version.id)) run(() => toggleChanges(version, changes, true));
+  }
+}
+
+async function toggleChanges(version, box, keep = false, base = false) {
+  if (box.childNodes.length && !keep) {
+    box.replaceChildren();
+    state.open.delete(version.id);
+    return;
+  }
+  if (!base) state.open.add(version.id);
+  const { changes } = base ? await call("compare_base") : await call("compare", version.id);
+  if (!changes.length) {
+    box.replaceChildren(el("p", { class: "hint" }, base ? "El SQL actual es igual a la versión base."
+                                                         : "El proyecto actual es igual a esta versión."));
+    return;
+  }
+  const list = el("ul", { class: "changes" });
+  for (const change of changes) {
+    const diff = el("div", {});
+    const name = change.generated ? el("span", { class: "code" }, change.path)
+      : el("button", { class: "link code", onclick: () => run(() => toggleDiff(version, change.path, diff, base)) },
+           change.path);
+    list.append(el("li", {}, name, el("span", { class: "status-text" },
+      change.status + (change.generated ? " · se rehace al compilar" : ""))), diff);
+  }
+  box.replaceChildren(el("p", { class: "hint" }, base ? "Diferencias entre la versión base y el SQL actual:"
+                                                     : "Diferencias entre esta versión y el proyecto actual:"), list);
+}
+
+async function toggleDiff(version, path, box, base = false) {
+  if (box.childNodes.length) { box.replaceChildren(); return; }
+  if (base && !path.startsWith("generado/")) return;
+  const { diff } = base ? await call("diff_base", path.slice("generado/".length))
+                        : await call("diff", version.id, path);
+  box.replaceChildren(diffView(diff, "Sin diferencias de texto."));
+}
+
+async function restoreVersion(version) {
+  if (!(await leaveSql())) return;
+  const choice = await ask({
+    title: "Restaurar versión",
+    body: [el("p", {}, `El proyecto volverá a la versión del ${version.label} (${version.reason}).`),
+           el("p", {}, "Antes se guarda el estado actual como otra versión, así que puede deshacerlo. " +
+             "Si el Word cambia, ciérrelo primero.")],
+    buttons: [{ label: "Cancelar", value: null }, { label: "Restaurar", value: true, primary: true }],
+  });
+  if (!choice) return;
+  const restored = await call("restore", version.id);
+  state.project.sql = restored.details.sql;
+  fillSqlFiles();
+  if (state.sql.path) await openSql(state.sql.path).catch(() => {});
+  state.open.clear();
+  renderVersions(restored.versions);
+  toast(`Restaurada la versión del ${restored.restored.label}. Validando…`);
+}
+
+async function saveVersion() {
+  const note = $("note").value;
+  const saved = await call("save_version", note);
+  $("note").value = "";
+  renderVersions(saved.versions);
+  toast(saved.version ? `Versión guardada: ${saved.version.label}.` : "El proyecto no tiene archivos para guardar.");
+}
+
+// ------------------------------------------------------------------ crear proyectos
+function pageInput(value) {
+  return el("input", { type: "text", id: "page", value: value || "", maxlength: "6", placeholder: "XX",
+                       autocomplete: "off" });
+}
+
+function diagnosticsList(items) {
+  return el("div", {}, items.map(issueCard));
+}
+
+async function newFromDocx() {
+  const picked = await call("pick_docx");
+  if (!picked.path) return;
+  const replaces = picked.replaces || [];
+  const body = [el("p", {}, `Se creará el proyecto a partir de ${picked.name}.`),
+    el("label", { for: "page" }, "Número de página APEX de los filtros"), pageInput(picked.page),
+    el("p", { class: "hint" }, "Déjelo vacío para usar XX y cambiarlo después.")];
+  if (replaces.length) {
+    body.push(el("p", {}, "Ya existe un proyecto con ese nombre. Se reemplazarán estos archivos; antes se guarda una versión del proyecto:"),
+      el("ul", {}, replaces.map((path) => el("li", { class: "code" }, path))));
+  }
+  const choice = await ask({ title: "Nuevo proyecto desde Word", body,
+    buttons: [{ label: "Cancelar", value: null }, { label: replaces.length ? "Reemplazar" : "Crear", value: true, primary: true }] });
+  if (!choice) return;
+  const page = $("page").value;
+  const done = busy("Nuevo proyecto desde Word", "Leyendo el Word y creando el proyecto…");
+  let created;
+  try { created = await call("new_from_docx", picked.path, page, replaces.length > 0); } finally { done(); }
+  await afterCreation(created, created.summary ? [el("pre", {}, created.summary)] : []);
+}
+
+async function newFromRdf() {
+  const picked = await call("pick_rdf");
+  if (!picked.path) return;
+  const choice = await ask({ title: "Nuevo proyecto desde Oracle Reports",
+    body: [el("p", {}, `Se creará el proyecto y su Word inicial a partir de ${picked.name}.`),
+      el("label", { for: "page" }, "Número de página APEX de los filtros"), pageInput(""),
+      el("p", { class: "hint" }, "Déjelo vacío para usar XX y cambiarlo después.")],
+    buttons: [{ label: "Cancelar", value: null }, { label: "Crear", value: true, primary: true }] });
+  if (!choice) return;
+  const page = $("page").value;
+  const done = busy("Nuevo proyecto desde Oracle Reports", "Convirtiendo el reporte y creando el Word inicial…");
+  let created;
+  try { created = await call("new_from_rdf", picked.path, page); } finally { done(); }
+  const findings = created.findings || [];
+  await afterCreation(created, findings.length ? [el("p", {}, "Revise a mano:"),
+    el("ul", {}, findings.map((text) => el("li", {}, text)))] : []);
+}
+
+async function afterCreation(created, extra) {
+  if (!created.created) {
+    await ask({ title: "No se creó el proyecto", body: [diagnosticsList(created.items)],
+                buttons: [{ label: "Aceptar", value: true, primary: true }] });
+    return;
+  }
+  enterProject(created.project);
+  await ask({ title: "Proyecto creado",
+    body: [el("p", {}, "Abra el Word con «Abrir Word» y edítelo: cada vez que lo guarde, esta ventana lo valida."),
+           ...extra],
+    buttons: [{ label: "Aceptar", value: true, primary: true }] });
+}
+
+// ------------------------------------------------------------------ eventos
+function bind() {
+  $("filter").addEventListener("input", renderLibrary);
+  $("new-docx").addEventListener("click", () => run(newFromDocx));
+  $("new-rdf").addEventListener("click", () => run(newFromRdf));
+  $("classic").addEventListener("click", () => run(() => call("classic")));
+  $("classic-2").addEventListener("click", () => run(() => call("classic")));
+  $("back").addEventListener("click", () => run(showLibrary));
+  $("open-word").addEventListener("click", () => run(async () => {
+    await call("open_word");
+    toast("Abriendo el Word. Al guardarlo (Ctrl+S) se valida solo.");
+  }));
+  $("compile").addEventListener("click", () => run(compileProject));
+  $("open-folder").addEventListener("click", () => run(() => call("open_folder")));
+  $("copy-process").addEventListener("click", () => run(copyProcess));
+  for (const button of document.querySelectorAll(".tabs button")) {
+    button.addEventListener("click", () => selectTab(button.dataset.tab));
+  }
+  $("sql-file").addEventListener("change", (event) => run(() => openSql(event.target.value)));
+  $("sql-save").addEventListener("click", () => run(() => saveSql()));
+  $("sql-revert").addEventListener("click", () => run(() => openSql(state.sql.path).then(() => toast("Cambios descartados."))));
+  sqlText().addEventListener("input", () => { updateGutter(); updateHighlight(); updateSqlState(); });
+  sqlText().addEventListener("scroll", syncScroll);
+  sqlText().addEventListener("keydown", insertTab);
+  $("save-version").addEventListener("click", () => run(saveVersion));
+  $("note").addEventListener("keydown", (event) => { if (event.key === "Enter") run(saveVersion); });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && closeModal) { closeModal(); return; }
+    if (event.key === "Enter" && !$("modal").hidden && event.target.tagName === "INPUT") {
+      const primary = $("modal-buttons").querySelector(".primary");
+      if (primary) { event.preventDefault(); primary.click(); }
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s" && state.project && state.tab === "sql") {
+      event.preventDefault();
+      run(() => saveSql());
+    }
+  });
+}
+
+window.addEventListener("pywebviewready", () => {
+  bind();
+  run(showLibrary);
+});
