@@ -167,9 +167,9 @@ Page Items, esquemas y DB links de tablas y funciones, y los archivos temporales
 Al crear un proyecto desde Oracle Reports, el SQL migrado (consultas y fórmulas) se guarda también como **versión base** en `proyectos\<nombre>\.versiones\base\`. Es una copia permanente: no cuenta entre las 3 versiones, no se borra y no se reemplaza, ni siquiera al volver a cargar el Word. Sobre ella se graban las modificaciones del SQL, y en cualquier momento se puede:
 
 - **Comparar con la base** un archivo, o ver todos los SQL que cambiaron desde la migración.
-- **Volver a la base** un archivo, o todo el SQL. Antes se guarda una versión del proyecto, así que también esto se puede deshacer. Los SQL que se agregaron después de la migración no se tocan.
+- **Volver a la base** un archivo, o todo el SQL. Antes se guarda una versión del proyecto, así que también esto se puede deshacer. Un ajuste de fórmula hecho después (por ejemplo, al cambiar esquemas o DB links) se quita y vuelve a usarse la función del .rdf. Las consultas agregadas después de la migración no se tocan.
 
-En proyectos migrados antes de existir la versión base, use «Fijar el SQL actual como versión base» (pestaña SQL o Versiones) con el SQL tal como salió de la migración. Desde la línea de comandos: `versiones --project <carpeta> --fijar-base`, `--comparar base` y `--restaurar base`.
+En proyectos migrados antes de existir la versión base, la base se reconstruye sola desde el modelo de Reports guardado en el proyecto (`generado\<nombre>.reports.xml`): es el código tal como lo deja la migración, no el SQL ya editado. Desde la línea de comandos: `versiones --project <carpeta>` (la lista y, si falta, la reconstruye), `--comparar base` y `--restaurar base`.
 
 ### 3.4 Qué ofrece la ventana clásica
 

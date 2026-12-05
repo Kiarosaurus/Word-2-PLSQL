@@ -24,11 +24,12 @@ from ..layout_compiler import is_layout_project
 from ..project import locate_project_inputs
 from ..source_map import describe_origin
 from ..versions import (
-    BASE_ID, VersionError, base_version, compare_version, list_versions, record_compilation, restore_from_base,
-    restore_version, save_base, save_version, text_diff, user_sql_files,
+    BASE_ID, VersionError, compare_version, list_versions, record_compilation, restore_from_base,
+    restore_version, save_version, text_diff, user_sql_files,
 )
 from ..workspace import (
-    default_projects_root, existing_page, files_to_replace, format_import, import_docx, workspace_outputs,
+    default_projects_root, ensure_migration_base, existing_page, files_to_replace, format_import, import_docx,
+    workspace_outputs,
 )
 
 PROJECT_SUFFIX = ".report.json"
@@ -316,22 +317,17 @@ class Workbench:
         return f"generado/{relative}"
 
     def base(self) -> dict[str, Any]:
+        """La versión base del SQL migrado (si el proyecto se migró y aún no la tenía, se reconstruye)."""
+
         project = self._require()
-        base = base_version(project.folder)
+        try:
+            base = ensure_migration_base(project.report)
+        except VersionError as exc:
+            return {"base": None, "base_error": str(exc)}
         if base is None:
             return {"base": None}
         prefix = "generado/"
         return {"base": {**_version_dict(base), "files": [path.removeprefix(prefix) for path in base.files]}}
-
-    def fix_base(self) -> dict[str, Any]:
-        """Para proyectos migrados antes de existir la versión base: el SQL actual pasa a serlo."""
-
-        project = self._require()
-        try:
-            save_base(project.folder, "SQL fijado como base desde la ventana")
-        except VersionError as exc:
-            raise ServiceError(str(exc)) from exc
-        return self.base()
 
     def compare_base(self) -> dict[str, Any]:
         return self.compare(BASE_ID)
@@ -354,6 +350,7 @@ class Workbench:
         if result.error:
             raise ServiceError(result.error)
         return {"written": [path.removeprefix("generado/") for path in result.written],
+                "removed": [path.removeprefix("generado/") for path in result.removed],
                 "saved": _version_dict(result.saved) if result.saved else None, **self.versions()}
 
     # ------------------------------------------------------------ crear proyectos

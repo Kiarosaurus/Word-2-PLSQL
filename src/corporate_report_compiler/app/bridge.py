@@ -51,6 +51,8 @@ class Api:
         self._workbench = workbench or Workbench()
         self._window = None
         self._watcher: FileWatcher | None = None
+        self._unsaved: str | None = None                  # SQL con cambios sin guardar en la página
+        self._may_close = False
         self._busy = threading.Lock()                     # validar y compilar nunca a la vez
         self._validation = Coalescer(self._validate_current, self._validated, started=self._validating,
                                      lock=self._busy)
@@ -113,6 +115,30 @@ class Api:
     def _rebase(self) -> None:
         if self._watcher is not None:
             self._watcher.rebase()
+
+    # ------------------------------------------------------------ cerrar la ventana
+    def _closing(self) -> bool:
+        """Al cerrar con un SQL sin guardar, se cancela el cierre y la página pregunta qué hacer."""
+
+        if self._unsaved and not self._may_close:
+            threading.Thread(target=self._send, args=({"type": "closing", "file": self._unsaved},),
+                             daemon=True).start()
+            return False
+        self._unwatch()
+        return True
+
+    @_guard
+    def set_unsaved(self, path: str | None = None) -> dict[str, Any]:
+        self._unsaved = path or None
+        return {}
+
+    @_guard
+    def close_window(self) -> dict[str, Any]:
+        """La página ya resolvió los cambios sin guardar: cerrar de verdad."""
+
+        self._may_close = True
+        threading.Thread(target=self._window.destroy, daemon=True).start()
+        return {}
 
     # ------------------------------------------------------------ biblioteca y proyecto
     @_guard
@@ -192,10 +218,6 @@ class Api:
     @_guard
     def base(self) -> dict[str, Any]:
         return self._workbench.base()
-
-    @_guard
-    def fix_base(self) -> dict[str, Any]:
-        return self._workbench.fix_base()
 
     @_guard
     def compare_base(self) -> dict[str, Any]:
@@ -314,6 +336,7 @@ def main(argv: list[str] | None = None) -> int:
         background_color="#F6F5F2",
     )
     api._attach(window)
+    window.events.closing += api._closing
     window.events.closed += api._unwatch
     webview.start(gui="edgechromium", debug="--debug" in (argv if argv is not None else sys.argv[1:]),
                   private_mode=False, storage_path=str(Path(tempfile.gettempdir()) / "compilador-reportes-webview"))

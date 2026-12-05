@@ -121,17 +121,15 @@ def build_parser() -> argparse.ArgumentParser:
     action.add_argument("--restaurar", metavar="VERSION",
                         help="Vuelve el proyecto a esa versión (antes guarda el estado actual); "
                              "«base» vuelve solo el SQL a lo migrado.")
-    action.add_argument("--fijar-base", action="store_true",
-                        help="Guarda el SQL actual como versión base (solo si el proyecto aún no la tiene).")
     versions.add_argument("--debug", action="store_true", help="Muestra traceback ante un fallo interno.")
     return parser
 
 
 def _versions(arguments: argparse.Namespace) -> int:
     from .versions import (
-        VersionError, base_version, compare_version, list_versions, project_folder, restore_version, save_base,
-        save_version, text_diff,
+        VersionError, compare_version, list_versions, project_folder, restore_version, save_version, text_diff,
     )
+    from .workspace import ensure_migration_base
 
     if project_folder(arguments.project) is None:
         print("No es un proyecto de proyectos/<nombre>/ (falta su carpeta generado).", file=sys.stderr)
@@ -144,14 +142,13 @@ def _versions(arguments: argparse.Namespace) -> int:
             return 3
         print(f"Versión guardada: {version.id}  {version.describe()}" if version else "El proyecto no tiene archivos.")
         return 0
-    if arguments.fijar_base:
-        try:
-            base = save_base(arguments.project, "SQL fijado como base desde la línea de comandos")
-        except VersionError as exc:
-            print(exc, file=sys.stderr)
-            return 3
-        print(f"Versión base guardada: {len(base.files)} archivo(s) SQL.")
-        return 0
+    folder = project_folder(arguments.project)
+    report = next(iter(sorted((folder / "generado").glob("*.report.json"))), None)
+    try:                                      # un proyecto migrado antes reconstruye su versión base
+        base = ensure_migration_base(report) if report is not None else None
+    except VersionError as exc:
+        base = None
+        print(exc, file=sys.stderr)
     if arguments.comparar:
         changes = compare_version(arguments.project, arguments.comparar)
         if not changes:
@@ -172,7 +169,6 @@ def _versions(arguments: argparse.Namespace) -> int:
               f"{len(restored.removed)} quitado(s). Vuelva a compilar.")
         return 0
     found = list_versions(arguments.project)
-    base = base_version(arguments.project)
     if base is not None:
         print(f"base  {base.label} — {base.reason} ({len(base.files)} SQL; no se borra)")
     if not found:

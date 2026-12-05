@@ -156,15 +156,15 @@ class ServiceTests(AppTestCase):
         self.assertEqual(restored["written"], [name])
         self.assertEqual(self.bench.read_sql(name)["text"], text)
         with self.assertRaises(ServiceError):
-            self.bench.fix_base()                                       # ya tiene base: no se reemplaza
-        with self.assertRaises(ServiceError):
             self.bench.diff_base("../../otro.sql")
+        shutil.rmtree(self.root / project_id / ".versiones" / "base")      # migrado antes de existir la base
+        rebuilt = self.bench.open(project_id)["base"]
+        self.assertIn("reconstruido", rebuilt["reason"])
+        self.assertIn(name, rebuilt["files"])
 
-    def test_project_without_base_can_fix_the_current_sql_as_base(self) -> None:
+    def test_projects_not_migrated_from_reports_have_no_base(self) -> None:
         self.assertIsNone(self.bench.open("demo/estado_cuenta")["base"])
-        fixed = self.bench.fix_base()["base"]
-        self.assertIn("q_caja.sql", fixed["files"])
-        self.assertEqual(self.bench.versions()["versions"], [])
+        self.assertFalse((self.root / "demo" / "estado_cuenta" / ".versiones").exists())
 
     def test_diagnostics_carry_their_place_and_the_safe_fix(self) -> None:
         diagnostics = Diagnostics()
@@ -264,6 +264,10 @@ class CoalescerTests(unittest.TestCase):
 class FakeWindow:
     def __init__(self) -> None:
         self.events: list[dict] = []
+        self.destroyed = threading.Event()
+
+    def destroy(self) -> None:
+        self.destroyed.set()
 
     def evaluate_js(self, script: str) -> None:
         prefix = "window.app && window.app.receive("
@@ -311,6 +315,16 @@ class ApiTests(AppTestCase):
         self.assertEqual(self.events("changed")[0]["files"], ["entidades.docx"])
         self.assertTrue(self.events("changed")[0]["word"])
         wait_for(lambda: len(self.events("validated")) == 3)
+
+    def test_closing_with_unsaved_sql_asks_the_page_first(self) -> None:
+        self.assertTrue(self.api._closing())                       # nada sin guardar: cierra
+        self.api.set_unsaved("q_caja.sql")
+        self.assertFalse(self.api._closing())                      # cancela y pregunta en la página
+        wait_for(lambda: self.events("closing"))
+        self.assertEqual(self.events("closing")[0]["file"], "q_caja.sql")
+        self.api.close_window()                                    # la página resolvió: cerrar de verdad
+        self.assertTrue(self.window.destroyed.wait(5))
+        self.assertTrue(self.api._closing())
 
     def test_compile_and_restore_go_through_the_api(self) -> None:
         self.api.open_project("demo/entidades")

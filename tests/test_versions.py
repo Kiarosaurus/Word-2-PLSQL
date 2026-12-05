@@ -211,7 +211,7 @@ class BaseVersionTests(unittest.TestCase):
         self.assertTrue(all(path.endswith(".sql") for path in base.files))
         self.assertEqual(list_versions(self.folder), [])                 # no es una de las 3
         with self.assertRaises(VersionError):
-            versions.save_base(self.folder, "otra vez")
+            versions.save_base(self.folder, "otra vez", {self.relative: "select 1 from dual"})
 
     def test_base_survives_rotation_and_reloading_the_word(self) -> None:
         from corporate_report_compiler.workspace import import_docx
@@ -252,12 +252,32 @@ class BaseVersionTests(unittest.TestCase):
         again = restore_version(self.folder, versions.BASE_ID)           # todo el SQL: ya está como la base
         self.assertEqual((again.error, again.written), (None, []))
 
-    def test_projects_migrated_before_can_fix_their_base(self) -> None:
+    def test_projects_migrated_before_rebuild_their_base_from_the_reports_model(self) -> None:
+        from corporate_report_compiler.workspace import ensure_migration_base, migration_sql
+
+        migrated = self.query.read_text(encoding="utf-8")
         shutil.rmtree(self.folder / ".versiones" / versions.BASE_ID)
-        self.assertIsNone(versions.base_version(self.folder))
-        fixed = versions.save_base(self.folder, "fijada a mano")
-        self.assertEqual(fixed.id, versions.BASE_ID)
-        self.assertEqual(versions.base_version(self.folder).reason, "fijada a mano")
+        self.query.write_text(migrated.replace("pruebap_alumno", "BDATOS.pruebap_alumno@DL_11G"), encoding="utf-8")
+        report = next((self.folder / "generado").glob("*.report.json"))
+        self.assertEqual(migration_sql(report)[self.relative], migrated)   # lo que deja la migración, no lo editado
+        rebuilt = ensure_migration_base(report)
+        self.assertIn("reconstruido", rebuilt.reason)
+        self.assertEqual(rebuilt.file(self.relative).read_text(encoding="utf-8"), migrated)
+        self.assertEqual(ensure_migration_base(report).created, rebuilt.created)   # ya existe: no se rehace
+        self.assertIn("BDATOS.pruebap_alumno@DL_11G", text_diff(self.folder, versions.BASE_ID, self.relative))
+
+    def test_back_to_base_removes_formula_adjustments_made_after_the_migration(self) -> None:
+        adjustment = self.folder / "generado" / "codigo_reports" / "cf_ajustada.sql"
+        adjustment.parent.mkdir(exist_ok=True)
+        adjustment.write_text("-- cf_ajustada: función con el origen de sus tablas ajustado\nreturn 1;\n",
+                              encoding="utf-8")
+        changes = {change.path: change.status for change in compare_version(self.folder, versions.BASE_ID)}
+        self.assertEqual(changes["generado/codigo_reports/cf_ajustada.sql"], "solo ahora")
+        result = versions.restore_from_base(self.folder)
+        self.assertIsNone(result.error)
+        self.assertEqual(result.removed, ["generado/codigo_reports/cf_ajustada.sql"])
+        self.assertFalse(adjustment.exists())
+        self.assertTrue(result.saved.file("generado/codigo_reports/cf_ajustada.sql").is_file())
 
 
 if __name__ == "__main__":

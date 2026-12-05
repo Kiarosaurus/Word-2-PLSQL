@@ -697,15 +697,70 @@ def _import_layout_docx(source: Path, root: Path, *, replace: bool, page: str = 
         return ImportResult(diagnostics, paths=paths, version=version)
     base = None
     if model is not None and base_version(paths.project_dir) is None:
-        # El SQL recién migrado de Oracle Reports queda intacto como versión base (una sola vez).
+        # Lo que deja la migración de Oracle Reports queda intacto como versión base (una sola vez).
+        # Se guarda lo generado, no lo que hay en disco: una fórmula ya ajustada se conserva al recargar.
         origin = (reports or xml_path or source).name
+        migrated = {f"{GENERATED_DIRNAME}/q_{name.lower()}.sql": content for name, content in files.items()
+                    if name in model.queries}
+        migrated |= {f"{GENERATED_DIRNAME}/{project.get('reports_code') or REPORTS_CODE_DIR}/{name}.sql": content
+                     for name, content in code_files.items()}
         try:
-            base = save_base(paths.project_dir, f"SQL migrado de Oracle Reports ({origin})")
+            base = save_base(paths.project_dir, f"SQL migrado de Oracle Reports ({origin})", migrated)
         except VersionError as exc:
             diagnostics.warning("IO-012", f"No se guardó la versión base del SQL migrado: {exc}",
                                 location=str(paths.project_dir))
     return ImportResult(diagnostics, paths=paths, written=tuple(written), version=version, base=base, layout=True,
                         notes=tuple(notes), skipped=tuple(skipped))
+
+
+def migration_sql(project_path: Path) -> dict[str, str] | None:
+    """El SQL tal como lo deja la migración desde Oracle Reports: ruta en el proyecto -> texto.
+
+    Se reconstruye con las mismas funciones de la carga (``_reports_query_file`` y
+    ``_reports_code_file``), el modelo de Reports guardado en el proyecto y su Word. None si el
+    proyecto no se migró de Oracle Reports o su modelo o su Word no se pueden leer.
+    """
+
+    from .project import locate_project_inputs
+
+    project = Path(project_path)
+    raw = _read_project(project)
+    xml_name = raw.get("reports_model") if raw else None
+    if not isinstance(xml_name, str) or not (project.parent / xml_name).is_file():
+        return None
+    diagnostics = Diagnostics(strict=True)
+    model = load_reports_model(project.parent / xml_name, diagnostics)
+    _raw, template_path, _query = locate_project_inputs(project, Diagnostics(strict=True))
+    template = read_layout_template(template_path, diagnostics, model) if model and template_path else None
+    if model is None or template is None:
+        return None
+    query_names, plan = _project_queries(template, model)
+    declared = raw.get("queries") if isinstance(raw.get("queries"), dict) else {}
+    files = {f"{GENERATED_DIRNAME}/{declared.get(name) or f'q_{name.lower()}.sql'}":
+             _reports_query_file(name, model, plan, template)
+             for name in sorted(query_names) if name in model.queries}
+    code_dir = raw.get("reports_code") or REPORTS_CODE_DIR
+    for unit in plan.units if plan is not None else ():
+        if unit.stub:
+            files[f"{GENERATED_DIRNAME}/{code_dir}/{unit.name}.sql"] = _reports_code_file(unit, model)
+    return files
+
+
+def ensure_migration_base(project_path: Path) -> Version | None:
+    """La versión base de un proyecto migrado; si aún no la tiene, la reconstruye desde su modelo de Reports.
+
+    None si el proyecto no se migró de Oracle Reports (o no se pudo reconstruir).
+    """
+
+    existing = base_version(project_path)
+    if existing is not None:
+        return existing
+    contents = migration_sql(project_path)
+    if not contents:
+        return None
+    raw = _read_project(Path(project_path)) or {}
+    return save_base(project_path, f"SQL de la migración de Oracle Reports ({raw.get('reports_model')}), "
+                                   "reconstruido desde el modelo del proyecto", contents)
 
 
 def import_docx(

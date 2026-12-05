@@ -21,10 +21,12 @@ Los archivos generados (layout.json, validation.json, template.json, apex_proces
 y el package) se guardan con la versión, pero no cuentan para decidir si el
 proyecto cambió: se rehacen al compilar.
 
-Aparte está la *versión base* (``.versiones/base``): el SQL tal como salió de la
+Aparte está la *versión base* (``.versiones/base``): el SQL tal como lo deja la
 migración desde Oracle Reports (consultas q_*.sql y fórmulas de codigo_reports).
 Se guarda una sola vez, no rota con las otras y nunca se reemplaza: sirve para
-comparar lo modificado y volver a lo migrado, archivo por archivo.
+comparar lo modificado y volver a lo migrado, archivo por archivo. En un proyecto
+migrado antes de existir, se reconstruye desde su modelo de Reports
+(``workspace.ensure_migration_base``), no desde el SQL ya editado.
 """
 
 from __future__ import annotations
@@ -353,31 +355,38 @@ def base_version(project: Path) -> Version | None:
     return _read_version(path) if path is not None and path.is_dir() else None
 
 
-def save_base(project: Path, reason: str, *, now: datetime | None = None) -> Version:
-    """Guarda el SQL actual como versión base. Solo una vez: si ya existe, no se reemplaza."""
+def save_base(project: Path, reason: str, contents: dict[str, str], *, now: datetime | None = None) -> Version:
+    """Guarda la versión base: ``contents`` es ruta en el proyecto (``generado/q_x.sql``) -> texto migrado.
+
+    Solo una vez: si ya existe, no se reemplaza.
+    """
 
     folder = project_folder(project)
     if folder is None:
         raise VersionError("No es un proyecto de proyectos/<nombre>/ (falta su carpeta generado).")
     if base_version(folder) is not None:
         raise VersionError("El proyecto ya tiene su versión base; no se reemplaza.")
-    files = user_sql_files(folder)
-    if not files:
-        raise VersionError("El proyecto no tiene SQL para guardar como versión base.")
+    if not contents:
+        raise VersionError("La migración no dejó SQL para guardar como versión base.")
     directory = _versions_dir(folder)
     final = directory / BASE_ID
     try:
         directory.mkdir(parents=True, exist_ok=True)
         staging = Path(tempfile.mkdtemp(prefix=".nueva-", dir=directory))
         try:
-            for path in files:
-                target = staging / FILES_DIRNAME / path.relative_to(folder)
+            stored = staging / FILES_DIRNAME
+            files = []
+            for relative, text in sorted(contents.items()):
+                target = stored / Path(relative)
+                if stored.resolve() not in target.resolve().parents:
+                    raise VersionError(f"Ruta fuera del proyecto en la versión base: {relative}")
                 target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(path, target)
+                target.write_bytes(text.encode("utf-8"))
+                files.append(target)
             version = Version(id=BASE_ID, path=final, created=(now or datetime.now()).replace(microsecond=0),
-                              reason=reason, fingerprint=fingerprint(folder, files),
-                              files=tuple(_relative(folder, path) for path in files))
-            _write_metadata(staging, version, files, folder)
+                              reason=reason, fingerprint=fingerprint(stored, files),
+                              files=tuple(_relative(stored, path) for path in files))
+            _write_metadata(staging, version, files, stored)
             os.rename(staging, final)                    # falla si otra ventana la creó a la vez
         except BaseException:
             shutil.rmtree(staging, ignore_errors=True)
@@ -390,7 +399,9 @@ def save_base(project: Path, reason: str, *, now: datetime | None = None) -> Ver
 def restore_from_base(project: Path, files: Iterable[str] | None = None) -> RestoreResult:
     """Vuelve SQL a como están en la versión base (todos, o los indicados con su ruta en el proyecto).
 
-    Antes guarda una versión del proyecto. Los SQL nuevos que la base no tiene no se tocan.
+    Antes guarda una versión del proyecto. Un ajuste de fórmula hecho después de la migración
+    (``generado/codigo_reports/x.sql`` que la base no tiene) se quita: vuelve a usarse la función
+    del .rdf. Las consultas q_*.sql agregadas después no se tocan.
     """
 
     result = RestoreResult()
@@ -400,28 +411,38 @@ def restore_from_base(project: Path, files: Iterable[str] | None = None) -> Rest
         result.error = "El proyecto no tiene versión base."
         return result
     result.version = base
-    wanted = list(base.files) if files is None else [relative for relative in files]
-    outside = [relative for relative in wanted if relative not in base.files]
+    adjustments = [relative for relative in (_relative(folder, path) for path in user_sql_files(folder))
+                   if relative not in base.files and _is_formula_adjustment(relative)]
+    wanted = list(base.files) + adjustments if files is None else [relative for relative in files]
+    outside = [relative for relative in wanted if relative not in base.files and relative not in adjustments]
     if outside:
         result.error = "La versión base no tiene " + ", ".join(outside) + "."
         return result
-    changing = [relative for relative in wanted
-                if not (folder / Path(relative)).is_file()
-                or _digest(folder / Path(relative)) != _digest(base.file(relative))]
-    if not changing:
+    removals = [relative for relative in wanted if relative in adjustments]
+    changing = [relative for relative in wanted if relative in base.files and (
+        not (folder / Path(relative)).is_file() or _digest(folder / Path(relative)) != _digest(base.file(relative)))]
+    if not changing and not removals:
         return result
-    busy = locked_files([folder / Path(relative) for relative in changing])
+    busy = locked_files([folder / Path(relative) for relative in changing + removals])
     if busy:
         result.error = ("Cierre estos archivos y vuelva a intentar: "
                         + ", ".join(_relative(folder, path) for path in busy) + ".")
         return result
-    names = ", ".join(Path(relative).name for relative in changing[:3]) + ("…" if len(changing) > 3 else "")
+    touched = changing + removals
+    names = ", ".join(Path(relative).name for relative in touched[:3]) + ("…" if len(touched) > 3 else "")
     try:
         result.saved = save_version(folder, f"antes de volver a la versión base: {names}")
-        _apply(folder, replace(base, files=tuple(changing)), [], result)
+        _apply(folder, replace(base, files=tuple(changing)), removals, result)
     except (OSError, VersionError) as exc:
         result.error = f"No se pudo volver a la versión base: {exc}."
     return result
+
+
+def _is_formula_adjustment(relative: str) -> bool:
+    """generado/<carpeta>/x.sql: fórmula de Reports ajustada (las consultas q_*.sql van en generado/)."""
+
+    parts = relative.split("/")
+    return len(parts) >= 3 and parts[0].casefold() == GENERATED_DIRNAME
 
 
 def update_note(project: Path, version_id: str, note: str) -> Version | None:

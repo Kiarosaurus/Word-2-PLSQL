@@ -339,6 +339,7 @@ async function copyProcess() {
 // ------------------------------------------------------------------ avisos desde Python
 window.app = {
   receive(event) {
+    if (event.type === "closing") { run(confirmClose); return; }
     if (!state.project || (event.project && event.project !== state.project.id)) return;
     if (event.type === "validating") {
       state.validating = true;
@@ -437,6 +438,19 @@ function diffView(diff, empty) {
   return pre;
 }
 
+// Cerrar la ventana con un SQL sin guardar: Python cancela el cierre y pregunta aquí.
+async function confirmClose() {
+  if (!sqlDirty()) { await call("close_window"); return; }
+  const choice = await ask({
+    title: "Cambios sin guardar",
+    body: [el("p", {}, `Hay cambios sin guardar en ${state.sql.path}. ¿Guardarlos antes de cerrar?`)],
+    buttons: [{ label: "Cancelar", value: null }, { label: "Cerrar sin guardar", value: "discard", danger: true },
+              { label: "Guardar y cerrar", value: "save", primary: true }],
+  });
+  if (choice === "save" && !(await saveSql())) return;
+  if (choice) await call("close_window");
+}
+
 // ------------------------------------------------------------------ SQL
 const sqlText = () => $("sql-text");
 const sqlDirty = () => state.sql.path !== null && sqlText().value !== state.sql.saved;
@@ -475,7 +489,17 @@ async function openSql(path, show = false) {
   if (show) selectTab("sql");
 }
 
+let reportedUnsaved = null;
+function reportUnsaved() {
+  const unsaved = sqlDirty() ? state.sql.path : null;
+  if (unsaved !== reportedUnsaved) {
+    reportedUnsaved = unsaved;
+    window.pywebview.api.set_unsaved(unsaved);
+  }
+}
+
 function updateSqlState() {
+  reportUnsaved();
   const label = $("sql-state");
   const dirty = sqlDirty();
   label.className = dirty ? "dirty" : "muted";
@@ -560,31 +584,23 @@ function renderSqlBase() {
   const path = state.sql.path;
   if (!path) { box.replaceChildren(); return; }
   if (!base) {
-    box.replaceChildren(el("span", { class: "label" }, "Este proyecto no tiene versión base del SQL."),
-      el("button", { onclick: () => run(fixBase) }, "Fijar el SQL actual como versión base"));
+    box.replaceChildren(el("span", { class: "label" }, "Este proyecto no se migró de Oracle Reports: no tiene versión base."));
     return;
   }
   if (!base.files.includes(path)) {
-    box.replaceChildren(el("span", { class: "label" }, "Este archivo no está en la versión base: se agregó después."));
+    if (path.includes("/")) {
+      box.replaceChildren(el("span", { class: "label" },
+        "Ajuste de fórmula hecho después de la migración: en la versión base se usa la función del .rdf."),
+        el("button", { onclick: () => run(() => backToBase(path, true)) }, "Volver a la base"));
+    } else {
+      box.replaceChildren(el("span", { class: "label" }, "Consulta agregada después de la migración: no está en la versión base."));
+    }
     return;
   }
   box.replaceChildren(
     el("span", { class: "label", title: base.reason }, el("b", {}, "Versión base: "), `${base.reason} · ${base.label}`),
     el("button", { onclick: () => run(() => compareWithBase(path)) }, "Comparar con la base"),
     el("button", { onclick: () => run(() => backToBase(path)) }, "Volver a la base"));
-}
-
-async function fixBase() {
-  const choice = await ask({ title: "Fijar la versión base",
-    body: [el("p", {}, "El SQL actual del proyecto (consultas y fórmulas) quedará como versión base: una copia " +
-             "permanente que no se borra ni se reemplaza, para comparar o volver a ella."),
-           el("p", {}, "Hágalo con el SQL tal como salió de la migración, antes de modificarlo.")],
-    buttons: [{ label: "Cancelar", value: null }, { label: "Fijar como base", value: true, primary: true }] });
-  if (!choice) return;
-  state.project.base = (await call("fix_base")).base;
-  renderSqlBase();
-  renderBaseCard();
-  toast("Versión base guardada.");
 }
 
 async function compareWithBase(path) {
@@ -595,44 +611,54 @@ async function compareWithBase(path) {
     buttons: [{ label: "Cerrar", value: true, primary: true }] });
 }
 
-async function backToBase(path) {
+async function backToBase(path, adjustment = false) {
   const choice = await ask({ title: "Volver a la versión base",
-    body: [el("p", {}, `${path.split("/").pop()} volverá a como quedó en la migración.`),
+    body: [el("p", {}, adjustment ? `Se quita ${path.split("/").pop()}: la fórmula vuelve a usar la función del .rdf.`
+                                  : `${path.split("/").pop()} volverá a como quedó en la migración.`),
            el("p", {}, "Antes se guarda una versión del proyecto, así que puede deshacerlo desde «Versiones»."),
            sqlDirty() ? el("p", {}, "Los cambios sin guardar de este archivo se descartan.") : null],
     buttons: [{ label: "Cancelar", value: null }, { label: "Volver a la base", value: true, primary: true }] });
   if (!choice) return;
   const restored = await call("restore_base", path);
   state.sql.saved = sqlText().value;                       // ya no hay nada que preguntar al recargar
-  await openSql(path);
+  if (restored.removed.includes(path)) {
+    state.sql = { path: null, saved: "", stamp: null, outside: false };
+    sqlText().value = "";
+    await refreshSqlList();
+    if (state.project.sql.length) await openSql(state.project.sql[0].path);
+  } else {
+    await openSql(path);
+  }
   renderVersions(restored.versions);
-  toast(restored.written.length ? "El archivo volvió a la versión base. Validando…" : "El archivo ya era igual a la versión base.");
+  toast(restored.written.length || restored.removed.length ? "Volvió a la versión base. Validando…"
+                                                            : "Ya era igual a la versión base.");
 }
 
 async function allBackToBase() {
   const choice = await ask({ title: "Volver todo el SQL a la versión base",
-    body: [el("p", {}, "Todas las consultas y fórmulas de la versión base volverán a como quedaron en la migración. " +
-             "Los SQL que se agregaron después no se tocan."),
+    body: [el("p", {}, "Todas las consultas y fórmulas de la versión base volverán a como quedaron en la migración, " +
+             "y los ajustes de fórmulas hechos después se quitan. Las consultas agregadas después no se tocan."),
            el("p", {}, "Antes se guarda una versión del proyecto, así que puede deshacerlo.")],
     buttons: [{ label: "Cancelar", value: null }, { label: "Volver todo a la base", value: true, primary: true }] });
   if (!choice || !(await leaveSql())) return;
   const restored = await call("restore_base");
-  if (state.sql.path) await openSql(state.sql.path);
+  state.sql.saved = sqlText().value;
+  await refreshSqlList();
+  const keep = state.sql.path && state.project.sql.some((file) => file.path === state.sql.path);
+  state.sql = keep ? state.sql : { path: null, saved: "", stamp: null, outside: false };
+  if (keep) await openSql(state.sql.path);
+  else if (state.project.sql.length) await openSql(state.project.sql[0].path);
   renderVersions(restored.versions);
-  toast(restored.written.length ? `${plural(restored.written.length, "archivo volvió", "archivos volvieron")} a la versión base.`
-                                : "El SQL ya era igual a la versión base.");
+  const count = restored.written.length + restored.removed.length;
+  toast(count ? `${plural(count, "archivo volvió", "archivos volvieron")} a la versión base.`
+              : "El SQL ya era igual a la versión base.");
 }
 
 function renderBaseCard() {
   const box = $("base-card");
   const base = state.project.base;
   if (!base) {
-    box.replaceChildren(el("article", { class: "version base" },
-      el("div", { class: "top" }, el("span", { class: "when" }, "Versión base del SQL"),
-        el("span", { class: "badge" }, "Sin fijar")),
-      el("div", { class: "reason" }, "Al migrar desde Oracle Reports se guarda sola. En proyectos migrados antes, " +
-        "fíjela con el SQL tal como salió de la migración."),
-      el("div", { class: "buttons" }, el("button", { onclick: () => run(fixBase) }, "Fijar el SQL actual como versión base"))));
+    box.replaceChildren();                                  // proyecto no migrado de Oracle Reports
     return;
   }
   const changes = el("div", {});
@@ -701,8 +727,12 @@ async function toggleChanges(version, box, keep = false, base = false) {
     const name = change.generated ? el("span", { class: "code" }, change.path)
       : el("button", { class: "link code", onclick: () => run(() => toggleDiff(version, change.path, diff, base)) },
            change.path);
-    list.append(el("li", {}, name, el("span", { class: "status-text" },
-      change.status + (change.generated ? " · se rehace al compilar" : ""))), diff);
+    let status = change.status + (change.generated ? " · se rehace al compilar" : "");
+    if (base && change.status === "solo ahora") {
+      status = change.path.split("/").length > 2 ? "ajuste posterior (la base usa la función del .rdf)"
+                                                  : "agregada después de la migración";
+    }
+    list.append(el("li", {}, name, el("span", { class: "status-text" }, status)), diff);
   }
   box.replaceChildren(el("p", { class: "hint" }, base ? "Diferencias entre la versión base y el SQL actual:"
                                                      : "Diferencias entre esta versión y el proyecto actual:"), list);
