@@ -32,6 +32,8 @@ const state = {
   open: new Set(),        // versiones con la lista de cambios desplegada
   review: null,           // revisión del SQL de todo el proyecto (sintaxis y coherencia con el Word)
   preview: { mode: "normal", shown: null },     // vista previa: datos de ejemplo y validación que muestra
+  markers: null,          // paleta de marcadores: catálogo del modo y columnas de cada consulta
+  markersAt: null,
   live: { path: null, text: null, issues: [] },   // revisión del texto que se está escribiendo
 };
 
@@ -207,6 +209,9 @@ function enterProject(details) {
   state.review = null;
   state.live = { path: null, text: null, issues: [] };
   state.preview.shown = null;
+  state.markers = null;
+  state.markersAt = null;
+  $("mk-list").replaceChildren();
   $("preview-frame").srcdoc = "";
   $("preview-state").textContent = "";
   localStorage.setItem("last", details.id);
@@ -232,7 +237,8 @@ function selectTab(name) {
   for (const button of document.querySelectorAll(".tabs button")) {
     button.classList.toggle("active", button.dataset.tab === name);
   }
-  for (const tab of ["problems", "sql", "preview", "versions", "project"]) $(`tab-${tab}`).hidden = tab !== name;
+  for (const tab of ["problems", "sql", "preview", "markers", "versions", "project"]) $(`tab-${tab}`).hidden = tab !== name;
+  if (name === "markers") run(() => loadMarkers());
   if (name === "sql" && !state.sql.path && state.project.sql.length) run(() => openSql(state.project.sql[0].path));
   if (name === "preview") run(() => loadPreview());
 }
@@ -298,6 +304,10 @@ function issueCard(item) {
     where.append(el("span", {}, item.where));
   } else if (item.location) {
     where.append(el("span", {}, item.location.split(/[\\/]/).pop()));
+  }
+  if (item.origin && item.origin.part && state.project && state.project.docx) {
+    where.append(el("button", { class: "link", title: "Selecciona el lugar en el Word abierto",
+      onclick: () => run(async () => { await call("word_go", item.origin); }) }, "Ir al lugar en Word"));
   }
   const text = item.origin && item.origin.text;
   if (text && !item.fix) {
@@ -474,6 +484,88 @@ window.app = {
     }
   },
 };
+
+// ------------------------------------------------------------------ marcadores e inserción en Word
+const MARKER_ORDER = ["valor", "total", "fila", "grupo", "página", "sistema", "región", "visibilidad", "columnas"];
+
+async function loadMarkers(force = false) {
+  const at = state.validation ? state.validation.at : "";
+  if (!force && state.markers && state.markersAt === at) return;
+  state.markers = await call("marker_palette");
+  state.markersAt = at;
+  const queries = Object.keys(state.markers.queries);
+  const select = $("mk-query");
+  const keep = select.value;
+  select.replaceChildren(...queries.map((name) => el("option", { value: name }, name)));
+  if (queries.includes(keep)) select.value = keep;
+  select.disabled = !queries.length;
+  fillMarkerColumns();
+  renderMarkers();
+}
+
+function fillMarkerColumns() {
+  const columns = (state.markers && state.markers.queries[$("mk-query").value]) || [];
+  for (const [id, empty] of [["mk-column", null], ["mk-group", "Sin grupo"]]) {
+    const select = $(id);
+    const keep = select.value;
+    const options = columns.map((name) => el("option", { value: name }, name));
+    if (empty) options.unshift(el("option", { value: "" }, empty));
+    select.replaceChildren(...options);
+    if (columns.includes(keep)) select.value = keep;
+    select.disabled = !columns.length;
+  }
+  $("mk-block").disabled = !columns.length;
+}
+
+// Lo que se insertará con la consulta, columna y formato elegidos (el servidor arma el definitivo).
+function markerPreview(spec) {
+  const query = $("mk-query").value, column = $("mk-column").value, mask = $("mk-mask").value.trim();
+  const pair = query && column ? `${query}.${column}` : "";
+  const name = { none: null, query, qualified: pair, name: pair }[spec.argument];   // undefined: se completa a mano
+  if (name === undefined || spec.grammar === "directive") return { text: spec.example, ready: true };
+  if (name === "") return { text: spec.example, ready: false };
+  if (spec.grammar === "variant") return { text: spec.example.replace("CONSULTA.COLUMNA", name), ready: true };
+  const format = spec.mask === "no" ? "" : mask ? `|${mask}` : spec.mask === "required" ? "|Rótulo:" : "";
+  return { text: `{{${spec.kind}${name === null ? "" : `:${name}`}${format}}}`, ready: true };
+}
+
+function renderMarkers() {
+  const box = $("mk-list");
+  box.replaceChildren();
+  if (!state.markers) return;
+  if (state.markers.stale) {
+    box.append(el("p", { class: "hint" }, "El proyecto tiene errores: las columnas son de la última validación correcta, si la hay."));
+  }
+  const byCategory = new Map();
+  for (const spec of state.markers.catalog) {
+    if (!byCategory.has(spec.category)) byCategory.set(spec.category, []);
+    byCategory.get(spec.category).push(spec);
+  }
+  const order = [...byCategory.keys()].sort((a, b) => (MARKER_ORDER.indexOf(a) + 99) % 99 - (MARKER_ORDER.indexOf(b) + 99) % 99);
+  for (const category of order) {
+    box.append(el("div", { class: "mk-category" }, sentence(category)));
+    for (const spec of byCategory.get(category)) {
+      const shown = markerPreview(spec);
+      box.append(el("div", { class: `mk-row${shown.ready ? "" : " unready"}` },
+        el("code", {}, shown.text),
+        el("span", { class: "summary" }, spec.summary),
+        el("span", { class: "actions" },
+          el("button", { class: "link", title: "Copiar el marcador", onclick: () => run(async () => {
+            const result = await call("marker_text", spec.kind, $("mk-query").value, $("mk-column").value, $("mk-mask").value);
+            await copyText(result.text, `Copiado: ${result.text}`);
+          }) }, "Copiar"),
+          el("button", { title: "Insertar en el Word donde está el cursor", onclick: () => run(async () => {
+            const result = await call("word_marker", spec.kind, $("mk-query").value, $("mk-column").value, $("mk-mask").value);
+            toast(`Insertado en Word: ${result.inserted}`);
+          }) }, "Insertar"))));
+    }
+  }
+}
+
+async function insertBlock() {
+  const result = await call("word_block", $("mk-query").value, $("mk-group").value, $("mk-totals").checked);
+  toast(result.tables ? "Tabla insertada en Word. Ajústela y guarde con Ctrl+S." : "Bloque insertado en Word.");
+}
 
 // ------------------------------------------------------------------ vista previa
 // Se dibuja desde el layout de la última validación correcta: guardar el Word la actualiza sola.
@@ -1083,6 +1175,10 @@ function bind() {
   sqlText().addEventListener("scroll", syncScroll);
   sqlText().addEventListener("keydown", insertTab);
   $("save-version").addEventListener("click", () => run(saveVersion));
+  $("mk-query").addEventListener("change", () => { fillMarkerColumns(); renderMarkers(); });
+  $("mk-column").addEventListener("change", renderMarkers);
+  $("mk-mask").addEventListener("input", renderMarkers);
+  $("mk-block").addEventListener("click", () => run(insertBlock));
   for (const button of document.querySelectorAll(".segmented button")) {
     button.addEventListener("click", () => setPreviewMode(button.dataset.mode));
   }

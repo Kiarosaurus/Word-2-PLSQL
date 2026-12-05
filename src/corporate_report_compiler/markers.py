@@ -70,7 +70,7 @@ class MarkerSpec:
             "kind": self.kind, "category": self.category, "summary": self.summary, "example": self.example,
             "argument": self.argument, "mask": self.mask,
             "zones": sorted(self.zones) if self.zones is not None else None,
-            "modes": sorted(self.modes), "printed": self.printed, "pair": self.pair,
+            "modes": sorted(self.modes), "printed": self.printed, "pair": self.pair, "grammar": self.grammar,
         }
 
 

@@ -1,6 +1,6 @@
 @echo off
 rem Abre el Compilador de reportes APEX desde la carpeta donde se encuentre.
-rem La primera vez en un equipo nuevo crea .venv e instala python-docx, pywebview y sqlfluff.
+rem La primera vez en un equipo nuevo crea .venv e instala python-docx, pywebview, sqlfluff y pywin32.
 rem Si existe vendor\wheels (tools\preparar_dependencias.bat), se instala sin conexion.
 setlocal
 cd /d "%~dp0"
@@ -8,7 +8,7 @@ cd /d "%~dp0"
 set "VENV_PY=.venv\Scripts\python.exe"
 set "VENV_PYW=.venv\Scripts\pythonw.exe"
 
-"%VENV_PY%" -c "import sys, docx, tkinter, webview, sqlfluff; sys.exit(sys.version_info < (3, 12))" >nul 2>&1
+"%VENV_PY%" -c "import sys, docx, tkinter, webview, sqlfluff, win32com.client; sys.exit(sys.version_info < (3, 12))" >nul 2>&1
 if not errorlevel 1 goto run
 
 echo Preparando el compilador en este equipo (solo la primera vez)...

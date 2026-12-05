@@ -43,6 +43,7 @@
       <button data-tab="problems" class="active">Problemas <span id="count" class="count"></span></button>
       <button data-tab="sql">SQL</button>
       <button data-tab="preview">Vista previa</button>
+      <button data-tab="markers" title="Marcadores y tablas para insertar en el Word">Insertar</button>
       <button data-tab="versions">Versiones</button>
       <button data-tab="project">Proyecto</button>
     </nav>
@@ -79,6 +80,24 @@
       </div>
       <span id="preview-state" class="muted"></span>
       <iframe id="preview-frame" title="Vista previa del reporte"></iframe>
+    </div>
+
+    <div id="tab-markers" class="tab scroll" hidden>
+      <p class="hint">Se insertan en el Word donde está el cursor. Al guardar el Word (Ctrl+S) se vuelve a validar.</p>
+      <div class="pick">
+        <label>Consulta <select id="mk-query"></select></label>
+        <label>Columna <select id="mk-column"></select></label>
+        <label>Formato <input id="mk-mask" type="text" placeholder="opcional: 999,990.00" autocomplete="off"></label>
+      </div>
+      <div id="mk-list"></div>
+      <h3 class="section-title">Tabla de datos lista para usar</h3>
+      <p class="hint">Una tabla de la consulta elegida arriba: títulos, una fila por registro y, si quiere, grupo y totales.
+        Ponga el cursor en un párrafo vacío fuera de las tablas.</p>
+      <div class="block-form">
+        <label>Agrupar por <select id="mk-group"></select></label>
+        <label class="check"><input id="mk-totals" type="checkbox"> Totales de los importes</label>
+        <button id="mk-block" class="primary">Insertar la tabla en Word</button>
+      </div>
     </div>
 
     <div id="tab-versions" class="tab scroll" hidden>

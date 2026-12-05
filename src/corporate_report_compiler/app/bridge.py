@@ -193,6 +193,27 @@ class Api:
             return {"text": self._workbench.process_text()}
 
     # ------------------------------------------------------------ SQL
+    # ------------------------------------------------------------ Word
+    @_guard
+    def word_go(self, origin: dict[str, Any]) -> dict[str, Any]:
+        return self._workbench.word_go(origin)
+
+    @_guard
+    def marker_palette(self) -> dict[str, Any]:
+        return self._workbench.marker_palette()
+
+    @_guard
+    def word_marker(self, kind: str, query: str = "", column: str = "", mask: str = "") -> dict[str, Any]:
+        return self._workbench.word_insert_marker(kind, query, column, mask)
+
+    @_guard
+    def marker_text(self, kind: str, query: str = "", column: str = "", mask: str = "") -> dict[str, Any]:
+        return {"text": self._workbench.marker_text(kind, query, column, mask)}
+
+    @_guard
+    def word_block(self, query: str, group: str = "", totals: bool = False) -> dict[str, Any]:
+        return self._workbench.word_insert_block(query, group, totals)
+
     # ------------------------------------------------------------ vista previa
     @_guard
     def preview(self, mode: str = "normal") -> dict[str, Any]:

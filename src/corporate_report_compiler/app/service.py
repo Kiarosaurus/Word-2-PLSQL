@@ -23,6 +23,7 @@ from ..diagnostics import Diagnostics
 from ..layout_compiler import is_layout_project
 from ..project import locate_project_inputs
 from ..preview import MODES as PREVIEW_MODES, render as render_preview
+from ..markers import catalog as marker_catalog, format_marker, spec_for
 from ..source_map import describe_origin
 from ..sql_review import QueryExpectation, available as review_available, expectations, review_text
 from ..versions import (
@@ -147,6 +148,7 @@ class Workbench:
         self._definition: dict[str, Any] | None = None
         self._definition_at = ""
         self._definition_stale = False
+        self.word = None                    # enlace con Word (WordLink); se crea al primer uso
 
     # ------------------------------------------------------------ biblioteca
     def library(self) -> dict[str, Any]:
@@ -476,6 +478,125 @@ class Workbench:
             folder = Path(created["project"]).resolve().parent.parent
             payload["project"] = self.open(folder.relative_to(self.root).as_posix())
         return payload
+
+    # ------------------------------------------------------------ Word: ir al error, marcadores y bloques
+    def _word(self) -> Any:
+        if self.word is None:
+            from .word_link import WordLink
+
+            self.word = WordLink()
+        return self.word
+
+    def _docx(self) -> Path:
+        project = self._require()
+        if project.docx is None or not project.docx.exists():
+            raise ServiceError("El proyecto no tiene su Word en la carpeta.")
+        return project.docx
+
+    def _in_word(self, action: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+        from .word_link import WordError
+
+        try:
+            return action()
+        except WordError as exc:
+            raise ServiceError(str(exc)) from exc
+
+    def word_go(self, origin: dict[str, Any]) -> dict[str, Any]:
+        """Lleva el cursor de Word al lugar de un problema (párrafo, celda o texto)."""
+
+        from .word_link import search_target
+
+        docx = self._docx()
+        if not isinstance(origin, dict) or origin.get("part") not in {"body", "header", "footer"}:
+            raise ServiceError("Ese problema no tiene un lugar en el Word.")
+        text, skip = search_target(docx, origin)
+        return self._in_word(lambda: self._word().go_to(docx, origin, text, skip))
+
+    def marker_palette(self) -> dict[str, Any]:
+        """Los marcadores del modo del proyecto y las columnas de cada consulta (de la última validación)."""
+
+        project = self._require()
+        mode = "layout" if is_layout_project(project.report) else "simple"
+        if self._definition is None:
+            self.validate(project)
+        return {"project": project.id, "mode": mode, "catalog": marker_catalog(mode),
+                "queries": self._query_columns(), "stale": self._definition is None}
+
+    def _query_columns(self) -> dict[str, list[str]]:
+        from ..sql_review import analyze_select
+        from ..studio import _sql_columns
+
+        definition = self._definition or {}
+        queries: dict[str, list[str]] = {}
+        for name, query in (definition.get("queries") or {}).items():
+            sql = str((query or {}).get("sql") or "")
+            info = analyze_select(sql) if sql else None
+            columns = [column for column in (info.names if info else []) if column] or _sql_columns(sql)
+            queries[str(name).upper()] = list(dict.fromkeys(str(column).upper() for column in columns))
+        return queries
+
+    def marker_text(self, kind: str, query: str = "", column: str = "", mask: str = "") -> str:
+        spec = spec_for(str(kind or "").upper())
+        if spec is None:
+            raise ServiceError(f"Marcador desconocido: {kind}")
+        query, column, mask = (str(value or "").strip() for value in (query, column, mask))
+        argument = spec.argument
+        if argument in {"qualified", "name"} and not (query and column) and not (argument == "name" and column):
+            raise ServiceError("Elija la consulta y la columna arriba de la lista.")
+        if argument == "query" and not query:
+            raise ServiceError("Elija la consulta arriba de la lista.")
+        name = {"none": None, "query": query, "qualified": f"{query}.{column}",
+                "name": f"{query}.{column}" if query else column}.get(argument, "")
+        if name == "" or spec.grammar == "directive":
+            return spec.example                          # se completa a mano (anchos, condiciones, tablas)
+        if spec.grammar != "marker":                     # variantes: GROUP_END_N1, GROUP_END_NO_BREAK
+            return spec.example.replace("CONSULTA.COLUMNA", name) if name else spec.example
+        try:
+            text = None if spec.mask == "no" else (mask or ("Rótulo:" if spec.mask == "required" else None))
+            return format_marker(spec.kind, name, text)
+        except ValueError as exc:
+            raise ServiceError(str(exc)) from exc
+
+    def word_insert_marker(self, kind: str, query: str = "", column: str = "", mask: str = "") -> dict[str, Any]:
+        text = self.marker_text(kind, query, column, mask)
+        docx = self._docx()
+        return self._in_word(lambda: self._word().insert_text(docx, text))
+
+    def block_document(self, query: str, group: str = "", totals: bool = False) -> Path:
+        """Arma con studio el Word de una tabla de datos (títulos, grupo, detalle y totales) en un temporal."""
+
+        import tempfile
+
+        from ..preview import _INTEGER, _NUMERIC
+        from ..studio import _word
+
+        query = str(query or "").upper()
+        if self._definition is None:
+            self.validate()
+        columns = self._query_columns().get(query)
+        if not columns:
+            raise ServiceError(f"No se conocen las columnas de {query}: valide el proyecto con el SQL correcto.")
+        group = str(group or "").upper()
+        if group and group not in columns:
+            raise ServiceError(f"{group} no es una columna de {query}.")
+        detail = [column for column in columns if column != group] or columns
+        # Importes (no números de cuota, códigos ni años); los totales suelen ser las últimas columnas.
+        numbers = [column for column in detail if _NUMERIC.search(column) and not _INTEGER.search(column)][-3:]             if totals else []
+        page = _page_of(self._definition) or {}
+        document = _word(self._require().name, {query: detail}, {query: [group]} if group else None,
+                         {query: numbers} if numbers else None, landscape=bool(page.get("landscape")))
+        handle, name = tempfile.mkstemp(prefix="bloque_", suffix=".docx")
+        os.close(handle)
+        document.save(name)
+        return Path(name)
+
+    def word_insert_block(self, query: str, group: str = "", totals: bool = False) -> dict[str, Any]:
+        docx = self._docx()
+        block = self.block_document(query, group, totals)
+        try:
+            return self._in_word(lambda: self._word().insert_file(docx, block))
+        finally:
+            block.unlink(missing_ok=True)
 
     # ------------------------------------------------------------ abrir en Windows
     def open_word(self, opener: Callable[[str], Any] | None = None) -> None:
