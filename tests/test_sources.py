@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tests.support import private_project_test
+from tests.support import private_project, private_project_test
 
 from corporate_report_compiler.compiler import validate_project
 from corporate_report_compiler.sources import (common_source, db_link_problems, function_spans, project_functions, project_tables,
@@ -236,7 +236,7 @@ class ProjectSourcesTests(unittest.TestCase):
 
     @private_project_test
     def test_query_function_source_reaches_compiler_and_restores_from_rdf(self) -> None:
-        original = next((Path(__file__).resolve().parents[1] / "proyectos").glob("PSR308W_1I*"))
+        original = private_project("PSR308W_1I")
         copied = self.root / "PSR308W_1I"
         shutil.copytree(original, copied)
         project = copied / "generado" / "PSR308W_1I.report.json"
@@ -336,7 +336,7 @@ class ProjectSourcesTests(unittest.TestCase):
 
     @private_project_test
     def test_validation_warns_if_override_loses_package_prefix(self) -> None:
-        original = next((Path(__file__).resolve().parents[1] / "proyectos").glob("PSR308Y*"))
+        original = private_project("PSR308Y")
         copied = self.root / "PSR308Y"
         shutil.copytree(original, copied)
         project = copied / "generado" / "PSR308Y.report.json"
@@ -357,7 +357,7 @@ class ProjectSourcesTests(unittest.TestCase):
 
     @private_project_test
     def test_restore_refuses_ambiguous_call_counts_without_writing(self) -> None:
-        original = next((Path(__file__).resolve().parents[1] / "proyectos").glob("PSR308Y*"))
+        original = private_project("PSR308Y")
         copied = self.root / "PSR308Y"
         shutil.copytree(original, copied)
         project = copied / "generado" / "PSR308Y.report.json"
@@ -371,7 +371,7 @@ class ProjectSourcesTests(unittest.TestCase):
 
     @private_project_test
     def test_restore_recovers_original_schema_without_replacing_formula_body(self) -> None:
-        original = next((Path(__file__).resolve().parents[1] / "proyectos").glob("RPC004*"))
+        original = private_project("RPC004")
         copied = self.root / "RPC004"
         shutil.copytree(original, copied)
         project = copied / "generado" / "RPC004.report.json"

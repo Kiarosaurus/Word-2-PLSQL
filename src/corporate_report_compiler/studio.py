@@ -24,6 +24,7 @@ from docx.shared import Mm, Pt, RGBColor
 from .compiler import validate_project
 from .diagnostics import Diagnostics
 from .reports_model import load_reports_model, reports_xml
+from .project_names import find_folder
 from .workspace import import_docx
 
 
@@ -283,7 +284,7 @@ def create_from_rdf(source: Path, projects_dir: Path, *, page: str = "1") -> dic
     if source.suffix.lower() not in {".rdf", ".xml"} or not source.is_file():
         raise ValueError("Seleccione un archivo .rdf existente (o .xml para pruebas de regresión).")
     stem = source.stem.removesuffix(".reports")
-    target = projects_dir / stem
+    target = find_folder(projects_dir, stem)        # también «P39 - <nombre> - <descripción>»
     if target.exists():
         raise FileExistsError(f"El proyecto ya existe: {target}")
     diagnostics = Diagnostics(strict=True)

@@ -35,6 +35,7 @@ from .workspace import (
     update_docx,
     workspace_outputs,
 )
+from .project_names import find_folder
 from .reports_model import TEMP_DIR, discard_conversion
 from .versions import record_compilation
 from .sources import (common_source, project_functions, project_tables, qualified,
@@ -512,7 +513,7 @@ class CompilerApplication:
             self._show("El número de página debe ser numérico (por ejemplo 42) o XX.")
             return
         name = source.stem.removesuffix(".reports")
-        target = default_projects_root() / name
+        target = find_folder(default_projects_root(), name)
         if target.exists():
             self._show(
                 f"Ya existe el proyecto {target}.\n\n"

@@ -16,7 +16,7 @@
         <button id="new-rdf">Nuevo desde Oracle Reports…</button>
       </div>
     </header>
-    <div class="search"><input id="filter" type="search" placeholder="Buscar por nombre" autocomplete="off"></div>
+    <div class="search"><input id="filter" type="search" placeholder="Buscar por página, código o descripción" autocomplete="off"></div>
     <div id="projects" class="scroll"></div>
     <footer class="foot">
       <span id="root" class="muted"></span>
@@ -35,7 +35,7 @@
       </div>
       <div class="title">
         <span id="p-sheet" class="sheet-mark empty" aria-hidden="true"><span class="paper"></span></span>
-        <div class="title-text"><h1 id="p-name"></h1><span id="p-mode"></span></div>
+        <div class="title-text"><h1 id="p-name"></h1><span id="p-desc" hidden></span><span id="p-mode"></span></div>
       </div>
     </header>
     <div id="status" class="status"></div>
@@ -113,6 +113,19 @@
     </div>
 
     <div id="tab-project" class="tab scroll" hidden>
+      <section class="naming">
+        <h2>Nombre</h2>
+        <p class="hint">La carpeta se llama «P&lt;página&gt; - &lt;código&gt; - &lt;descripción&gt;». El código
+          (<code id="p-code"></code>) es el del Word y no cambia; la descripción es opcional.</p>
+        <label for="p-description">Descripción</label>
+        <div class="row">
+          <input type="text" id="p-description" maxlength="80" autocomplete="off"
+                 placeholder="Sin descripción">
+          <button id="p-rename">Cambiar el nombre</button>
+        </div>
+        <p id="p-new-name" class="hint"></p>
+        <p id="p-items-page" class="hint"></p>
+      </section>
       <dl class="facts">
         <dt>Carpeta</dt><dd id="p-folder"></dd>
         <dt>Word</dt><dd id="p-docx"></dd>

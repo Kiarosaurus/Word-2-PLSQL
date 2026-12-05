@@ -146,17 +146,33 @@ function renderLibrary() {
   }
   for (const [group, items] of [...groups].sort(([a], [b]) => (a === "" ? -1 : b === "" ? 1 : a.localeCompare(b)))) {
     box.append(el("div", { class: "group-title" }, group || "En la carpeta principal"));
-    for (const item of items.sort((a, b) => a.name.localeCompare(b.name, "es"))) box.append(projectItem(item));
+    for (const item of items.sort(byPage)) box.append(projectItem(item));
   }
+}
+
+// «P39 PSR308Y Situación de…»: la página en su columna, el código y la descripción tal como en la carpeta.
+function projectTitle(item) {
+  if (!item.standard) return [el("span", { class: "page-tag" }), el("span", { class: "report-code" }, item.name)];
+  return [el("span", { class: "page-tag" }, item.page ? `P${item.page}` : ""),
+          el("span", { class: "report-code" }, item.code),
+          item.description ? el("span", { class: "desc" }, item.description) : null];
 }
 
 function projectItem(item) {
   return el("button", { class: "project-item", title: item.id, onclick: () => run(() => openProject(item.id)) },
     el("span", { class: `dot ${item.state}` }),
-    el("span", { class: "name" }, item.name),
+    el("span", { class: "name" }, ...projectTitle(item)),
     el("span", { class: "kind" }, item.mode === "layout" ? "PDF" : "Tabla"),
     el("span", { class: "state" }, sentence(item.state_text) + "." + (item.modified ? ` Modificado el ${item.modified}.` : "")
       + (item.has_word ? "" : " Falta el Word.")));
+}
+
+// Por número de página; los que no la tienen, al final; y después por código.
+function byPage(a, b) {
+  const pa = a.page ? Number(a.page) : Infinity;
+  const pb = b.page ? Number(b.page) : Infinity;
+  if (pa !== pb) return pa - pb;
+  return (a.code || a.name).localeCompare(b.code || b.name, "es");
 }
 
 function sentence(text) {
@@ -217,8 +233,7 @@ function enterProject(details) {
   localStorage.setItem("last", details.id);
   $("library").hidden = true;
   $("project").hidden = false;
-  $("p-name").textContent = details.name;
-  $("p-name").title = details.folder;
+  renderTitle(details);
   renderSheet(null);
   $("open-word").disabled = !details.docx;
   $("sql-text").value = "";
@@ -230,6 +245,14 @@ function enterProject(details) {
   renderProjectTab();
   selectTab("problems");
   run(() => call("validate"));
+}
+
+function renderTitle(details) {
+  $("p-name").replaceChildren(...(details.standard && details.page ? [el("span", { class: "page-tag" }, `P${details.page}`)] : []),
+    details.standard ? details.code : details.name);
+  $("p-name").title = details.folder;
+  $("p-desc").textContent = details.standard ? details.description : "";
+  $("p-desc").hidden = !(details.standard && details.description);
 }
 
 function selectTab(name) {
@@ -421,10 +444,47 @@ function renderProjectTab() {
   const project = state.project;
   $("p-folder").textContent = project.folder;
   $("p-docx").textContent = project.docx || "No se encontró el Word del proyecto.";
+  $("p-code").textContent = project.code;
+  $("p-description").value = project.standard ? project.description : "";
+  $("p-items-page").textContent = project.items_page
+    ? `La página sale de los Page Items del proyecto (P${project.items_page}_…). Se cambia en la ventana clásica.`
+    : "Los Page Items todavía no tienen número de página (PXX_…): la carpeta va sin página hasta que lo tengan.";
+  updateNamePreview();
+}
+
+let namePreviewTimer = null;
+function updateNamePreview() {
+  clearTimeout(namePreviewTimer);
+  namePreviewTimer = setTimeout(() => run(async () => {
+    if (!state.project) return;
+    const { name } = await call("project_name", $("p-description").value);
+    const same = name === state.project.name;
+    $("p-new-name").textContent = same ? "La carpeta ya tiene este nombre." : `La carpeta pasará a llamarse «${name}».`;
+    $("p-rename").disabled = same;
+  }), 150);
+}
+
+async function renameProject() {
+  if (!(await leaveSql())) return;
+  const word = await wordMustClose("Para cambiar el nombre de la carpeta Word debe soltar el archivo");
+  if (!word) return;
+  const done = busy("Cambiar el nombre", "Cambiando el nombre de la carpeta…");
+  let result;
+  try {
+    result = await call("rename_project", $("p-description").value, word.close, word.save);
+  } finally { done(); }
+  if (!result.renamed) return;
+  state.project = Object.assign(state.project, result.details);
+  localStorage.setItem("last", result.details.id);
+  renderTitle(result.details);
+  renderProjectTab();
+  run(() => call("validate"));                     // la vista previa y la revisión del SQL vuelven a empezar
+  toast(`Carpeta renombrada: ${result.details.name}.` + (result.reopen ? " Abriendo el Word otra vez…" : ""));
 }
 
 async function compileProject() {
   if (!(await leaveSql())) return;
+  if (!(await confirmWordSaved("compila"))) return;
   const button = $("compile");
   button.disabled = true;
   button.textContent = "Compilando…";
@@ -452,7 +512,7 @@ async function copyProcess() {
 // ------------------------------------------------------------------ avisos desde Python
 window.app = {
   receive(event) {
-    if (event.type === "closing") { run(confirmClose); return; }
+    if (event.type === "closing") { run(() => confirmClose(event)); return; }
     if (!state.project || (event.project && event.project !== state.project.id)) return;
     if (event.type === "validating") {
       state.validating = true;
@@ -735,17 +795,69 @@ function diffView(diff, empty) {
   return pre;
 }
 
-// Cerrar la ventana con un SQL sin guardar: Python cancela el cierre y pregunta aquí.
-async function confirmClose() {
-  if (!sqlDirty()) { await call("close_window"); return; }
+// Cerrar la ventana con un SQL sin guardar, o con el Word del proyecto sin guardar: Python cancela el
+// cierre y pregunta aquí. Primero el SQL (se pierde al cerrar), después el Word (queda abierto en Word).
+async function confirmClose(event = {}) {
+  if (sqlDirty()) {
+    const choice = await ask({
+      title: "SQL sin guardar",
+      body: [el("p", {}, `${state.sql.path} tiene cambios sin guardar. Si cierra sin guardarlos, se pierden.`)],
+      buttons: [{ label: "Cancelar", value: null }, { label: "Cerrar sin guardar", value: "discard", danger: true },
+                { label: "Guardar el SQL", value: "save", primary: true }],
+    });
+    if (!choice) return;
+    if (choice === "save" && !(await saveSql())) return;
+    if (choice === "discard") {
+      sqlText().value = state.sql.saved;
+      updateSqlState();
+    }
+  }
+  if (event.word) {
+    const choice = await ask({
+      title: "Word sin guardar",
+      body: [el("p", {}, `${event.word} tiene cambios sin guardar en Word. La ventana valida y compila lo que está ` +
+                "guardado, así que esos cambios todavía no se revisaron."),
+             el("p", {}, "Si cierra sin guardar, el Word sigue abierto con sus cambios: nada se pierde.")],
+      buttons: [{ label: "Cancelar", value: null }, { label: "Cerrar sin guardar el Word", value: "keep" },
+                { label: "Guardar el Word y cerrar", value: "save", primary: true }],
+    });
+    if (!choice) return;
+    if (choice === "save") await call("word_save");
+  }
+  await call("close_window");
+}
+
+// Antes de compilar: lo que se compila es lo guardado. Si el Word tiene cambios sin guardar, preguntar.
+async function confirmWordSaved(action) {
+  const word = await call("word_state");
+  if (!word.unsaved) return true;
   const choice = await ask({
-    title: "Cambios sin guardar",
-    body: [el("p", {}, `Hay cambios sin guardar en ${state.sql.path}. ¿Guardarlos antes de cerrar?`)],
-    buttons: [{ label: "Cancelar", value: null }, { label: "Cerrar sin guardar", value: "discard", danger: true },
-              { label: "Guardar y cerrar", value: "save", primary: true }],
+    title: "Word sin guardar",
+    body: [el("p", {}, `${word.name} tiene cambios sin guardar en Word. Se ${action} lo último guardado, sin esos cambios.`)],
+    buttons: [{ label: "Cancelar", value: null }, { label: `Usar lo guardado`, value: "saved" },
+              { label: "Guardar el Word y seguir", value: "save", primary: true }],
   });
-  if (choice === "save" && !(await saveSql())) return;
-  if (choice) await call("close_window");
+  if (!choice) return false;
+  if (choice === "save") await call("word_save");
+  return true;
+}
+
+// Antes de reemplazar el Word en la carpeta (restaurar) o de renombrar la carpeta: Word debe soltar el archivo.
+async function wordMustClose(reason) {
+  const word = await call("word_state");
+  if (!word.open) return { close: false, save: false };
+  const body = [el("p", {}, `${word.name} está abierto en Word. ${reason}, así que se cierra en Word y se vuelve a abrir al terminar.`)];
+  if (word.unsaved) body.push(el("p", {}, "Tiene cambios sin guardar: guárdelos o descártelos."));
+  const buttons = [{ label: "Cancelar", value: null }];
+  if (word.unsaved) {
+    buttons.push({ label: "Descartar los cambios del Word", value: "discard", danger: true },
+                 { label: "Guardar el Word y seguir", value: "save", primary: true });
+  } else {
+    buttons.push({ label: "Cerrar el Word y seguir", value: "close", primary: true });
+  }
+  const choice = await ask({ title: "Word abierto", body, buttons });
+  if (!choice) return null;
+  return { close: true, save: choice === "save" };
 }
 
 // ------------------------------------------------------------------ SQL
@@ -1061,12 +1173,15 @@ async function restoreVersion(version) {
   const choice = await ask({
     title: "Restaurar versión",
     body: [el("p", {}, `El proyecto volverá a la versión del ${version.label} (${version.reason}).`),
-           el("p", {}, "Antes se guarda el estado actual como otra versión, así que puede deshacerlo. " +
-             "Si el Word cambia, ciérrelo primero.")],
+           el("p", {}, "Antes se guarda el estado actual como otra versión, así que puede deshacerlo.")],
     buttons: [{ label: "Cancelar", value: null }, { label: "Restaurar", value: true, primary: true }],
   });
   if (!choice) return;
+  const word = await wordMustClose("Restaurar reemplaza el Word de la carpeta");
+  if (!word) return;
+  if (word.close) await call("word_close", word.save);
   const restored = await call("restore", version.id);
+  if (word.close) await call("open_word");
   state.project.sql = restored.details.sql;
   fillSqlFiles();
   if (state.sql.path) await openSql(state.sql.path).catch(() => {});
@@ -1089,6 +1204,21 @@ function pageInput(value) {
                        autocomplete: "off" });
 }
 
+function descriptionInput(value) {
+  return el("input", { type: "text", id: "description", value: value || "", maxlength: "80", autocomplete: "off",
+                       placeholder: "Por ejemplo: Situación de saldos de préstamos" });
+}
+
+function descriptionFields(value) {
+  return [el("label", { for: "description" }, "Descripción (opcional)"), descriptionInput(value),
+    el("p", { class: "hint" }, "Va en el nombre de la carpeta, después de la página y el código: " +
+      "«P39 - PSR308Y - Situación de saldos». Sin descripción queda «P39 - PSR308Y».")];
+}
+
+function creationNote(created) {
+  return created.note ? [el("p", { class: "hint" }, created.note)] : [];
+}
+
 function diagnosticsList(items) {
   return el("div", {}, items.map(issueCard));
 }
@@ -1099,7 +1229,8 @@ async function newFromDocx() {
   const replaces = picked.replaces || [];
   const body = [el("p", {}, `Se creará el proyecto a partir de ${picked.name}.`),
     el("label", { for: "page" }, "Número de página APEX de los filtros"), pageInput(picked.page),
-    el("p", { class: "hint" }, "Déjelo vacío para usar XX y cambiarlo después.")];
+    el("p", { class: "hint" }, "Déjelo vacío para usar XX y cambiarlo después."),
+    ...descriptionFields(picked.description)];
   if (replaces.length) {
     body.push(el("p", {}, "Ya existe un proyecto con ese nombre. Se reemplazarán estos archivos; antes se guarda una versión del proyecto:"),
       el("ul", {}, replaces.map((path) => el("li", { class: "code" }, path))));
@@ -1108,10 +1239,11 @@ async function newFromDocx() {
     buttons: [{ label: "Cancelar", value: null }, { label: replaces.length ? "Reemplazar" : "Crear", value: true, primary: true }] });
   if (!choice) return;
   const page = $("page").value;
+  const description = $("description").value;
   const done = busy("Nuevo proyecto desde Word", "Leyendo el Word y creando el proyecto…");
   let created;
-  try { created = await call("new_from_docx", picked.path, page, replaces.length > 0); } finally { done(); }
-  await afterCreation(created, created.summary ? [el("pre", {}, created.summary)] : []);
+  try { created = await call("new_from_docx", picked.path, page, replaces.length > 0, description); } finally { done(); }
+  await afterCreation(created, [...creationNote(created), ...(created.summary ? [el("pre", {}, created.summary)] : [])]);
 }
 
 async function newFromRdf() {
@@ -1120,16 +1252,18 @@ async function newFromRdf() {
   const choice = await ask({ title: "Nuevo proyecto desde Oracle Reports",
     body: [el("p", {}, `Se creará el proyecto y su Word inicial a partir de ${picked.name}.`),
       el("label", { for: "page" }, "Número de página APEX de los filtros"), pageInput(""),
-      el("p", { class: "hint" }, "Déjelo vacío para usar XX y cambiarlo después.")],
+      el("p", { class: "hint" }, "Déjelo vacío para usar XX y cambiarlo después."),
+      ...descriptionFields("")],
     buttons: [{ label: "Cancelar", value: null }, { label: "Crear", value: true, primary: true }] });
   if (!choice) return;
   const page = $("page").value;
+  const description = $("description").value;
   const done = busy("Nuevo proyecto desde Oracle Reports", "Convirtiendo el reporte y creando el Word inicial…");
   let created;
-  try { created = await call("new_from_rdf", picked.path, page); } finally { done(); }
+  try { created = await call("new_from_rdf", picked.path, page, description); } finally { done(); }
   const findings = created.findings || [];
-  await afterCreation(created, findings.length ? [el("p", {}, "Revise a mano:"),
-    el("ul", {}, findings.map((text) => el("li", {}, text)))] : []);
+  await afterCreation(created, [...creationNote(created), ...(findings.length ? [el("p", {}, "Revise a mano:"),
+    el("ul", {}, findings.map((text) => el("li", {}, text)))] : [])]);
 }
 
 async function afterCreation(created, extra) {
@@ -1159,6 +1293,8 @@ function bind() {
   }));
   $("compile").addEventListener("click", () => run(compileProject));
   $("open-folder").addEventListener("click", () => run(() => call("open_folder")));
+  $("p-description").addEventListener("input", updateNamePreview);
+  $("p-rename").addEventListener("click", () => run(renameProject));
   $("copy-process").addEventListener("click", () => run(copyProcess));
   for (const button of document.querySelectorAll(".tabs button")) {
     button.addEventListener("click", () => selectTab(button.dataset.tab));

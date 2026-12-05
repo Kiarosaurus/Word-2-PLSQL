@@ -23,6 +23,7 @@ from ..diagnostics import Diagnostics
 from ..layout_compiler import is_layout_project
 from ..project import locate_project_inputs
 from ..preview import MODES as PREVIEW_MODES, render as render_preview
+from ..project_names import ProjectNameError, find_folder, page_part, parse_folder, rename_folder
 from ..markers import catalog as marker_catalog, format_marker, spec_for
 from ..source_map import describe_origin
 from ..sql_review import QueryExpectation, available as review_available, expectations, review_text
@@ -31,8 +32,8 @@ from ..versions import (
     restore_version, save_version, text_diff, user_sql_files,
 )
 from ..workspace import (
-    default_projects_root, ensure_migration_base, existing_page, files_to_replace, format_import, import_docx,
-    workspace_outputs,
+    current_page, default_projects_root, ensure_migration_base, existing_page, files_to_replace, format_import,
+    import_docx, name_project_folder, project_folder_name, workspace_outputs,
 )
 
 PROJECT_SUFFIX = ".report.json"
@@ -53,6 +54,19 @@ class ProjectRef:
     @property
     def name(self) -> str:
         return self.folder.name
+
+    @property
+    def code(self) -> str:
+        """El código del reporte: el nombre del Word y de los archivos de generado/ (no cambia)."""
+
+        return self.report.name[:-len(PROJECT_SUFFIX)]
+
+    def naming(self) -> dict[str, Any]:
+        """Código, página y descripción según el nombre de la carpeta («P39 - PSR308Y - …»)."""
+
+        parsed = parse_folder(self.name, self.code)
+        return {"code": self.code, "page": parsed.page if parsed else None,
+                "description": parsed.description if parsed else "", "standard": parsed is not None}
 
     @property
     def generated(self) -> Path:
@@ -167,6 +181,7 @@ class Workbench:
                 state, text = "valid", f"Compilado sin errores el {_stamp(valid.created)}"
             projects.append({
                 "id": project.id, "name": project.name, "group": str(Path(project.id).parent.as_posix()),
+                **project.naming(),
                 "mode": "layout" if is_layout_project(project.report) else "simple",
                 "state": state, "state_text": text, "modified": _stamp(modified),
                 "modified_ts": modified or 0, "has_word": project.docx is not None and project.docx.exists(),
@@ -194,7 +209,8 @@ class Workbench:
     def details(self) -> dict[str, Any]:
         project = self._require()
         return {
-            "id": project.id, "name": project.name, "folder": str(project.folder),
+            "id": project.id, "name": project.name, "folder": str(project.folder), **project.naming(),
+            "items_page": page_part(current_page(project.report)),
             "mode": "layout" if is_layout_project(project.report) else "simple",
             "docx": str(project.docx) if project.docx else None,
             "docx_name": project.docx.name if project.docx else None,
@@ -442,12 +458,32 @@ class Workbench:
     def suggested_page(self, docx: str) -> str:
         return existing_page(Path(docx), self.root) or ""
 
+    def suggested_description(self, source: str) -> str:
+        """La descripción que ya tiene la carpeta del mismo reporte (al volver a cargar su Word)."""
+
+        code = Path(source).stem.removesuffix(".reports")
+        folder = find_folder(self.root, code)
+        parsed = parse_folder(folder.name, code) if folder.exists() else None
+        return parsed.description if parsed else ""
+
+    def _name_folder(self, folder: Path, code: str, page: str, description: str | None) -> tuple[Path, str]:
+        """Pone a la carpeta recién creada (o recargada) su nombre «P<página> - <código> - <descripción>».
+
+        Si no se puede (un archivo abierto), el proyecto queda creado igual con el nombre que tenía.
+        """
+
+        try:
+            return name_project_folder(folder, code, page, description), ""
+        except ProjectNameError as exc:
+            return folder, f"La carpeta quedó como «{folder.name}»: {exc}"
+
     def replaced_by(self, docx: str) -> list[str]:
         """Archivos de un proyecto existente que reemplazaría cargar este Word."""
 
         return [_relative_to(self.root, path) for path in files_to_replace(Path(docx), self.root)]
 
-    def new_from_docx(self, docx: str, page: str = "", *, replace: bool = False) -> dict[str, Any]:
+    def new_from_docx(self, docx: str, page: str = "", *, replace: bool = False,
+                      description: str | None = None) -> dict[str, Any]:
         page = self._page(page)
         result = import_docx(Path(docx), projects_root=self.root, page=page, replace=replace)
         data = result.diagnostics.to_dict(origins=True)
@@ -456,15 +492,17 @@ class Workbench:
         payload: dict[str, Any] = {"created": created, "items": items, "errors": data["errors"],
                                    "summary": format_import(result, page) if created else ""}
         if created:
-            payload["project"] = self.open(result.paths.project_dir.resolve().relative_to(self.root).as_posix())
+            folder, payload["note"] = self._name_folder(result.paths.project_dir.resolve(), result.paths.docx.stem,
+                                                        page, description)
+            payload["project"] = self.open(folder.relative_to(self.root).as_posix())
         return payload
 
-    def new_from_rdf(self, rdf: str, page: str = "") -> dict[str, Any]:
+    def new_from_rdf(self, rdf: str, page: str = "", description: str | None = None) -> dict[str, Any]:
         from ..studio import create_from_rdf
 
         page = self._page(page)
         source = Path(rdf)
-        target = self.root / source.stem.removesuffix(".reports")
+        target = find_folder(self.root, source.stem.removesuffix(".reports"))
         if target.exists():
             raise ServiceError(f"Ya existe el proyecto «{target.name}». Ábralo desde la biblioteca.")
         try:
@@ -475,9 +513,43 @@ class Workbench:
         payload: dict[str, Any] = {"created": bool(created.get("project")), "items": items,
                                    "findings": created.get("findings") or []}
         if created.get("project"):
-            folder = Path(created["project"]).resolve().parent.parent
+            report = Path(created["project"]).resolve()
+            folder, payload["note"] = self._name_folder(report.parent.parent, report.name[:-len(PROJECT_SUFFIX)],
+                                                        page, description)
             payload["project"] = self.open(folder.relative_to(self.root).as_posix())
         return payload
+
+    # ------------------------------------------------------------ nombre de la carpeta
+    def project_name(self, description: str | None = None) -> str:
+        """El nombre que tendría la carpeta: la página de los Page Items, el código y la descripción."""
+
+        project = self._require()
+        return project_folder_name(project.folder, project.code, None, description)
+
+    def rename_project(self, description: str = "", *, close_word: bool = False,
+                       save_word: bool = False) -> dict[str, Any]:
+        """Renombra la carpeta a «P<página> - <código> - <descripción>» (la página, la de los Page Items).
+
+        Con el Word del proyecto abierto no se puede: con ``close_word`` se cierra antes (guardándolo si
+        ``save_word``) y la respuesta dice si hay que volver a abrirlo.
+        """
+
+        project = self._require()
+        name = self.project_name(description)
+        if name == project.name:
+            return {"renamed": False, "reopen": False, "details": self.details()}
+        reopen = False
+        if close_word and project.docx is not None:
+            state = self.word_state()
+            if state.get("open"):
+                self._in_word(lambda: self._word().close(project.docx, save=save_word))
+                reopen = True
+        try:
+            folder = rename_folder(project.folder, name)
+        except ProjectNameError as exc:
+            raise ServiceError(str(exc)) from exc
+        details = self.open(folder.relative_to(self.root).as_posix())
+        return {"renamed": True, "reopen": reopen, "details": details}
 
     # ------------------------------------------------------------ Word: ir al error, marcadores y bloques
     def _word(self) -> Any:
@@ -500,6 +572,31 @@ class Workbench:
             return action()
         except WordError as exc:
             raise ServiceError(str(exc)) from exc
+
+    def word_state(self, timeout: float = 4) -> dict[str, Any]:
+        """Si el Word del proyecto está abierto y si tiene cambios sin guardar (sin abrir Word).
+
+        Si no se puede saber (sin pywin32, Word sin responder), ``open`` y ``unsaved`` son None.
+        """
+
+        from .word_link import WordError
+
+        project = self._require()
+        if project.docx is None or not project.docx.exists():
+            return {"open": False, "unsaved": False, "name": None}
+        try:
+            state = self._word().state(project.docx, timeout=timeout)
+        except WordError:
+            state = {"open": None, "unsaved": None}
+        except Exception:                           # COM caído: no impide cerrar ni compilar
+            state = {"open": None, "unsaved": None}
+        return dict(state, name=project.docx.name)
+
+    def word_save(self) -> dict[str, Any]:
+        return self._in_word(lambda: self._word().save(self._docx()))
+
+    def word_close(self, save: bool = False) -> dict[str, Any]:
+        return self._in_word(lambda: self._word().close(self._docx(), save=save))
 
     def word_go(self, origin: dict[str, Any]) -> dict[str, Any]:
         """Lleva el cursor de Word al lugar de un problema (párrafo, celda o texto)."""

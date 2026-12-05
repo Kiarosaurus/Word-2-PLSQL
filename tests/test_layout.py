@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tests.support import private_project_test
+from tests.support import private_project, private_project_test
 
 from docx import Document
 from docx.shared import Mm
@@ -106,7 +106,7 @@ class LayoutReaderTests(unittest.TestCase):
 
     @private_project_test
     def test_reports_hierarchy_uses_one_detail_pass_and_group_subtotals(self) -> None:
-        project_dir = next((ROOT / "proyectos").glob("FCR118_E*"))
+        project_dir = private_project("FCR118_E")
         project = project_dir / "generado" / "FCR118_E.report.json"
         result = validate_project(project)
         self.assertTrue(result.valid, result.diagnostics.to_dict())
@@ -155,7 +155,7 @@ class LayoutReaderTests(unittest.TestCase):
 
     @private_project_test
     def test_psr308w_paid_planilla_frame_uses_group_balance_trigger(self) -> None:
-        project_dir = next((ROOT / "proyectos").glob("PSR308W_1I*"))
+        project_dir = private_project("PSR308W_1I")
         project = project_dir / "generado" / "PSR308W_1I.report.json"
         result = validate_project(project, strict=False)
         self.assertTrue(result.valid, result.diagnostics.to_dict())
@@ -173,7 +173,7 @@ class LayoutReaderTests(unittest.TestCase):
 
     @private_project_test
     def test_psr308w_decree_and_observations_are_one_bottom_block(self) -> None:
-        project_dir = next((ROOT / "proyectos").glob("PSR308W_1I*"))
+        project_dir = private_project("PSR308W_1I")
         project = project_dir / "generado" / "PSR308W_1I.report.json"
         result = validate_project(project, strict=False)
         self.assertTrue(result.valid, result.diagnostics.to_dict())
@@ -213,7 +213,7 @@ class LayoutReaderTests(unittest.TestCase):
     @private_project_test
     def test_report_bottom_marker_puts_signatures_at_the_bottom_of_the_last_page(self) -> None:
         import shutil
-        source = ROOT / "proyectos" / "FCR106"
+        source = private_project("FCR106")
         target = self.root / "FCR106"
         shutil.copytree(source, target, ignore=shutil.ignore_patterns("~$*", "*.bak", "__pycache__"))
         document = Document(target / "FCR106.docx")
@@ -229,7 +229,7 @@ class LayoutReaderTests(unittest.TestCase):
 
     @private_project_test
     def test_fcr106_rdf_initial_values_make_process_arguments_commentable(self) -> None:
-        project = ROOT / "proyectos" / "FCR106" / "generado" / "FCR106.report.json"
+        project = private_project("FCR106") / "generado" / "FCR106.report.json"
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)
             result = compile_project(project, output, process_directory=output)
@@ -651,7 +651,7 @@ class LayoutReaderTests(unittest.TestCase):
 
     @private_project_test
     def test_group_marker_resolves_reports_field_name(self) -> None:
-        project_dir = next((ROOT / "proyectos").glob("FCR118_E*"))
+        project_dir = private_project("FCR118_E")
         diagnostics = Diagnostics(strict=True)
         model = load_reports_model(project_dir / "generado" / "FCR118_E.reports.xml", diagnostics)
         self.assertIsNotNone(model, diagnostics.to_dict())
@@ -972,7 +972,7 @@ class LayoutReaderTests(unittest.TestCase):
     @private_project_test
     def test_group_bottom_infers_reports_group_from_field_or_summary(self) -> None:
         diagnostics = Diagnostics(strict=True)
-        model = load_reports_model(ROOT / "proyectos" / "FCR108_B" / "generado" /
+        model = load_reports_model(private_project("FCR108_B") / "generado" /
                                    "FCR108_B.reports.xml", diagnostics)
         self.assertIsNotNone(model, diagnostics.to_dict())
         for name in ("F_tip_com", "CS_imp_car"):
@@ -993,7 +993,7 @@ class LayoutReaderTests(unittest.TestCase):
 
     @private_project_test
     def test_reports_page_repeat_and_fixed_height_come_from_the_rdf(self) -> None:
-        model = load_reports_model(ROOT / "proyectos" / "FCR106" / "generado" / "FCR106.reports.xml",
+        model = load_reports_model(private_project("FCR106") / "generado" / "FCR106.reports.xml",
                                    Diagnostics())
         self.assertIsNotNone(model)
         # El marco del encabezado de cuenta es «allPage»; los campos no declaran elasticidad (fija).

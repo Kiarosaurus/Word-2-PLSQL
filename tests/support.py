@@ -25,6 +25,14 @@ from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
 
 
+def private_project(code: str) -> Path:
+    """La carpeta local del reporte ``code`` («P39 - PSR308Y - …», «PSR308Y - …» o «PSR308Y»)."""
+
+    from corporate_report_compiler.project_names import find_folder
+
+    return find_folder(Path(__file__).resolve().parents[1] / "proyectos", code)
+
+
 private_project_test = unittest.skipUnless(
     os.environ.get("PRINT_PRIVATE_PROJECT_TESTS") == "1",
     "Prueba opcional con proyectos locales no versionados; habilitar con PRINT_PRIVATE_PROJECT_TESTS=1.",

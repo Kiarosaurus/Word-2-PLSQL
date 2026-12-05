@@ -83,6 +83,9 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="Reporte original de Oracle Reports (.rdf o .xml): resuelve los marcadores con su Modelo de Datos.",
     )
+    new.add_argument("--descripcion", default=None,
+                     help="Descripción para el nombre de la carpeta: «P<página> - <nombre> - <descripción>». "
+                          "Sin ella se conserva la que ya tenga la carpeta.")
     new.add_argument("--json", action="store_true", help="Imprime diagnósticos como JSON.")
     new.add_argument("--debug", action="store_true", help="Muestra traceback ante un fallo interno.")
     new.add_argument("--revision", action="store_true",
@@ -101,6 +104,7 @@ def build_parser() -> argparse.ArgumentParser:
     rdf.add_argument("--rdf", required=True, type=Path)
     rdf.add_argument("--projects-dir", type=Path, default=Path("proyectos"))
     rdf.add_argument("--page", default="1")
+    rdf.add_argument("--descripcion", default=None, help="Descripción para el nombre de la carpeta.")
     queries = commands.add_parser("studio-queries", help="Crea proyecto y Word desde consultas SQL.")
     queries.add_argument("--name", required=True)
     queries.add_argument("--query", action="append", required=True, help="NOMBRE=ruta.sql; repetible")
@@ -124,12 +128,45 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Vuelve el proyecto a esa versión (antes guarda el estado actual); "
                              "«base» vuelve solo el SQL a lo migrado.")
     versions.add_argument("--debug", action="store_true", help="Muestra traceback ante un fallo interno.")
+    names = commands.add_parser(
+        "nombres", help="Lista las carpetas de proyecto que no se llaman «P<página> - <nombre> - <descripción>».")
+    names.add_argument("--projects-dir", type=Path, help="Carpeta de proyectos (por defecto proyectos/ del compilador).")
+    names.add_argument("--aplicar", action="store_true", help="Renombra las carpetas listadas.")
+    names.add_argument("--excluir", action="append", default=[], metavar="CARPETA",
+                       help="Carpeta que no se renombra (por ejemplo una con scripts instalados); repetible.")
+    names.add_argument("--debug", action="store_true", help="Muestra traceback ante un fallo interno.")
     review = commands.add_parser(
         "revisar-sql", help="Revisa la sintaxis del SQL del proyecto y su coherencia con el Word (sin conexión).")
     review.add_argument("--project", required=True, type=Path,
                         help="Carpeta proyectos/<nombre>, su .report.json o su Word.")
     review.add_argument("--debug", action="store_true", help="Muestra traceback ante un fallo interno.")
     return parser
+
+
+def _names(arguments: argparse.Namespace) -> int:
+    from .project_names import ProjectNameError, rename_folder
+    from .workspace import folder_renames
+
+    excluded = {name.casefold() for name in arguments.excluir}
+    pending = [(folder, name) for folder, name in folder_renames(arguments.projects_dir)
+               if folder.name.casefold() not in excluded]
+    if not pending:
+        print("Todas las carpetas ya siguen el formato «P<página> - <nombre> - <descripción>».")
+        return 0
+    failed = 0
+    for folder, name in pending:
+        if not arguments.aplicar:
+            print(f"{folder.name}\n  -> {name}")
+            continue
+        try:
+            rename_folder(folder, name)
+            print(f"{folder.name}\n  -> {name}")
+        except ProjectNameError as exc:
+            failed += 1
+            print(f"{folder.name}: {exc}", file=sys.stderr)
+    if not arguments.aplicar:
+        print(f"\n{len(pending)} carpeta(s) por renombrar. Use --aplicar para renombrarlas.")
+    return 1 if failed else 0
 
 
 def _review_sql(arguments: argparse.Namespace) -> int:
@@ -307,6 +344,15 @@ def _new_project(arguments: argparse.Namespace) -> int:
                 print(f"Solución: {item['suggestion']}", file=sys.stderr)
         if result.written:
             print(format_import(result, page))
+    if result.written and result.paths is not None:
+        from .project_names import ProjectNameError
+        from .workspace import name_project_folder
+        try:
+            folder = name_project_folder(result.paths.project_dir, result.paths.docx.stem, page, arguments.descripcion)
+            if folder != result.paths.project_dir:
+                print(f"Carpeta del proyecto: {folder}", file=sys.stderr)
+        except ProjectNameError as exc:
+            print(f"La carpeta quedó como {result.paths.project_dir.name}: {exc}", file=sys.stderr)
     if not result.written:
         return 3 if any(item.code.startswith("IO-") for item in result.diagnostics.items) else 1
     return 0
@@ -347,6 +393,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             from .studio import create_from_rdf, create_from_queries, preview_project
             if arguments.command == "studio-rdf":
                 payload = create_from_rdf(arguments.rdf, arguments.projects_dir, page=arguments.page)
+                if payload.get("project"):
+                    from .workspace import name_project_folder
+                    report = Path(payload["project"])
+                    folder = name_project_folder(report.parent.parent, report.name[:-len(".report.json")],
+                                                 arguments.page, arguments.descripcion)
+                    payload["project"] = str(folder / report.parent.name / report.name)
+                    payload["word"] = str(folder / Path(payload["word"]).name) if payload.get("word") else None
             elif arguments.command == "studio-queries":
                 entries = dict(entry.split("=", 1) for entry in arguments.query)
                 payload = create_from_queries(arguments.name, {name: Path(path) for name, path in entries.items()},
@@ -363,6 +416,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _versions(arguments)
         if arguments.command == "revisar-sql":
             return _review_sql(arguments)
+        if arguments.command == "nombres":
+            return _names(arguments)
         result = _run_project(arguments, parser)
         if arguments.corregir and result.diagnostics.marker_issues:
             revision = _revision(result.diagnostics.marker_issues)

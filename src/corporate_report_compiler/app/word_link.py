@@ -98,12 +98,12 @@ _executor: ThreadPoolExecutor | None = None
 _executor_lock = threading.Lock()
 
 
-def _on_com_thread(function: Callable[..., Any], *args: Any) -> Any:
+def _on_com_thread(function: Callable[..., Any], *args: Any, timeout: float = 120) -> Any:
     global _executor
     with _executor_lock:
         if _executor is None:
             _executor = ThreadPoolExecutor(1, thread_name_prefix="word-com", initializer=_initialize)
-    return _executor.submit(function, *args).result(timeout=120)
+    return _executor.submit(function, *args).result(timeout=timeout)
 
 
 def _running_word() -> Any:
@@ -159,10 +159,69 @@ class WordLink:
         self._opener = opener or _open_word
         self._same_thread = same_thread
 
-    def _call(self, function: Callable[..., Any], *args: Any) -> Any:
-        return function(*args) if self._same_thread else _on_com_thread(function, *args)
+    def _call(self, function: Callable[..., Any], *args: Any, timeout: float = 120) -> Any:
+        return function(*args) if self._same_thread else _on_com_thread(function, *args, timeout=timeout)
 
     # ------------------------------------------------------------ documento
+    def _open_document(self, path: Path) -> Any | None:
+        """El documento si ya está abierto en Word; None si no (no abre Word ni el documento)."""
+
+        app = self._connect()
+        if app is None:
+            return None
+        for number in range(1, int(app.Documents.Count) + 1):
+            document = app.Documents(number)
+            if _same_file(str(document.FullName), path):
+                return document
+        return None
+
+    def state(self, path: Path, *, timeout: float = 4) -> dict[str, Any]:
+        """{"open": ¿está abierto en Word?, "unsaved": ¿tiene cambios sin guardar?}. Si Word no responde
+        a tiempo (un diálogo abierto, por ejemplo), {"open": None, "unsaved": None}: no se sabe."""
+
+        try:
+            return self._call(self._state, Path(path), timeout=timeout)
+        except TimeoutError:
+            return {"open": None, "unsaved": None}
+
+    def _state(self, path: Path) -> dict[str, Any]:
+        document = self._open_document(path)
+        if document is None:
+            return {"open": False, "unsaved": False}
+        return {"open": True, "unsaved": not bool(document.Saved)}
+
+    def save(self, path: Path) -> dict[str, Any]:
+        """Guarda el Word (solo cuando la persona lo pide en un aviso)."""
+
+        return self._call(self._save, Path(path))
+
+    def _save(self, path: Path) -> dict[str, Any]:
+        document = self._open_document(path)
+        if document is None:
+            return {"saved": False}
+        try:
+            document.Save()
+        except Exception as exc:
+            raise WordError(f"Word no pudo guardar {path.name}: guárdelo en Word (Ctrl+S) y vuelva a intentarlo.") from exc
+        return {"saved": True}
+
+    def close(self, path: Path, *, save: bool) -> dict[str, Any]:
+        """Cierra el documento en Word (guardándolo o no); Word sigue abierto con lo demás."""
+
+        return self._call(self._close, Path(path), save)
+
+    def _close(self, path: Path, save: bool) -> dict[str, Any]:
+        document = self._open_document(path)
+        if document is None:
+            return {"closed": False}
+        try:
+            if save:
+                document.Save()
+            document.Close(0)                  # wdDoNotSaveChanges: lo que había que guardar ya se guardó
+        except Exception as exc:
+            raise WordError(f"Word no pudo cerrar {path.name}: ciérrelo en Word y vuelva a intentarlo.") from exc
+        return {"closed": True}
+
     def _document(self, path: Path) -> Any:
         app = self._connect()
         if app is not None:

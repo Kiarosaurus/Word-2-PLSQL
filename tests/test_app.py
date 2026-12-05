@@ -131,13 +131,14 @@ class ServiceTests(AppTestCase):
         shutil.copy2(self.root / "demo" / "entidades" / "entidades.docx", source)
         created = self.bench.new_from_docx(str(source), "42")
         self.assertTrue(created["created"], created["items"])
-        self.assertEqual(created["project"]["id"], "ventas")
+        self.assertEqual(created["project"]["id"], "P42 - ventas")          # la carpeta lleva la página
         self.assertIn("P42_", created["summary"])
         self.assertEqual(self.bench.suggested_page(str(source)), "42")
         self.assertTrue(self.bench.replaced_by(str(source)))
         again = self.bench.new_from_docx(str(source), "42", replace=True)
         self.assertTrue(again["created"])
-        self.assertEqual(len(list_versions(self.root / "ventas")), 1)
+        self.assertEqual(again["project"]["id"], "P42 - ventas")            # la misma carpeta
+        self.assertEqual(len(list_versions(self.root / "P42 - ventas")), 1)
 
     def test_sql_review_of_the_project_and_of_unsaved_text(self) -> None:
         from corporate_report_compiler import sql_review

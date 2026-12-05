@@ -67,11 +67,18 @@ Si se desea un estilo distinto del que tiene el Word sin abrir Word, puede escri
 
 ### 2.2 Carpeta de proyectos
 
-Cada reporte vive en `proyectos\<nombre>\`, donde `<nombre>` es el nombre del DOCX. En la carpeta del reporte queda solo lo que se mira o se sube; el material de trabajo va en la subcarpeta `generado\`, que existe siempre:
+Cada reporte vive en su carpeta de `proyectos\`. El nombre del reporte (su **código**) es el nombre del DOCX: `ventas.docx` es el reporte `ventas`. La carpeta se llama `P<página> - <código> - <descripción>`:
+
+- `P42 - ventas - Ventas del mes`, con descripción, o `P42 - ventas`, sin ella.
+- **Página.** Es la de los Page Items del proyecto en APEX (`P42_…`). Mientras los Page Items no tengan número (`PXX_…`), la carpeta va sin página: `ventas - Ventas del mes`.
+- **Descripción.** Es opcional. Se escribe al crear el proyecto o después, en la pestaña «Proyecto» de la ventana de trabajo.
+- **Qué no cambia.** El código no cambia: es el nombre del Word y de los archivos de `generado\`. Por eso cambiar la página o la descripción no cambia nada de lo que se compila.
+
+En la carpeta del reporte queda solo lo que se mira o se sube; el material de trabajo va en la subcarpeta `generado\`, que existe siempre:
 
 ```
 proyectos\
-  ventas\
+  P42 - ventas - Ventas del mes\
     ventas.docx               <- plantilla (se edita en Word)
     apex_process.sql          <- lo único que se pega en APEX
     generado\                 <- no se sube a APEX
@@ -85,8 +92,10 @@ El `.sql` no se sube a APEX como archivo: al compilar, la consulta se copia dent
 
 Reglas de la carpeta:
 
-- Si el DOCX elegido está en otra carpeta (Descargas, correo, red), se **copia** a `proyectos\<nombre>\<nombre>.docx`. Si ya está allí, se usa en su sitio.
-- Si se vuelve a cargar un DOCX con el **mismo nombre**, la herramienta pide confirmación y reemplaza solo sus archivos conocidos: el DOCX, `apex_process.sql` y los cuatro de `generado\`. Antes guarda antes una versión del proyecto completo en `proyectos\<nombre>\.versiones\` (se conservan las 3 más recientes).
+- Si el DOCX elegido está en otra carpeta (Descargas, correo, red), se **copia** a la carpeta del reporte con su nombre (`ventas.docx`). Si ya está allí, se usa en su sitio.
+- Al volver a cargar un Word, se usa la carpeta que ya tiene ese reporte, se llame como se llame (`ventas`, `P42 - ventas` o `P42 - ventas - Ventas del mes`): no se crea otra.
+- **Renombrar las carpetas existentes.** Para pasar las carpetas de la carpeta principal al formato, desde la línea de comandos: `nombres` lista las que no lo siguen y cómo quedarían; `nombres --aplicar` las renombra. Las de subcarpetas como `demo\` no se tocan. Excluya con `--excluir <carpeta>` las que tengan scripts instalados con su ruta, como `ticket`. Si un archivo del proyecto está abierto (el Word), esa carpeta no se renombra y se avisa.
+- Si se vuelve a cargar un DOCX con el **mismo nombre**, la herramienta pide confirmación y reemplaza solo sus archivos conocidos: el DOCX, `apex_process.sql` y los cuatro de `generado\`. Antes guarda una versión del proyecto completo en `proyectos\<nombre>\.versiones\` (se conservan las 3 más recientes).
 - **Versiones del proyecto.** Una versión es una copia del proyecto completo (Word, `generado\` y `apex_process.sql`), en `proyectos\<nombre>\.versiones\`. Se guarda sola antes de que la herramienta reemplace o modifique archivos (volver a cargar o actualizar el Word, cambiar Page Items, esquemas o DB links, aplicar correcciones, restaurar) y al compilar sin errores (queda marcada como *válida*). Si nada cambió desde la última, no se crea otra. Se conservan las 3 más recientes, pero nunca se borra la última válida. Todo es local: no usa red ni Git. Desde la línea de comandos: `versiones --project <carpeta>` las lista; `--guardar "nota"`, `--comparar <versión>` y `--restaurar <versión>` (que guarda antes el estado actual). Para restaurar, cierre el Word del proyecto.
 - Cualquier **otro archivo** que se guarde en la carpeta del reporte o en `generado\` (notas, capturas, documentación) no se toca nunca.
 - La compilación reemplaza únicamente `apex_process.sql`, `generado\template.json` y `generado\validation.json`.
@@ -153,14 +162,24 @@ apex-report-compiler-gui               # ventana clásica
 
 La ventana se abre acoplada al borde derecho de la pantalla, para trabajar con Word abierto a su lado todo el tiempo: no hace falta cerrar ni volver a abrir Word. Funciona sin red (usa el WebView2 de Windows) y no se conecta a ninguna base de datos.
 
-- **Proyectos.** Lista los proyectos de `proyectos\` con su estado: compilado sin errores, cambios desde la última compilación válida, o sin compilar. Desde aquí se crean proyectos desde un Word o desde Oracle Reports.
+- **Proyectos.** Lista los proyectos de `proyectos\` ordenados por página, con su página, su código y su descripción, y su estado: compilado sin errores, cambios desde la última compilación válida, o sin compilar. El filtro busca también en la descripción. Desde aquí se crean proyectos desde un Word o desde Oracle Reports; el diálogo pide la página y, opcional, la descripción para el nombre de la carpeta (sección 2.2).
 - **Validación al guardar.** Con un proyecto abierto, la ventana vigila su Word, su `.report.json` y sus SQL. Cada vez que guarda el Word (Ctrl+S) o un SQL, valida sola en segundo plano y muestra el resultado: no hay que pulsar «Actualizar Word» ni «Validar».
 - **Problemas.** Cada error indica dónde está: en el Word (cuerpo, encabezado o pie; tabla, fila y celda; y el texto del párrafo), o el archivo SQL, que se abre con un clic. «Ir al lugar en Word» selecciona ese párrafo o celda en el Word abierto (sección 3.3.3). Si el marcador tiene una corrección inequívoca, la muestra («en el Word cambie `{{SUM:X}}` por `{{COLUMN:X}}`»). «Copiar el texto» copia el párrafo para buscarlo en Word con Ctrl+B.
-- **SQL.** Editor de las consultas `q_*.sql` y de las fórmulas de Reports, con colores de sintaxis (palabras reservadas, funciones, textos, `:parámetros`, `@dblink`, comentarios) y revisión mientras se escribe (sección 3.3.1). Ctrl+S guarda y valida. Si el archivo cambió fuera de la ventana, avisa antes de sobrescribirlo. Si cierra la ventana con cambios sin guardar, pregunta si guardarlos.
+- **SQL.** Editor de las consultas `q_*.sql` y de las fórmulas de Reports, con colores de sintaxis (palabras reservadas, funciones, textos, `:parámetros`, `@dblink`, comentarios) y revisión mientras se escribe (sección 3.3.1). Ctrl+S guarda y valida. Si el archivo cambió fuera de la ventana, avisa antes de sobrescribirlo. Antes de cambiar de archivo, de proyecto o de cerrar la ventana con cambios sin guardar, pregunta si guardarlos o descartarlos.
 - **Vista previa.** Dibuja el reporte con datos de ejemplo, desde lo que dejó la última validación (sección 3.3.2).
 - **Insertar.** Marcadores y tablas de datos listas para poner en el Word donde está el cursor (sección 3.3.3).
 - **Versiones.** Lista las versiones del proyecto (sección 2.2), permite guardar una con nota, ver qué cambió (el Word se compara por su texto) y restaurarla.
 - **Compilar.** Genera los archivos, guarda la versión válida y deja a mano «Copiar el proceso APEX» y «Abrir la carpeta».
+- **Proyecto.** Muestra el código del reporte y permite escribir o cambiar la descripción. Mientras escribe, muestra cómo quedará el nombre de la carpeta, y «Cambiar el nombre» la renombra. La página la toma de los Page Items: si cambia la página en la ventana clásica, vuelva aquí y pulse «Cambiar el nombre» para actualizarla. Si el Word del proyecto está abierto, se cierra antes de renombrar y se vuelve a abrir al terminar. Si tiene cambios sin guardar, pregunta si guardarlos o descartarlos.
+
+**Avisos antes de perder o saltarse cambios.** La ventana valida y compila lo que está **guardado** en disco. Por eso:
+
+| Situación | Aviso |
+|---|---|
+| Cerrar la ventana con un SQL sin guardar | Guardar el SQL, cerrar sin guardar (se pierde) o cancelar |
+| Cerrar la ventana con el Word del proyecto sin guardar | Guardar el Word y cerrar, cerrar sin guardarlo (el Word sigue abierto con sus cambios) o cancelar |
+| Compilar con el Word sin guardar | Guardar el Word y compilar, compilar lo último guardado o cancelar |
+| Restaurar una versión o renombrar la carpeta con el Word abierto | Se cierra el Word (guardándolo o descartando sus cambios, a elección) y se vuelve a abrir al terminar |
 
 Page Items, esquemas y DB links de tablas y funciones, y los archivos temporales se administran todavía en la **ventana clásica**, que se abre desde la ventana de trabajo («Abrir la ventana clásica»).
 
@@ -205,7 +224,7 @@ Es una aproximación: los datos son inventados, las condiciones y fórmulas PL/S
 
 #### 3.3.3 Trabajar en el Word desde la ventana
 
-La ventana se comunica con el Word abierto en el mismo equipo (por COM de Windows, sin red). Si el Word del proyecto no está abierto, lo abre. Nunca guarda el Word: guárdelo con Ctrl+S y la ventana vuelve a validar sola.
+La ventana se comunica con el Word abierto en el mismo equipo (por COM de Windows, sin red). Si el Word del proyecto no está abierto, lo abre. Solo guarda el Word cuando usted lo elige en un aviso (al cerrar, compilar, restaurar o renombrar); lo normal es guardarlo con Ctrl+S, y la ventana vuelve a validar sola.
 
 - **Ir al lugar en Word.** En cada problema del Word, selecciona el párrafo o la celda donde está y trae Word al frente. Se ubica por tabla, fila y celda, o por el texto del párrafo (si el texto se repite, por su posición). Si el Word tiene cambios sin guardar que movieron ese lugar, guárdelo y vuelva a intentarlo.
 - **Pestaña Insertar.** Elija arriba la consulta, la columna y, si corresponde, el formato (`999,990.00`, `DD/MM/YYYY`). Cada marcador de la lista se muestra ya armado (`{{SUM:CAJA.TOTAL|999,990.00}}`) y «Insertar» lo escribe en el Word donde está el cursor; «Copiar» lo deja en el portapapeles. Los marcadores que se completan a mano (anchos de columnas laterales, condiciones de `ROW_IF`) se insertan con su ejemplo.
@@ -533,8 +552,8 @@ Compilador | Publicar | apex_process.sql en proyectos\<nombre>\; template.json y
 La interfaz gráfica hace todo esto con los botones. Desde la línea de comandos:
 
 ```
-# Cargar el Word en proyectos\ventas\ (desde cualquier carpeta)
-apex-report-compiler new --docx C:\Descargas\ventas.docx --page 42
+# Cargar el Word en proyectos\P42 - ventas - Ventas del mes\ (desde cualquier carpeta)
+apex-report-compiler new --docx C:\Descargas\ventas.docx --page 42 --descripcion "Ventas del mes"
 
 # Volver a cargarlo con el mismo nombre: --replace guarda antes una versión en .versiones\
 apex-report-compiler new --docx C:\Descargas\ventas.docx --page 42 --replace
@@ -545,15 +564,15 @@ Valide, sin escribir artefactos:
 ```
 # Solo revisa; útil después de cada cambio en Word, SQL o proyecto
 apex-report-compiler validate `
-  --project .\proyectos\ventas\generado\ventas.report.json
+  --project ".\proyectos\P42 - ventas - Ventas del mes\generado\ventas.report.json"
 ```
 
 Compile cuando la validación sea correcta:
 
 ```
-# Sin --output: apex_process.sql va a proyectos\ventas\ y el resto a generado\
+# Sin --output: apex_process.sql va a la carpeta del reporte y el resto a generado\
 apex-report-compiler compile `
-  --project .\proyectos\ventas\generado\ventas.report.json
+  --project ".\proyectos\P42 - ventas - Ventas del mes\generado\ventas.report.json"
 ```
 
 Otras opciones:

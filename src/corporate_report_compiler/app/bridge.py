@@ -132,14 +132,29 @@ class Api:
 
     # ------------------------------------------------------------ cerrar la ventana
     def _closing(self) -> bool:
-        """Al cerrar con un SQL sin guardar, se cancela el cierre y la página pregunta qué hacer."""
+        """Al cerrar con un SQL sin guardar, o con el Word del proyecto abierto y sin guardar, se cancela
+        el cierre y la página pregunta qué hacer."""
 
-        if self._unsaved and not self._may_close:
-            threading.Thread(target=self._send, args=({"type": "closing", "file": self._unsaved},),
-                             daemon=True).start()
-            return False
+        if not self._may_close:
+            word = self._word_unsaved()
+            if self._unsaved or word:
+                threading.Thread(target=self._send, args=({"type": "closing", "file": self._unsaved,
+                                                           "word": word},), daemon=True).start()
+                return False
         self._unwatch()
         return True
+
+    def _word_unsaved(self) -> str | None:
+        """El nombre del Word del proyecto si está abierto con cambios sin guardar (si no se sabe, None)."""
+
+        if self._workbench.current is None:
+            return None
+        try:
+            state = self._workbench.word_state(timeout=2)
+        except Exception:                                   # nunca impedir cerrar por esto
+            logging.exception("No se pudo consultar el Word al cerrar")
+            return None
+        return state.get("name") if state.get("unsaved") else None
 
     @_guard
     def set_unsaved(self, path: str | None = None) -> dict[str, Any]:
@@ -197,6 +212,36 @@ class Api:
     @_guard
     def word_go(self, origin: dict[str, Any]) -> dict[str, Any]:
         return self._workbench.word_go(origin)
+
+    @_guard
+    def word_state(self) -> dict[str, Any]:
+        return self._workbench.word_state()
+
+    @_guard
+    def word_save(self) -> dict[str, Any]:
+        return self._workbench.word_save()
+
+    @_guard
+    def word_close(self, save: bool = False) -> dict[str, Any]:
+        return self._workbench.word_close(bool(save))
+
+    @_guard
+    def project_name(self, description: str | None = None) -> dict[str, Any]:
+        return {"name": self._workbench.project_name(description)}
+
+    @_guard
+    def rename_project(self, description: str = "", close_word: bool = False,
+                       save_word: bool = False) -> dict[str, Any]:
+        self._unwatch()                                     # nada del proyecto abierto mientras se renombra
+        try:
+            with self._busy:
+                result = self._workbench.rename_project(description, close_word=bool(close_word),
+                                                        save_word=bool(save_word))
+        finally:
+            self._watch()
+        if result.get("reopen"):
+            self._workbench.open_word()
+        return result
 
     @_guard
     def marker_palette(self) -> dict[str, Any]:
@@ -336,6 +381,7 @@ class Api:
         if path is None:
             return {"path": None}
         return {"path": path, "name": Path(path).name, "page": self._workbench.suggested_page(path),
+                "description": self._workbench.suggested_description(path),
                 "replaces": self._workbench.replaced_by(path)}
 
     @_guard
@@ -344,17 +390,19 @@ class Api:
         return {"path": path, "name": Path(path).name if path else None}
 
     @_guard
-    def new_from_docx(self, path: str, page: str = "", replace: bool = False) -> dict[str, Any]:
+    def new_from_docx(self, path: str, page: str = "", replace: bool = False,
+                      description: str | None = None) -> dict[str, Any]:
+        self._unwatch()                                     # la carpeta puede cambiar de nombre
         with self._busy:
-            created = self._workbench.new_from_docx(path, page, replace=replace)
-        if created.get("created"):
+            created = self._workbench.new_from_docx(path, page, replace=replace, description=description)
+        if created.get("created") or self._workbench.current is not None:
             self._watch()
         return created
 
     @_guard
-    def new_from_rdf(self, path: str, page: str = "") -> dict[str, Any]:
+    def new_from_rdf(self, path: str, page: str = "", description: str | None = None) -> dict[str, Any]:
         with self._busy:
-            created = self._workbench.new_from_rdf(path, page)
+            created = self._workbench.new_from_rdf(path, page, description)
         if created.get("created"):
             self._watch()
         return created

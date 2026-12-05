@@ -33,6 +33,7 @@ from .layout_reader import is_layout_docx, read_layout_template
 from .reports_convert import CODE_DIR as REPORTS_CODE_DIR, plan_conversion, with_break_order
 from .reports_model import LEGACY_TEMP_PREFIX, TEMP_DIR, discard_conversion, load_reports_model, reports_xml
 from .project import GENERATED_DIRNAME
+from .project_names import find_folder, folder_name, page_part, parse_folder, rename_folder
 from .versions import VERSIONS_DIRNAME, Version, VersionError, base_version, save_base, save_version
 
 
@@ -125,15 +126,18 @@ def _read_project(project_path: Path) -> dict | None:
     return raw if isinstance(raw, dict) else None
 
 
-def page_items(project_path: Path) -> list[PageItem]:
-    """Page Items que declara un .report.json (parámetros, campos ITEM, formato y orientación)."""
+def page_items(project_path: Path, *, notes: bool = True) -> list[PageItem]:
+    """Page Items que declara un .report.json (parámetros, campos ITEM, formato y orientación).
+
+    Con ``notes=False`` no se lee el Modelo de Datos de Reports (los valores iniciales informativos).
+    """
 
     raw = _read_project(project_path)
     if raw is None:
         return []
     rdf_initials: dict[str, str] = {}
     reports_model = raw.get("reports_model")
-    if isinstance(reports_model, str) and reports_model.strip():
+    if notes and isinstance(reports_model, str) and reports_model.strip():
         diagnostics = Diagnostics()
         model = load_reports_model(Path(project_path).parent / reports_model, diagnostics)
         if model is not None:
@@ -168,9 +172,58 @@ def page_items(project_path: Path) -> list[PageItem]:
 def current_page(project_path: Path) -> str | None:
     """Página de los Page Items del proyecto (número o XX; la más frecuente, sin contar la 0)."""
 
-    pages = [match.group(1) for item in page_items(project_path) if (match := ITEM_PAGE.match(item.item))]
+    pages = [match.group(1) for item in page_items(project_path, notes=False)
+             if (match := ITEM_PAGE.match(item.item))]
     pages = [page for page in pages if page != "0"]
     return max(sorted(set(pages)), key=pages.count) if pages else None
+
+
+def project_folder_name(folder: Path, code: str, page: str | None = None, description: str | None = None) -> str:
+    """El nombre «P<página> - <código> - <descripción>» de la carpeta de un proyecto.
+
+    Sin ``page``, la de los Page Items del proyecto; sin ``description`` (None), la que ya tiene la carpeta.
+    """
+
+    folder = Path(folder)
+    if description is None:
+        parsed = parse_folder(folder.name, code)
+        description = parsed.description if parsed else ""
+    if not page_part(page):
+        page = current_page(folder / GENERATED_DIRNAME / f"{code}.report.json")
+    return folder_name(code, page, description)
+
+
+def name_project_folder(folder: Path, code: str, page: str | None = None, description: str | None = None) -> Path:
+    """Renombra la carpeta del proyecto a ``project_folder_name`` y devuelve la nueva ruta.
+
+    Falla con ``ProjectNameError`` (mensaje para la persona) si algún archivo está abierto.
+    """
+
+    return rename_folder(Path(folder), project_folder_name(folder, code, page, description))
+
+
+def folder_renames(projects_root: Path | None = None) -> list[tuple[Path, str]]:
+    """(carpeta, nombre nuevo) de cada proyecto de la carpeta principal cuyo nombre no sigue el formato
+    «P<página> - <código> - <descripción>» con la página de sus Page Items (la descripción se conserva).
+
+    Solo los proyectos sueltos en ``proyectos/``: los que están dentro de una subcarpeta (``demo/``)
+    se dejan como están.
+    """
+
+    root = Path(projects_root or default_projects_root()).resolve()
+    found = []
+    for folder in sorted(path for path in root.iterdir() if path.is_dir()) if root.is_dir() else []:
+        if folder.name.startswith(".") or folder.name.casefold() == "_temporal":
+            continue
+        generated = folder / GENERATED_DIRNAME
+        reports = sorted(generated.glob("*.report.json")) if generated.is_dir() else []
+        if len(reports) != 1:
+            continue
+        code = reports[0].name[:-len(".report.json")]
+        name = project_folder_name(folder, code)
+        if name != folder.name:
+            found.append((folder, name))
+    return found
 
 
 @dataclass(slots=True)
@@ -287,7 +340,7 @@ class WorkspacePaths:
 
     @classmethod
     def for_name(cls, root: Path, name: str) -> "WorkspacePaths":
-        project_dir = root / name
+        project_dir = find_folder(root, name)          # «P39 - <nombre> - <descripción>» si ya existe así
         generated = project_dir / GENERATED_DIRNAME
         return cls(
             project_dir=project_dir,

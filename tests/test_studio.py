@@ -41,7 +41,8 @@ def test_corpus_validation_compilation_and_preview(tmp_path):
 def test_xml_import_round_trip(tmp_path):
     sources = [ROOT / "tests" / "fixtures" / "reports_demo.xml"]
     if os.environ.get("PRINT_PRIVATE_PROJECT_TESTS") == "1":
-        sources += sorted((ROOT / "proyectos").rglob("*.reports.xml"))
+        sources += sorted(path for path in (ROOT / "proyectos").rglob("*.reports.xml")
+                          if ".versiones" not in path.parts)
     for xml in sources:
         result = create_from_rdf(xml, tmp_path / "projects")
         assert result["project"], (xml, result)

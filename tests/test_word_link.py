@@ -137,6 +137,55 @@ class ServiceWordTests(unittest.TestCase):
             self.bench.word_insert_block("NO_EXISTE")
 
 
+class ComDocument:
+    def __init__(self, path: Path, saved: bool) -> None:
+        self.FullName, self.Saved, self.closed = str(path), saved, None
+
+    def Save(self) -> None:
+        self.Saved = True
+
+    def Close(self, option) -> None:
+        self.closed = option
+
+
+class ComDocuments:
+    def __init__(self, documents) -> None:
+        self.items = documents
+
+    @property
+    def Count(self) -> int:
+        return len(self.items)
+
+    def __call__(self, number):
+        return self.items[number - 1]
+
+
+class ComWord:
+    def __init__(self, *documents) -> None:
+        self.Documents = ComDocuments(list(documents))
+
+
+class WordStateTests(unittest.TestCase):
+    """Saber si el Word del proyecto está abierto y sin guardar, guardarlo y cerrarlo, sin abrir Word."""
+
+    def test_state_save_and_close(self) -> None:
+        path = Path(tempfile.gettempdir()) / "proyecto.docx"
+        other = ComDocument(Path(tempfile.gettempdir()) / "otro.docx", False)
+        document = ComDocument(path, False)
+        opened = []
+        link = WordLink(connect=lambda: ComWord(other, document), opener=lambda *a: opened.append(a), same_thread=True)
+        self.assertEqual(link.state(path), {"open": True, "unsaved": True})
+        self.assertEqual(link.save(path), {"saved": True})
+        self.assertEqual(link.state(path), {"open": True, "unsaved": False})
+        self.assertFalse(other.Saved)                                   # el otro documento no se toca
+        self.assertEqual(link.close(path, save=False), {"closed": True})
+        self.assertEqual(document.closed, 0)
+        closed = WordLink(connect=lambda: None, opener=lambda *a: opened.append(a), same_thread=True)
+        self.assertEqual(closed.state(path), {"open": False, "unsaved": False})     # Word cerrado
+        self.assertEqual(closed.close(path, save=True), {"closed": False})
+        self.assertEqual(opened, [])                                    # nunca abre Word para preguntar
+
+
 @unittest.skipUnless(os.environ.get("RUN_WORD_TESTS") == "1", "Prueba con Word real: RUN_WORD_TESTS=1")
 class RealWordTests(unittest.TestCase):
     """Abre un Word oculto aparte (no toca el que esté usando la persona)."""
@@ -169,9 +218,12 @@ class RealWordTests(unittest.TestCase):
                 end = document.Content
                 end.Collapse(0)
                 end.Select()
+                self.assertEqual(link.state(docx), {"open": True, "unsaved": False})
                 link.insert_text(docx, "{{PAGE}}")
                 self.assertIn("{{PAGE}}", document.Content.Text)
-                document.Close(0)
+                self.assertEqual(link.state(docx), {"open": True, "unsaved": True})    # el aviso al cerrar
+                self.assertEqual(link.close(docx, save=False), {"closed": True})
+                self.assertEqual(link.state(docx), {"open": False, "unsaved": False})
         finally:
             word_link._foreground = original
             app.Quit(0)

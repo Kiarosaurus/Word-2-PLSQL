@@ -174,8 +174,9 @@ input::placeholder { color: var(--faint); }
   border-bottom: 1px solid var(--rule); overflow-x: auto; scrollbar-width: none;
 }
 .tabs button {
+  flex: 1 1 auto; white-space: nowrap;
   border: 0; border-bottom: 3px solid transparent; border-radius: 0;
-  background: none; padding: 9px 7px 6px; color: var(--muted);
+  background: none; padding: 9px 4px 6px; color: var(--muted); font-size: 13.5px;
 }
 .tabs button:hover { color: var(--ink); border-bottom-color: var(--rule-strong); }
 .tabs button.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
@@ -362,7 +363,7 @@ code, .code { font-family: var(--mono); font-size: 12px; }
 .dialog .body pre { white-space: pre-wrap; font: 12px/1.45 var(--mono); background: #f6f7f8; padding: 8px; max-height: 260px; overflow: auto; }
 .dialog label { display: block; margin: 8px 0 4px; font-weight: 600; }
 .dialog input[type="text"] { width: 100%; }
-.dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.dialog .buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 
 .toast {
   position: fixed; left: 16px; right: 16px; bottom: 16px; margin: 0 auto; width: fit-content;
@@ -386,3 +387,30 @@ code, .code { font-family: var(--mono); font-size: 12px; }
 .mk-row .summary { grid-column: 1; font-size: 12px; color: var(--muted); }
 .mk-row .actions { grid-column: 2; grid-row: 1 / 3; display: flex; gap: 10px; align-items: center; }
 .mk-row.unready code { color: var(--faint); }
+
+/* --------------------------------------------------------------- nombre: página, código y descripción */
+/* La página va en su propia columna (P39, P140) para que los códigos queden alineados en la lista. */
+.page-tag {
+  display: inline-block; min-width: 3.4em; color: var(--muted);
+  font: 500 13px/1 var(--display); font-variant-numeric: tabular-nums;
+}
+.page-tag:empty { min-width: 3.4em; }
+.project-item .name { display: flex; align-items: baseline; gap: 0; min-width: 0; }
+.project-item .report-code { flex: none; }
+.project-item .desc {
+  min-width: 0; margin-left: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: 400 13px/1.25 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: var(--muted);
+}
+.project-item .state { padding-left: 3.4em; }
+#p-name { display: flex; align-items: baseline; gap: 8px; }
+#p-name .page-tag { min-width: 0; font-size: 15px; }
+#p-desc {
+  display: block; margin-top: 3px; font-size: 13px; color: var(--ink);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#p-desc[hidden] { display: none; }
+.naming { margin: 0 0 18px; padding-bottom: 14px; border-bottom: 1px solid var(--rule); }
+.naming label { display: block; margin: 0 0 4px; font-weight: 600; }
+.naming .row { display: flex; gap: 6px; }
+.naming .row input { flex: 1; min-width: 0; }
+.naming .hint { margin: 6px 0 0; }

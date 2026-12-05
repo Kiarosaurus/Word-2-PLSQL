@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tests.support import private_project_test
+from tests.support import private_project, private_project_test
 
 from corporate_report_compiler.cli import main
 from corporate_report_compiler.compiler import compile_project, validate_project
@@ -243,7 +243,7 @@ class ImportDocxTests(unittest.TestCase):
 
     @private_project_test
     def test_reports_filters_and_project_settings_survive_reimport(self) -> None:
-        original = next((ROOT / "proyectos").glob("FCR118_E*"))
+        original = private_project("FCR118_E")
         source = self.source.parent / "FCR118_E.docx"
         shutil.copyfile(original / "FCR118_E.docx", source)
         xml = original / "generado" / "FCR118_E.reports.xml"
@@ -270,7 +270,7 @@ class ImportDocxTests(unittest.TestCase):
         self.assertTrue((project.parent / "FCR118_E.reports.xml").is_file())
 
     def test_reports_visibility_requires_a_data_table(self) -> None:
-        original = ROOT / "proyectos" / "PFR201_3"
+        original = private_project("PFR201_3")
         source = self.source.parent / "PFR201_3.docx"
         shutil.copyfile(original / "PFR201_3.docx", source)
         xml = original / "generado" / "PFR201_3.reports.xml"
@@ -294,9 +294,10 @@ class ImportDocxTests(unittest.TestCase):
     def test_cli_new_and_compile_without_output(self) -> None:
         self.assertEqual(main(["new", "--docx", str(self.source), "--projects-dir", str(self.projects), "--page", "42"]), 0)
         self.assertEqual(main(["new", "--docx", str(self.source), "--projects-dir", str(self.projects)]), 1)
-        project = self.projects / "ventas" / "generado" / "ventas.report.json"
+        folder = self.projects / "P42 - ventas"                       # la carpeta lleva la página
+        project = folder / "generado" / "ventas.report.json"
         self.assertEqual(main(["compile", "--project", str(project)]), 0)
-        self.assertTrue((self.projects / "ventas" / "apex_process.sql").is_file())
+        self.assertTrue((folder / "apex_process.sql").is_file())
 
 
 class LayoutTests(unittest.TestCase):
