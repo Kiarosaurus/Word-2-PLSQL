@@ -148,9 +148,11 @@ class ImportDocxTests(unittest.TestCase):
 
     def test_temporary_files_are_listed_and_removed(self) -> None:
         import_docx(self.source, projects_root=self.projects)
-        import_docx(self.source, projects_root=self.projects, page="42", replace=True)    # deja copias .bak
+        import_docx(self.source, projects_root=self.projects, page="42", replace=True)    # guarda una versión
         folder = self.projects / "ventas"
+        (folder / "generado" / "ventas.sql.bak").write_text("--", encoding="utf-8")      # de la herramienta anterior
         (folder / ".generado-abcd1234").mkdir()                                          # compilación cortada
+        (folder / ".versiones" / ".nueva-abcd1234").mkdir()                              # versión cortada
         conversion = self.projects / "_temporal" / "rwconverter" / "pfr-xyz"
         conversion.mkdir(parents=True)
         (conversion / "pfr.xml").write_text("<report/>", encoding="utf-8")
@@ -162,6 +164,8 @@ class ImportDocxTests(unittest.TestCase):
         paths = {item.path for item in items}
         self.assertIn(conversion, paths)
         self.assertIn(folder / ".generado-abcd1234", paths)
+        self.assertIn(folder / ".versiones" / ".nueva-abcd1234", paths)
+        self.assertFalse(any(".versiones" in path.parts and not path.name.startswith(".nueva-") for path in paths))
         self.assertIn(system_temp / "reports-xml-old", paths)
         self.assertTrue(any(path.suffix == ".bak" for path in paths))
         self.assertNotIn(system_temp / "otra-cosa", paths)
@@ -169,6 +173,7 @@ class ImportDocxTests(unittest.TestCase):
         self.assertEqual(remove_temporary(items), [])
         self.assertEqual(temporary_files(self.projects, system_temp=system_temp), [])
         self.assertTrue((folder / "generado" / "ventas.report.json").is_file())          # el proyecto sigue
+        self.assertEqual(len([path for path in (folder / ".versiones").iterdir()]), 1)   # y su versión también
         self.assertTrue((system_temp / "otra-cosa").is_dir())
 
     def test_docx_is_copied_into_folder_with_its_name(self) -> None:
@@ -198,7 +203,7 @@ class ImportDocxTests(unittest.TestCase):
             {"apex_process.sql", "generado/template.json", "generado/validation.json"},
         )
 
-    def test_reupload_requires_replace_and_keeps_backups_and_other_files(self) -> None:
+    def test_reupload_requires_replace_saves_a_version_and_keeps_other_files(self) -> None:
         import_docx(self.source, projects_root=self.projects, page="42")
         folder = self.projects / "ventas"
         sql = folder / "generado" / "ventas.sql"
@@ -215,13 +220,13 @@ class ImportDocxTests(unittest.TestCase):
         result = import_docx(self.source, projects_root=self.projects, page="42", replace=True)
 
         self.assertFalse(result.diagnostics.has_errors, result.diagnostics.to_dict())
-        self.assertEqual(
-            (folder / "generado" / "ventas.sql.bak").read_text(encoding="utf-8"),
-            "select edited from dual\n",
-        )
+        version = result.version
+        self.assertIsNotNone(version)
+        self.assertEqual(version.file("generado/ventas.sql").read_text(encoding="utf-8"), "select edited from dual\n")
         self.assertNotEqual(sql.read_text(encoding="utf-8"), "select edited from dual\n")
-        self.assertTrue((folder / "generado" / "ventas.report.json.bak").is_file())
-        self.assertTrue((folder / "generado" / "ventas.docx.bak").is_file())
+        self.assertTrue(version.file("generado/ventas.report.json").is_file())
+        self.assertTrue(version.file("ventas.docx").is_file())
+        self.assertEqual(list(folder.rglob("*.bak")), [])
         self.assertEqual(notes.read_text(encoding="utf-8"), "no tocar")
         self.assertEqual(extra.read_text(encoding="utf-8"), "tampoco")
 

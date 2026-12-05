@@ -27,8 +27,11 @@ tmp/
 /proyectos/*
 !/proyectos/demo/
 
-# Backups left by re-importing a DOCX into proyectos/<nombre>/
+# Backups left by re-importing a DOCX into proyectos/<nombre>/ (older versions of the tool)
 proyectos/**/*.bak
+
+# Local project versions (up to 3 per project, never shared)
+.versiones/
 
 # Staging/backup folders the compiler leaves next to the output if it is interrupted
 .report-compiler-backup-*/

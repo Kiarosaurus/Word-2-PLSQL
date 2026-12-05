@@ -44,7 +44,7 @@ def _add_validation_options(parser: argparse.ArgumentParser) -> None:
                              "(amarillo: pendiente; verde: corregido en la copia) con un comentario en cada uno.")
     parser.add_argument("--corregir", action="store_true",
                         help="Crea <plantilla>.revision.docx con las correcciones inequívocas, lo usa como "
-                             "plantilla del proyecto (la anterior queda como .bak) y vuelve a validar o compilar.")
+                             "plantilla del proyecto (antes se guarda una versión) y vuelve a validar o compilar.")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -76,7 +76,7 @@ def build_parser() -> argparse.ArgumentParser:
     new.add_argument(
         "--replace",
         action="store_true",
-        help="Reemplaza los archivos de una carga anterior; cada uno se guarda como generado/<archivo>.bak.",
+        help="Reemplaza los archivos de una carga anterior; antes se guarda una versión del proyecto (.versiones).",
     )
     new.add_argument(
         "--reports",
@@ -109,7 +109,61 @@ def build_parser() -> argparse.ArgumentParser:
     preview = commands.add_parser("studio-preview", help="Genera HTML inspeccionable con datos ficticios.")
     preview.add_argument("--project", required=True, type=Path)
     preview.add_argument("--output", required=True, type=Path)
+    versions = commands.add_parser(
+        "versiones", help="Lista, guarda, compara o restaura las versiones locales de un proyecto (hasta 3).")
+    versions.add_argument("--project", required=True, type=Path,
+                          help="Carpeta proyectos/<nombre>, su .report.json o su Word.")
+    action = versions.add_mutually_exclusive_group()
+    action.add_argument("--guardar", metavar="NOTA", nargs="?", const="",
+                        help="Guarda el estado actual como versión, con una nota opcional.")
+    action.add_argument("--comparar", metavar="VERSION", help="Muestra qué cambió desde esa versión.")
+    action.add_argument("--restaurar", metavar="VERSION",
+                        help="Vuelve el proyecto a esa versión (antes guarda el estado actual).")
+    versions.add_argument("--debug", action="store_true", help="Muestra traceback ante un fallo interno.")
     return parser
+
+
+def _versions(arguments: argparse.Namespace) -> int:
+    from .versions import (
+        VersionError, compare_version, list_versions, project_folder, restore_version, save_version, text_diff,
+    )
+
+    if project_folder(arguments.project) is None:
+        print("No es un proyecto de proyectos/<nombre>/ (falta su carpeta generado).", file=sys.stderr)
+        return 2
+    if arguments.guardar is not None:
+        try:
+            version = save_version(arguments.project, "guardada a mano", note=arguments.guardar)
+        except VersionError as exc:
+            print(exc, file=sys.stderr)
+            return 3
+        print(f"Versión guardada: {version.id}  {version.describe()}" if version else "El proyecto no tiene archivos.")
+        return 0
+    if arguments.comparar:
+        changes = compare_version(arguments.project, arguments.comparar)
+        if not changes:
+            print("Sin diferencias (o la versión no existe).")
+        for change in changes:
+            print(f"{change.status}: {change.path}" + (" (generado)" if change.generated else ""))
+            if change.status == "cambiado" and not change.generated:
+                print(text_diff(arguments.project, arguments.comparar, change.path))
+        return 0
+    if arguments.restaurar:
+        restored = restore_version(arguments.project, arguments.restaurar)
+        if restored.error:
+            print(restored.error, file=sys.stderr)
+            return 3
+        if restored.saved is not None:
+            print(f"El estado anterior quedó en la versión {restored.saved.id}.")
+        print(f"Restaurada la versión {restored.version.id}: {len(restored.written)} archivo(s) escrito(s), "
+              f"{len(restored.removed)} quitado(s). Vuelva a compilar.")
+        return 0
+    found = list_versions(arguments.project)
+    if not found:
+        print("El proyecto aún no tiene versiones.")
+    for version in found:
+        print(f"{version.id}  {version.describe()}")
+    return 0
 
 
 def _temporary(arguments: argparse.Namespace) -> int:
@@ -199,7 +253,7 @@ def _new_project(arguments: argparse.Namespace) -> int:
     if arguments.json:
         payload = result.diagnostics.to_dict()
         payload["files"] = [str(path) for path in result.written]
-        payload["backups"] = [str(path) for path in result.backups]
+        payload["version"] = result.version.id if result.version is not None else None
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
         for item in result.diagnostics.to_dict()["diagnostics"]:
@@ -261,11 +315,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _new_project(arguments)
         if arguments.command == "temporales":
             return _temporary(arguments)
+        if arguments.command == "versiones":
+            return _versions(arguments)
         result = _run_project(arguments, parser)
         if arguments.corregir and result.diagnostics.marker_issues:
             revision = _revision(result.diagnostics.marker_issues)
             if revision is not None:
-                # La revisión pasa a ser la plantilla del proyecto (la anterior queda como .bak).
+                # La revisión pasa a ser la plantilla del proyecto (antes se guarda una versión).
                 from .workspace import update_docx
                 update = update_docx(arguments.project.resolve(), revision)
                 if update.docx is not None:
@@ -306,6 +362,14 @@ def _run_project(arguments: argparse.Namespace, parser: argparse.ArgumentParser)
             strict=arguments.strict,
             process_directory=process_directory,
         )
+        if process_directory is not None:          # proyecto de proyectos/: queda su versión válida
+            from .versions import record_compilation
+
+            version, warning = record_compilation(result)
+            if warning:
+                print(warning, file=sys.stderr)
+            elif version is not None:
+                print(f"Versión guardada: {version.id} ({version.label}).", file=sys.stderr)
     return result
 
 

@@ -28,7 +28,7 @@ REQUIRED = {
     "docs/TEMPLATE_QA.docx": ("templates", "{{FIELD:UNIDAD}}"),
     "README.docx": ("Abrir compilador.bat", "automáticamente"),
     "sql/README.docx": ("Reload on Submit", "-20173"),
-    "proyectos/demo/README.docx": ("generado", "{{FIELD:UNIDAD}}", ".bak", "estado_cuenta", "P71_COD_ALUMNO"),
+    "proyectos/demo/README.docx": ("generado", "{{FIELD:UNIDAD}}", ".versiones", "estado_cuenta", "P71_COD_ALUMNO"),
 }
 # Nombres de entregas previas: la documentación describe solo la versión actual.
 FORBIDDEN = (

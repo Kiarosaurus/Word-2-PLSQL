@@ -36,6 +36,7 @@ from .workspace import (
     workspace_outputs,
 )
 from .reports_model import TEMP_DIR, discard_conversion
+from .versions import record_compilation
 from .sources import (common_source, project_functions, project_tables, qualified,
                       restore_function_sources, set_function_source, set_table_source)
 
@@ -621,8 +622,8 @@ class CompilerApplication:
                 if not messagebox.askyesno(
                     "Reemplazar proyecto",
                     f"La carpeta del proyecto «{name}» ya tiene estos archivos:\n{listing}\n\n"
-                    "Se reemplazarán y de cada uno se guardará una copia .bak en la carpeta generado. "
-                    "Los demás archivos de la carpeta no se tocan.\n\n¿Continuar?",
+                    "Se reemplazarán; antes se guarda una versión del proyecto completo (se conservan las 3 "
+                    "más recientes en la carpeta .versiones). Los demás archivos de la carpeta no se tocan.\n\n¿Continuar?",
                     parent=self.root,
                 ):
                     discard_conversion(reports)
@@ -651,7 +652,7 @@ class CompilerApplication:
             return
         if not messagebox.askyesno(
             "Actualizar Word",
-            "Se reemplaza solo la plantilla Word del proyecto (la anterior queda como .bak).\n\n"
+            "Se reemplaza solo la plantilla Word del proyecto (antes se guarda una versión del proyecto).\n\n"
             "Se conservan los Page Items, el título, los q_*.sql con sus tablas y las fórmulas corregidas. "
             "Si el Word nuevo usa datos que el proyecto no tenía, se agregan.\n\n¿Continuar?",
             parent=self.root,
@@ -756,7 +757,7 @@ class CompilerApplication:
         rerun(made.path)
 
     def _replace_project_word(self, path: Path, docx: Path, then) -> None:
-        """La revisión del Word del proyecto pasa a ser su plantilla (la anterior queda como .bak)."""
+        """La revisión del Word del proyecto pasa a ser su plantilla (antes se guarda una versión)."""
 
         update = update_docx(path, docx)
         if update.docx is None:
@@ -806,11 +807,14 @@ class CompilerApplication:
         process_directory = layout[1] if layout is not None and not custom else None
         strict = self.strict.get()
 
-        def show_compiled(result) -> None:
+        def show_compiled(outcome_and_result) -> None:
+            result, version, warning = outcome_and_result
+            saved = (warning or "") if version is None else f"Versión guardada: {version.label} (válida)."
             outcome = ("Compilación automática correcta." if result.valid else
                        "Los cambios se guardaron, pero la compilación automática falló. "
                        "No se generó una nueva salida.") if automatic else ""
-            self._show("\n\n".join(part for part in (summary, outcome, _format_result(result, compiled=True)) if part))
+            self._show("\n\n".join(part for part in (summary, outcome, saved, _format_result(result, compiled=True))
+                                    if part))
             self._remember_process(result)
             if status is not None and status.winfo_exists():
                 status.configure(text=("Compilado. Instale el package actualizado y el proceso en APEX según las instrucciones."
@@ -819,10 +823,14 @@ class CompilerApplication:
             self._propose_review(result.diagnostics, "compilar el proyecto",
                                  lambda docx: self._replace_project_word(path, docx, action))
 
+        def work():
+            result = compile_project(path, Path(output), strict=strict, process_directory=process_directory)
+            version, warning = record_compilation(result) if layout is not None else (None, None)
+            return result, version, warning
+
         def action() -> None:
-            self._background(lambda: compile_project(path, Path(output), strict=strict,
-                                                     process_directory=process_directory),
-                             show_compiled, message="Recompilando automáticamente" if automatic else "Compilando el reporte")
+            self._background(work, show_compiled,
+                             message="Recompilando automáticamente" if automatic else "Compilando el reporte")
 
         action()
 
@@ -1231,7 +1239,8 @@ class CompilerApplication:
             status.configure(text=f"Restauradas {len(change.functions)} función(es) desde el RDF/XML. Recompilando…")
             summary = ("LLAMADAS RESTAURADAS DESDE RDF/XML\n" + "\n".join(
                 f"  {before} -> {after}" for before, after in change.replacements)
-                + "\n\nCopias anteriores:\n" + "\n".join(str(backup) for backup in change.backups))
+                + (f"\n\nEl proyecto anterior quedó guardado en la versión del {change.version.label}."
+                   if change.version is not None else ""))
             self._compile_saved(path, summary, status=status)
 
         ttk.Button(buttons, text="Quitar cambios (RDF)", command=restore).pack(side="left", padx=(0, 8))
@@ -1261,7 +1270,8 @@ class CompilerApplication:
             f"Conversiones de rwconverter (.rdf -> .xml): {TEMP_DIR}",
             "  Se borran solas al terminar «Nuevo proyecto desde DOCX»; el XML que el proyecto",
             "  necesita queda en generado/<nombre>.reports.xml (ese no es temporal).",
-            f"Copias .bak y compilaciones interrumpidas: dentro de {default_projects_root()}",
+            f"Copias .bak de versiones anteriores de la herramienta y compilaciones interrumpidas: "
+            f"dentro de {default_projects_root()}",
             "",
         ]
         if not items:
@@ -1274,8 +1284,9 @@ class CompilerApplication:
         if not messagebox.askyesno(
             "Borrar archivos temporales",
             f"¿Borrar los {len(items)} elementos listados ({format_size(total)})?\n\n"
-            "Ningún proyecto deja de funcionar. Las copias .bak son la versión anterior de "
-            "archivos reemplazados al recargar un DOCX: después no se podrán recuperar.",
+            "Ningún proyecto deja de funcionar. Las copias .bak son archivos reemplazados por versiones "
+            "anteriores de la herramienta: después no se podrán recuperar. Las versiones de cada proyecto "
+            "(.versiones) no se borran aquí.",
             parent=self.root,
         ):
             return

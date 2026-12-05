@@ -47,7 +47,7 @@ Pruebas nuevas:
 - `tests/test_audit_regressions.py`: una o más pruebas por hallazgo. Se verificó que fallan sin las correcciones y pasan con ellas.
 - `tests/test_package_semantics.py`: contrato estático del package sobre el código efectivo, sin comentarios, con firmas ordenadas exactas. Se valida contra siete mutaciones semánticas: auto-bind comentado, cierre de contexto eliminado, valor por defecto ampliado, parámetros intercambiados, cierre ausente en `e_stop_apex_engine`, SQL dinámico y `LTRIM` de un solo argumento.
 - `tests/test_apex_guide.py`: guía de publicación en APEX, esqueleto de proyecto desde DOCX, salida de la GUI y acceso directo portable.
-- `tests/test_workspace.py`: carpeta `proyectos/<nombre>/`, copia del DOCX, reemplazo con `.bak` sin borrar otros archivos, salida dividida y confinamiento de rutas.
+- `tests/test_workspace.py`: carpeta `proyectos/<nombre>/`, copia del DOCX, reemplazo que guarda antes una versión del proyecto sin borrar otros archivos, salida dividida y confinamiento de rutas.
 - `tests/test_documentation.py`: los entregables Word contienen las instrucciones críticas y no mencionan nombres ajenos a esta versión.
 
 ## 3. Hallazgos corregidos

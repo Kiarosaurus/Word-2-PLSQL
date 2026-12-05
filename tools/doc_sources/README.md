@@ -144,7 +144,7 @@ El proceso generado llama a la operación pública `PKG_CORPORATE_REPORTS.DOWNLO
 - `docs/TEMPLATE_QA.docx`: control de calidad de las plantillas de referencia.
 - `docs/RELEASE_REVIEW.docx`: evidencia y veredicto de la revisión de liberación.
 - `sql/README.docx`: qué contiene `sql/` (los motores comunes de cada modo), instalación y seguridad.
-- `proyectos/`: una carpeta por reporte, con el mismo nombre que su DOCX. Junto al DOCX queda `apex_process.sql` (lo que se pega en APEX); el material de trabajo va en `generado/`. Volver a cargar un DOCX con el mismo nombre reemplaza solo esos archivos, con copias `.bak`; nada más se borra.
+- `proyectos/`: una carpeta por reporte, con el mismo nombre que su DOCX. Junto al DOCX queda `apex_process.sql` (lo que se pega en APEX); el material de trabajo va en `generado/`. Volver a cargar un DOCX con el mismo nombre reemplaza solo esos archivos y antes guarda una versión del proyecto en `.versiones/` (hasta 3, locales; `apex-report-compiler versiones`); nada más se borra.
 - `proyectos/demo/`: proyectos de demostración ejecutables, uno por modo: `entidades` (modo simple, página 70) y `estado_cuenta` (modo layout, página 71). Su guía es `proyectos/demo/README.docx`.
 - `templates/`: plantillas Word de referencia, vertical y horizontal.
 - `tools/doc_sources/`: fuentes de esta documentación; `python tools\build_documentation.py` regenera todos los Word.

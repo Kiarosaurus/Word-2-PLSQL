@@ -1,0 +1,487 @@
+"""Versiones locales de un proyecto: hasta 3 copias completas en ``proyectos/<nombre>/.versiones``.
+
+Una versión guarda el proyecto completo (el Word, ``generado/`` con el .report.json,
+los q_*.sql, el modelo de Reports y las fórmulas, y lo que se compiló), para que
+restaurarla nunca deje el Word desalineado de su SQL. Todo es local: no hay red
+ni control de versiones externo.
+
+Cuándo se guarda una versión (nunca con cada Ctrl+S del Word):
+
+- antes de que la herramienta reemplace o modifique archivos del proyecto
+  (volver a cargar el Word, actualizarlo, cambiar Page Items, esquemas o DB links,
+  aplicar correcciones al Word, restaurar otra versión);
+- al compilar sin errores (queda marcada como válida);
+- cuando el usuario la pide, con una nota.
+
+Si el proyecto no cambió desde la última versión, no se crea otra: la última se
+actualiza (por ejemplo, queda marcada como válida). Se conservan las 3 más
+recientes, pero nunca se borra la última válida.
+
+Los archivos generados (layout.json, validation.json, template.json, apex_process.sql
+y el package) se guardan con la versión, pero no cuentan para decidir si el
+proyecto cambió: se rehacen al compilar.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+from datetime import datetime
+import difflib
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import tempfile
+from typing import Iterable
+
+from .emitter import COMPILER_NAME
+
+
+VERSIONS_DIRNAME = ".versiones"
+GENERATED_DIRNAME = "generado"
+FILES_DIRNAME = "archivos"
+METADATA_NAME = "version.json"
+MAX_VERSIONS = 3
+GENERATED_NAMES = {"layout.json", "validation.json", "template.json"}
+TEXT_SUFFIXES = {".sql", ".json", ".txt", ".xml", ".md", ".csv"}
+
+
+class VersionError(Exception):
+    """No se pudo guardar o restaurar una versión; el proyecto no cambió."""
+
+
+@dataclass(frozen=True, slots=True)
+class Version:
+    id: str
+    path: Path
+    created: datetime
+    reason: str
+    note: str = ""
+    valid: bool | None = None
+    fingerprint: str = ""
+    files: tuple[str, ...] = ()            # rutas relativas a la carpeta del proyecto (con /)
+
+    @property
+    def label(self) -> str:
+        return self.created.strftime("%d/%m/%Y %H:%M:%S")
+
+    def file(self, relative: str) -> Path:
+        return self.path / FILES_DIRNAME / Path(relative)
+
+    def describe(self) -> str:
+        state = {True: "válida", False: "con errores", None: "sin compilar"}[self.valid]
+        return f"{self.label} — {self.reason}" + (f" — «{self.note}»" if self.note else "") + f" ({state})"
+
+
+@dataclass(slots=True)
+class RestoreResult:
+    version: Version | None = None
+    saved: Version | None = None           # el estado anterior a restaurar
+    written: list[str] = field(default_factory=list)
+    removed: list[str] = field(default_factory=list)
+    error: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class FileChange:
+    path: str
+    status: str                            # "cambiado", "solo en la versión", "solo ahora"
+    generated: bool
+
+
+# ------------------------------------------------------------------ archivos del proyecto
+def project_folder(path: Path) -> Path | None:
+    """Carpeta ``proyectos/<nombre>`` de un proyecto, a partir de la carpeta, el .report.json o su Word."""
+
+    path = Path(path).expanduser().resolve()
+    if path.is_dir():
+        return path if (path / GENERATED_DIRNAME).is_dir() else None
+    if path.parent.name.casefold() == GENERATED_DIRNAME:
+        return path.parent.parent
+    if (path.parent / GENERATED_DIRNAME).is_dir():
+        return path.parent
+    return None
+
+
+def _ignored(relative: Path) -> bool:
+    parts = relative.parts
+    if any(part.startswith(".") or part == "__pycache__" for part in parts):
+        return True                        # .versiones, carpetas temporales de compilación
+    name = parts[-1]
+    lower = name.casefold()
+    return (lower.endswith((".bak", ".tmp")) or name.startswith("~$")      # ~$: archivo de bloqueo de Word
+            or lower in {"thumbs.db", "desktop.ini"})
+
+
+def project_files(folder: Path) -> list[Path]:
+    """Archivos que forman el proyecto (sin versiones, copias .bak ni archivos de bloqueo de Word)."""
+
+    folder = Path(folder)
+    if not folder.is_dir():
+        return []
+    return sorted(path for path in folder.rglob("*")
+                  if path.is_file() and not _ignored(path.relative_to(folder)))
+
+
+def is_generated(path: Path) -> bool:
+    """Archivo que el compilador rehace: no cuenta para saber si el proyecto cambió."""
+
+    path = Path(path)
+    if path.name.casefold() in GENERATED_NAMES:
+        return True
+    if path.suffix.casefold() != ".sql":
+        return False
+    try:
+        with path.open("r", encoding="utf-8-sig", errors="replace") as handle:
+            first = handle.readline()
+    except OSError:
+        return False
+    return f"generado por {COMPILER_NAME}" in first.casefold()
+
+
+def _digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _relative(folder: Path, path: Path) -> str:
+    return path.relative_to(folder).as_posix()
+
+
+def fingerprint(folder: Path, files: Iterable[Path] | None = None) -> str:
+    """Huella de los archivos fuente (sin los generados): igual huella = mismo proyecto."""
+
+    folder = Path(folder)
+    digest = hashlib.sha256()
+    for path in files if files is not None else project_files(folder):
+        if not is_generated(path):
+            digest.update(f"{_relative(folder, path)}\0{_digest(path)}\n".encode("utf-8"))
+    return digest.hexdigest()
+
+
+# ------------------------------------------------------------------ versiones
+def _versions_dir(folder: Path) -> Path:
+    return Path(folder) / VERSIONS_DIRNAME
+
+
+def _read_version(path: Path) -> Version | None:
+    try:
+        raw = json.loads((path / METADATA_NAME).read_text(encoding="utf-8"))
+        return Version(
+            id=path.name, path=path, created=datetime.fromisoformat(raw["created"]), reason=str(raw["reason"]),
+            note=str(raw.get("note") or ""), valid=raw.get("valid"), fingerprint=str(raw.get("fingerprint") or ""),
+            files=tuple(str(item["path"]) for item in raw.get("files", [])),
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def list_versions(project: Path) -> list[Version]:
+    """Versiones del proyecto, de la más reciente a la más antigua."""
+
+    folder = project_folder(project)
+    directory = _versions_dir(folder) if folder is not None else None
+    if directory is None or not directory.is_dir():
+        return []
+    found = [version for path in directory.iterdir()
+             if path.is_dir() and not path.name.startswith(".") and (version := _read_version(path)) is not None]
+    return sorted(found, key=lambda version: (version.created, version.id), reverse=True)
+
+
+def _write_metadata(path: Path, version: Version, files: list[Path], folder: Path) -> None:
+    from . import __version__
+
+    payload = {
+        "created": version.created.isoformat(timespec="seconds"),
+        "reason": version.reason, "note": version.note, "valid": version.valid,
+        "fingerprint": version.fingerprint, "tool": f"{COMPILER_NAME} {__version__}",
+        "files": [{"path": _relative(folder, item), "size": item.stat().st_size,
+                   "generated": is_generated(item)} for item in files],
+    }
+    temporary = path / (METADATA_NAME + ".tmp")
+    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(temporary, path / METADATA_NAME)
+
+
+def _new_id(directory: Path, when: datetime) -> str:
+    base = when.strftime("%Y-%m-%d_%H%M%S")
+    candidate, number = base, 2
+    while (directory / candidate).exists():
+        candidate, number = f"{base}-{number}", number + 1
+    return candidate
+
+
+def _prune(folder: Path, protect: set[str]) -> None:
+    """Deja las MAX_VERSIONS más recientes; nunca borra la última válida ni las protegidas."""
+
+    versions = list_versions(folder)
+    if len(versions) <= MAX_VERSIONS:
+        return
+    keep = {versions[0].id, *protect}
+    latest_valid = next((version for version in versions if version.valid), None)
+    if latest_valid is not None:
+        keep.add(latest_valid.id)
+    excess = len(versions) - MAX_VERSIONS
+    for version in reversed(versions):                    # de la más antigua a la más reciente
+        if excess <= 0:
+            break
+        if version.id in keep:
+            continue
+        shutil.rmtree(version.path, ignore_errors=True)
+        excess -= 1
+
+
+def _refresh(version: Version, folder: Path, files: list[Path], *, reason: str, valid: bool | None,
+             note: str) -> Version:
+    """La última versión ya tiene estas fuentes: se actualizan su estado y sus archivos generados."""
+
+    for relative in version.files:
+        stored = version.file(relative)
+        if is_generated(stored) and stored.exists():
+            stored.unlink()
+    for path in files:
+        if is_generated(path):
+            target = version.file(_relative(folder, path))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, target)
+    updated = Version(
+        id=version.id, path=version.path, created=version.created,
+        reason=version.reason if valid is None or version.valid == valid else reason,
+        note=note or version.note, valid=version.valid if valid is None else valid,
+        fingerprint=version.fingerprint, files=tuple(_relative(folder, path) for path in files),
+    )
+    _write_metadata(version.path, updated, files, folder)
+    return updated
+
+
+def save_version(project: Path, reason: str, *, note: str = "", valid: bool | None = None,
+                 protect: Iterable[str] = (), now: datetime | None = None) -> Version | None:
+    """Guarda el estado actual del proyecto. None si no es un proyecto o aún no tiene archivos.
+
+    Lanza VersionError si no se pudo guardar: quien iba a modificar el proyecto no debe seguir.
+    """
+
+    folder = project_folder(project)
+    if folder is None:
+        return None
+    files = project_files(folder)
+    if not files:
+        return None
+    try:
+        current_print = fingerprint(folder, files)
+        versions = list_versions(folder)
+        if versions and versions[0].fingerprint == current_print:
+            return _refresh(versions[0], folder, files, reason=reason, valid=valid, note=note)
+        directory = _versions_dir(folder)
+        directory.mkdir(parents=True, exist_ok=True)
+        when = (now or datetime.now()).replace(microsecond=0)
+        staging = Path(tempfile.mkdtemp(prefix=".nueva-", dir=directory))
+        try:
+            for path in files:
+                target = staging / FILES_DIRNAME / path.relative_to(folder)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, target)
+            version = Version(id=_new_id(directory, when), path=directory, created=when, reason=reason,
+                              note=note, valid=valid, fingerprint=current_print,
+                              files=tuple(_relative(folder, path) for path in files))
+            final = directory / version.id
+            version = replace(version, path=final)
+            _write_metadata(staging, version, files, folder)
+            os.replace(staging, final)
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+        _prune(folder, {*protect, version.id})
+        return version
+    except OSError as exc:
+        raise VersionError(f"No se pudo guardar una versión del proyecto en {_versions_dir(folder)}: {exc}") from exc
+
+
+def record_compilation(result) -> tuple[Version | None, str | None]:
+    """Tras compilar sin errores un proyecto de proyectos/, guarda su versión válida.
+
+    Devuelve (versión, aviso). Un fallo al guardar no deshace la compilación: se avisa.
+    """
+
+    if not getattr(result, "valid", False) or not getattr(result, "artifacts", ()):
+        return None, None
+    try:
+        return save_version(result.project_path, "compilación válida", valid=True), None
+    except VersionError as exc:
+        return None, f"La compilación es correcta, pero no se guardó su versión: {exc}"
+
+
+def find_version(project: Path, version_id: str) -> Version | None:
+    return next((version for version in list_versions(project) if version.id == version_id), None)
+
+
+def update_note(project: Path, version_id: str, note: str) -> Version | None:
+    version = find_version(project, version_id)
+    folder = project_folder(project)
+    if version is None or folder is None:
+        return None
+    updated = replace(version, note=note.strip())
+    metadata = json.loads((version.path / METADATA_NAME).read_text(encoding="utf-8"))
+    metadata["note"] = updated.note
+    (version.path / METADATA_NAME).write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n",
+                                              encoding="utf-8")
+    return updated
+
+
+# ------------------------------------------------------------------ restaurar
+def locked_files(paths: Iterable[Path]) -> list[Path]:
+    """Archivos que otro programa tiene abiertos para escribir (por ejemplo, el Word abierto)."""
+
+    busy = []
+    for path in paths:
+        if not Path(path).exists():
+            continue
+        try:
+            with Path(path).open("r+b"):
+                pass
+        except PermissionError:
+            busy.append(Path(path))
+        except OSError:
+            pass
+    return busy
+
+
+def _restorable_removal(relative: str, path: Path) -> bool:
+    """Al restaurar se quitan los archivos de generado/ y los generados que la versión no tenía.
+
+    Los demás archivos propios de la carpeta (por ejemplo, un script de diagnóstico) se conservan.
+    """
+
+    return relative.split("/", 1)[0].casefold() == GENERATED_DIRNAME or is_generated(path)
+
+
+def restore_version(project: Path, version_id: str) -> RestoreResult:
+    """Vuelve el proyecto a una versión. Antes guarda el estado actual como otra versión."""
+
+    result = RestoreResult()
+    folder = project_folder(project)
+    version = find_version(project, version_id) if folder is not None else None
+    if folder is None or version is None:
+        result.error = "No existe esa versión del proyecto."
+        return result
+    result.version = version
+    missing = [relative for relative in version.files if not version.file(relative).is_file()]
+    if missing:
+        result.error = "La versión está incompleta (faltan " + ", ".join(missing) + "); no se restauró."
+        return result
+    current = {_relative(folder, path): path for path in project_files(folder)}
+    removals = [relative for relative, path in current.items()
+                if relative not in version.files and _restorable_removal(relative, path)]
+    changing = [folder / relative for relative in version.files
+                if relative in current and _digest(current[relative]) != _digest(version.file(relative))]
+    busy = locked_files(changing + [current[relative] for relative in removals])
+    if busy:
+        result.error = ("Cierre estos archivos (probablemente están abiertos en Word) y vuelva a intentar: "
+                        + ", ".join(_relative(folder, path) for path in busy) + ".")
+        return result
+    try:
+        result.saved = save_version(folder, f"antes de restaurar la versión del {version.label}",
+                                    protect={version.id})
+    except VersionError as exc:
+        result.error = str(exc)
+        return result
+    try:
+        _apply(folder, version, removals, result)
+    except OSError as exc:
+        result.error = f"No se pudo restaurar la versión: {exc}."
+        if result.saved is not None:
+            try:
+                rollback = RestoreResult()
+                _apply(folder, result.saved, [relative for relative in result.written
+                                              if relative not in result.saved.files], rollback)
+                result.error += " El proyecto quedó como estaba antes de restaurar."
+            except OSError:
+                result.error += f" Recupere el estado anterior con la versión del {result.saved.label}."
+    return result
+
+
+def _apply(folder: Path, version: Version, removals: list[str], result: RestoreResult) -> None:
+    for relative in version.files:
+        source, target = version.file(relative), folder / Path(relative)
+        if target.is_file() and _digest(target) == _digest(source):
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_name(f".{target.name}.restaurando")
+        try:
+            shutil.copy2(source, temporary)
+            os.replace(temporary, target)
+        finally:
+            temporary.unlink(missing_ok=True)
+        result.written.append(relative)
+    for relative in removals:
+        path = folder / Path(relative)
+        if path.exists():
+            path.unlink()
+            result.removed.append(relative)
+
+
+# ------------------------------------------------------------------ comparar
+def compare_version(project: Path, version_id: str) -> list[FileChange]:
+    """Qué cambió entre una versión y el proyecto actual (solo archivos distintos)."""
+
+    folder = project_folder(project)
+    version = find_version(project, version_id) if folder is not None else None
+    if folder is None or version is None:
+        return []
+    current = {_relative(folder, path): path for path in project_files(folder)}
+    changes = []
+    for relative in sorted(set(current) | set(version.files)):
+        stored = version.file(relative)
+        if relative not in current:
+            changes.append(FileChange(relative, "solo en la versión", is_generated(stored)))
+        elif relative not in version.files:
+            changes.append(FileChange(relative, "solo ahora", is_generated(current[relative])))
+        elif _digest(stored) != _digest(current[relative]):
+            changes.append(FileChange(relative, "cambiado", is_generated(current[relative])))
+    return changes
+
+
+def _readable_lines(path: Path) -> list[str]:
+    if not path.is_file():
+        return []
+    if path.suffix.casefold() == ".docx":
+        return docx_text(path)
+    if path.suffix.casefold() in TEXT_SUFFIXES:
+        return path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+    return [f"(archivo binario, {path.stat().st_size} bytes)"]
+
+
+def docx_text(path: Path) -> list[str]:
+    """El texto del Word, un renglón por párrafo (encabezado, cuerpo y pie), para comparar versiones."""
+
+    from docx import Document
+    from docx.oxml.ns import qn
+
+    document = Document(str(path))
+    lines: list[str] = []
+    zones = [("Encabezado", section.header._element) for section in document.sections[:1]]
+    zones += [("Cuerpo", document.element.body)]
+    zones += [("Pie", section.footer._element) for section in document.sections[:1]]
+    for label, root in zones:
+        for paragraph in root.iter(qn("w:p")):
+            text = "".join(node.text or "" for node in paragraph.iter(qn("w:t"))).strip()
+            if text:
+                lines.append(f"[{label}] {text}")
+    return lines
+
+
+def text_diff(project: Path, version_id: str, relative: str) -> str:
+    """Diferencias de un archivo entre la versión y el proyecto actual (el Word, por su texto)."""
+
+    folder = project_folder(project)
+    version = find_version(project, version_id) if folder is not None else None
+    if folder is None or version is None:
+        return ""
+    before = _readable_lines(version.file(relative)) if relative in version.files else []
+    after = _readable_lines(folder / Path(relative))
+    return "\n".join(difflib.unified_diff(before, after, fromfile=f"versión {version.label}/{relative}",
+                                          tofile=f"actual/{relative}", lineterm=""))

@@ -59,7 +59,7 @@ Al cambiar la plantilla Word **no hace falta rehacer ningún JSON a mano**: bast
 | Columna eliminada | Quitar su alias de column_widths (si no, PROJECT-052) y de excluded_columns (si no, advertencia PROJECT-042) |
 | Nuevo {{FIELD:NOMBRE}} | Añadir su entrada en fields (sección 6.2) |
 | {{FIELD:NOMBRE}} eliminado | Quitar su entrada de fields |
-| Plantilla rehecha por completo | Volver a usar «Nuevo proyecto desde DOCX» con el mismo nombre: regenera el proyecto y guarda los anteriores como .bak (sección 2.2) |
+| Plantilla rehecha por completo | Volver a usar «Nuevo proyecto desde DOCX» con el mismo nombre: regenera el proyecto y guarda antes una versión del anterior (sección 2.2) |
 
 El validador local indica qué falta en el proyecto (por ejemplo `TOKEN-020` para un `{{FIELD:...}}` sin entrada en `fields`, o `PROJECT-052` para un ancho de una columna que ya no está en el Word). El compilador no ejecuta el SQL: un alias de `{{COLUMN:...}}` ausente en el `SELECT` lo detecta el package al descargar, con un error controlado. Por eso conviene probar el SQL en SQL Workshop después de añadir columnas.
 
@@ -86,7 +86,8 @@ El `.sql` no se sube a APEX como archivo: al compilar, la consulta se copia dent
 Reglas de la carpeta:
 
 - Si el DOCX elegido está en otra carpeta (Descargas, correo, red), se **copia** a `proyectos\<nombre>\<nombre>.docx`. Si ya está allí, se usa en su sitio.
-- Si se vuelve a cargar un DOCX con el **mismo nombre**, la herramienta pide confirmación y reemplaza solo sus archivos conocidos: el DOCX, `apex_process.sql` y los cuatro de `generado\`. De cada uno guarda antes una copia `generado\<archivo>.bak` (la siguiente carga sobrescribe esa copia).
+- Si se vuelve a cargar un DOCX con el **mismo nombre**, la herramienta pide confirmación y reemplaza solo sus archivos conocidos: el DOCX, `apex_process.sql` y los cuatro de `generado\`. Antes guarda antes una versión del proyecto completo en `proyectos\<nombre>\.versiones\` (se conservan las 3 más recientes).
+- **Versiones del proyecto.** Una versión es una copia del proyecto completo (Word, `generado\` y `apex_process.sql`), en `proyectos\<nombre>\.versiones\`. Se guarda sola antes de que la herramienta reemplace o modifique archivos (volver a cargar o actualizar el Word, cambiar Page Items, esquemas o DB links, aplicar correcciones, restaurar) y al compilar sin errores (queda marcada como *válida*). Si nada cambió desde la última, no se crea otra. Se conservan las 3 más recientes, pero nunca se borra la última válida. Todo es local: no usa red ni Git. Desde la línea de comandos: `versiones --project <carpeta>` las lista; `--guardar "nota"`, `--comparar <versión>` y `--restaurar <versión>` (que guarda antes el estado actual). Para restaurar, cierre el Word del proyecto.
 - Cualquier **otro archivo** que se guarde en la carpeta del reporte o en `generado\` (notas, capturas, documentación) no se toca nunca.
 - La compilación reemplaza únicamente `apex_process.sql`, `generado\template.json` y `generado\validation.json`.
 - Las rutas del `.report.json` no pueden salir de `proyectos\<nombre>\` (`PROJECT-005`).
@@ -97,7 +98,7 @@ Los proyectos de demostración `proyectos\demo\entidades\` (modo simple) y `proy
 # Figura 2. Cargar un DOCX en la carpeta de proyectos
 Usuario | Elegir el .docx | desde cualquier carpeta
 Compilador | Validar la plantilla | si no es válida, se informa y no se toca ningún archivo
-? Compilador | ¿proyectos\<nombre>\ está vacío o no existe? | No: pedir confirmación; si se acepta, mover cada archivo conocido a generado\<archivo>.bak
+? Compilador | ¿proyectos\<nombre>\ está vacío o no existe? | No: pedir confirmación; si se acepta, guardar una versión del proyecto y reemplazar cada archivo conocido
 Compilador | Copiar el Word a proyectos\<nombre>\<nombre>.docx | se omite si el DOCX ya estaba allí
 Compilador | Escribir generado\<nombre>.sql y generado\<nombre>.report.json | esqueleto: un alias y un filtro opcional por columna; un campo por {{FIELD:…}}
 Usuario | Ajustar SQL y proyecto, validar y compilar | apex_process.sql aparece junto al DOCX
@@ -155,9 +156,9 @@ Al guardar con «Actualizar Word» o aplicar cambios de Page Items, esquemas y D
 
 | Botón | Resultado |
 |---|---|
-| Nuevo proyecto desde DOCX… | Copia el Word a proyectos\<nombre>\ y crea **automáticamente** en generado\ el <nombre>.report.json y el <nombre>.sql, con un filtro opcional por columna. Cada filtro se enlaza a un Page Item PXX_<ALIAS> (o P42_<ALIAS> si indica el número de página) y cada {{FIELD:NOMBRE}} a PXX_<NOMBRE>. Si la carpeta ya existe, pide confirmación y guarda copias .bak (sección 2.2). |
+| Nuevo proyecto desde DOCX… | Copia el Word a proyectos\<nombre>\ y crea **automáticamente** en generado\ el <nombre>.report.json y el <nombre>.sql, con un filtro opcional por columna. Cada filtro se enlaza a un Page Item PXX_<ALIAS> (o P42_<ALIAS> si indica el número de página) y cada {{FIELD:NOMBRE}} a PXX_<NOMBRE>. Si la carpeta ya existe, pide confirmación y guarda antes una versión del proyecto (sección 2.2). |
 | Nuevo proyecto desde RDF… | Lee directamente el `.rdf` o `.xml`, crea un Word inicial con orientación, consultas, grupos y totales inferidos, coloca los marcadores `COLUMN`, `SUM`, `FIELD` y `GROUP`, copia el SQL real y deja seleccionado el nuevo proyecto. El Word usa el estilo compacto de los reportes operativos: Arial, encabezado institucional, tablas grises y A4 vertical u horizontal según el RDF. No reemplaza proyectos existentes. |
-| Actualizar Word… | Reemplaza **solo** la plantilla Word del proyecto seleccionado (la anterior queda como .bak) y conserva todo lo ajustado: Page Items, título, constantes, los q_*.sql con el esquema/DB link de sus tablas y las fórmulas corregidas. Si el Word nuevo usa datos que el proyecto no tenía, agrega la consulta (con su SQL de Oracle Reports y el mismo esquema/DB link que ya usan esas tablas), los Page Items de la misma página y las constantes; si tiene errores, no cambia nada. Al terminar, recompila automáticamente. Úselo en vez de «Nuevo proyecto desde DOCX» cuando el proyecto ya existe. |
+| Actualizar Word… | Reemplaza **solo** la plantilla Word del proyecto seleccionado (antes guarda una versión del proyecto) y conserva todo lo ajustado: Page Items, título, constantes, los q_*.sql con el esquema/DB link de sus tablas y las fórmulas corregidas. Si el Word nuevo usa datos que el proyecto no tenía, agrega la consulta (con su SQL de Oracle Reports y el mismo esquema/DB link que ya usan esas tablas), los Page Items de la misma página y las constantes; si tiene errores, no cambia nada. Al terminar, recompila automáticamente. Úselo en vez de «Nuevo proyecto desde DOCX» cuando el proyecto ya existe. |
 | Validar | Revisa DOCX, SQL y proyecto sin escribir archivos y, si es válido, muestra los mismos pasos de APEX que Compilar y activa «Copiar código APEX». Si hay errores (por ejemplo de DB link o entre la plantilla y el .rdf), Validar y Compilar muestran **solo** los errores, en negrita, cada uno con su ubicación y su solución. |
 | Compilar | Genera **automáticamente** apex_process.sql en proyectos\<nombre>\ y template.json y validation.json en generado\, y muestra qué subir a APEX y dónde: el package, la tabla de Page Items con su tipo sugerido, el botón, el proceso y la ruta exacta de apex_process.sql. |
 | Administrar items, tablas y funciones… | Ventana con tres pestañas. **Page Items**: muestra los items del proyecto y su uso; modo «Todos en una página» (escriba el número, por ejemplo 40, y todos los P30_… o PXX_… pasan a P40_…, con vista previa; los de la página 0 no cambian) o modo «Avanzado: uno por uno» (un campo por item). En avanzado también indica los valores iniciales del RDF y los predeterminados del proyecto. **Tablas (FROM)**: lista cada tabla de los FROM/JOIN de las consultas y de las fórmulas de Oracle Reports, cómo está escrita y dónde se usa. Escriba arriba el esquema y el DB link (por ejemplo BDATOS y DL_11G) y pulse «Aplicar» en cada tabla que lo necesite, o «Aplicar a todas»; «Quitar» la deja sin esquema ni DB link. **Funciones**: lista las funciones externas de las consultas y las fórmulas, su forma actual y dónde se usan. Puede aplicar esquema y DB link a una selección o a todas, o restaurar la llamada original del RDF. Las consultas se corrigen en generado\q_*.sql y las fórmulas en generado\codigo_reports\<fórmula>.sql; el RDF no cambia. Al aplicar o restaurar, recompila automáticamente; después vuelva a ejecutar el package en la base. |
@@ -165,7 +166,7 @@ Al guardar con «Actualizar Word» o aplicar cambios de Page Items, esquemas y D
 | Copiar código APEX | Copia al portapapeles el bloque PL/SQL del proceso (el contenido de apex_process.sql), tras Validar o Compilar, y abre la ventana «Dónde pegar el código APEX»: qué debe estar instalado antes, los Page Items, dónde se pega el proceso, cómo probar y qué hacer si falla. Desde esa ventana, el botón «Instrucciones APEX detalladas» abre la guía completa según el modo (simple o layout): dónde se ejecuta cada SQL (SQL Scripts, SQL Developer con F5, SQL*Plus/SQLcl; nunca SQL Commands), qué se instala una sola vez y qué en cada compilación, la Page Global (página 0), cada Page Item con su tipo, el botón, el proceso y las pruebas. |
 | Abrir carpeta de salida | Abre proyectos\<nombre>\, donde está apex_process.sql. |
 
-En **Funciones** se muestran llamadas externas tanto de `generado/q_*.sql` como de las fórmulas de Reports. Por ejemplo, `SF_FSRYC_LIQUIDEZ_REM(:cod) LIQ_DISP` de `Q_DATOS` puede convertirse en `BDATOS.SF_FSRYC_LIQUIDEZ_REM@DL_11G(:cod) LIQ_DISP`; el alias y el resto del SELECT se conservan. «Quitar cambios (RDF)» restaura la referencia original de cada función seleccionada desde el Modelo de Datos importado. Conserva el resto del SQL editado y guarda el archivo previo como `.restore.bak`. Si la cantidad de llamadas cambió o el RDF tiene varias formas originales distintas, no escribe nada y explica por qué. «Eliminar solo DB link» conserva cualquier prefijo existente: `PAQUETE.FUNCION@DL_11G` vuelve a `PAQUETE.FUNCION`. Para eliminar también el esquema, seleccione explícitamente **Esquema** o **Paquete** y pulse «Eliminar esquema y DB link». La opción automática nunca elimina un prefijo. Para añadir un DB link a `BDATOS.FUNCION` o `PAQUETE.FUNCION`, deje Esquema vacío; el prefijo se conserva. La sintaxis resultante debe verificarse con Oracle y permisos `EXECUTE` sobre la función remota.
+En **Funciones** se muestran llamadas externas tanto de `generado/q_*.sql` como de las fórmulas de Reports. Por ejemplo, `SF_FSRYC_LIQUIDEZ_REM(:cod) LIQ_DISP` de `Q_DATOS` puede convertirse en `BDATOS.SF_FSRYC_LIQUIDEZ_REM@DL_11G(:cod) LIQ_DISP`; el alias y el resto del SELECT se conservan. «Quitar cambios (RDF)» restaura la referencia original de cada función seleccionada desde el Modelo de Datos importado. Conserva el resto del SQL editado y guarda antes una versión del proyecto. Si la cantidad de llamadas cambió o el RDF tiene varias formas originales distintas, no escribe nada y explica por qué. «Eliminar solo DB link» conserva cualquier prefijo existente: `PAQUETE.FUNCION@DL_11G` vuelve a `PAQUETE.FUNCION`. Para eliminar también el esquema, seleccione explícitamente **Esquema** o **Paquete** y pulse «Eliminar esquema y DB link». La opción automática nunca elimina un prefijo. Para añadir un DB link a `BDATOS.FUNCION` o `PAQUETE.FUNCION`, deje Esquema vacío; el prefijo se conserva. La sintaxis resultante debe verificarse con Oracle y permisos `EXECUTE` sobre la función remota.
 
 Una llamada sin prefijo como `SACA_NOMBRE@DL_11G` pasa a `SACA_NOMBRE` al eliminar el DB link; Oracle la buscará localmente y puede exigir que exista allí o tenga un sinónimo. La restauración desde RDF también quita el DB link si este no estaba en el original. «Aplicar a todas» con Esquema y DB link vacíos no borra orígenes: use un botón «Eliminar» o «Quitar cambios (RDF)» sobre las funciones seleccionadas.
 
@@ -461,7 +462,7 @@ La interfaz gráfica hace todo esto con los botones. Desde la línea de comandos
 # Cargar el Word en proyectos\ventas\ (desde cualquier carpeta)
 apex-report-compiler new --docx C:\Descargas\ventas.docx --page 42
 
-# Volver a cargarlo con el mismo nombre: --replace guarda copias .bak en generado\
+# Volver a cargarlo con el mismo nombre: --replace guarda antes una versión en .versiones\
 apex-report-compiler new --docx C:\Descargas\ventas.docx --page 42 --replace
 ```
 
@@ -641,7 +642,7 @@ Diagnóstico | Revisar APEX Debug | el mensaje del package indica el bind, colum
 | SQL-013 | El SQL usa &ITEM. | Reemplazar por :BIND y su mapping |
 | PROJECT-017 | Bind con nombre reservado de APEX | Renombrar el bind o usar {{APP_USER}} |
 | IO-003 | La salida sobrescribiría el SQL o el proyecto | Elegir otra carpeta de salida |
-| GUIDE-002 | Se volvió a cargar un DOCX con el mismo nombre sin confirmar | Confirmar en la ventana o usar --replace; se guardan copias .bak |
+| GUIDE-002 | Se volvió a cargar un DOCX con el mismo nombre sin confirmar | Confirmar en la ventana o usar --replace; antes se guarda una versión del proyecto |
 | PROJECT-005 | Una ruta del .report.json sale de proyectos\<nombre>\ | Mantener la plantilla en ../<nombre>.docx y el SQL en generado\ |
 | «SyntaxError … JSON» al descargar | Reload on Submit en Only for Success | Cambiarlo a Always en la página |
 | TOKEN-005 | {{FIELD:APP_USER}} u otro nombre reservado | Escribir {{APP_USER}} sin FIELD: |
@@ -671,7 +672,7 @@ Si al crear el proyecto, actualizar el Word, validar o compilar hay marcadores c
 1. Se abre una copia del Word con las propuestas (en la carpeta temporal de la herramienta; su Word **no se modifica**). Cada marcador con problema queda resaltado y tiene un comentario de Word con el motivo y la solución:
    - **Verde:** corrección propuesta, inequívoca. Por ejemplo `{{SUM:X}}` en la fila de detalle → `{{COLUMN:X}}`, o el total/fórmula de Reports de otra consulta escrito con SUM → `{{FIELD:X}}`.
    - **Amarillo:** problema con más de una interpretación posible: lo corrige usted.
-2. Al mismo tiempo, el programa pregunta si acepta las correcciones verdes. Si acepta, crea `<plantilla>.revision.docx` **junto a su Word original** y repite la acción con ese Word. El proyecto conserva su nombre (por ejemplo, sigue siendo `FCR119_A`); en un proyecto existente, la revisión pasa a ser su plantilla y la anterior queda como `.bak`.
+2. Al mismo tiempo, el programa pregunta si acepta las correcciones verdes. Si acepta, crea `<plantilla>.revision.docx` **junto a su Word original** y repite la acción con ese Word. El proyecto conserva su nombre (por ejemplo, sigue siendo `FCR119_A`); en un proyecto existente, la revisión pasa a ser su plantilla (antes se guarda una versión del proyecto).
 3. Si solo hay problemas amarillos, se abre la copia para que los ubique y los corrija en su Word.
 
 En la línea de comandos: `--revision` crea la copia con las propuestas y `--corregir` crea la `.revision.docx` y repite la acción con ella (en `new`, `validate` y `compile`).
@@ -681,7 +682,7 @@ Los nombres de Oracle Reports con tildes o eñes (`DEMOSTRACIÓN`, `CF_CONCLUSI�
 ## 12. Mantenimiento recomendado
 
 - Mantenga cada reporte en su carpeta `proyectos\<nombre>\`; guarde allí cualquier material adicional, que nunca se borra.
-- Antes de volver a cargar un DOCX con el mismo nombre, recuerde que el `.sql` y el `.report.json` se regeneran: recupere sus cambios desde los `.bak`.
+- Antes de volver a cargar un DOCX con el mismo nombre, recuerde que el `.sql` y el `.report.json` se regeneran: recupere sus cambios comparando con la versión anterior (`versiones --comparar`).
 - Versione cada cambio y revise SQL/configuración como código.
 - Recompile después de cambiar Word, SQL, aliases, campos, exclusiones o anchos: los artefactos se regeneran automáticamente.
 - Si edita `apex_process.sql` directamente, refleje el mismo cambio en el proyecto fuente; de lo contrario la siguiente compilación lo deshará.

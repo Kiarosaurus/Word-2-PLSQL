@@ -161,7 +161,9 @@ class ProjectSourcesTests(unittest.TestCase):
         raw = json.loads(self.project.read_text(encoding="utf-8"))
         self.assertIn("Q_VACIA", raw["queries"])
         self.assertTrue(all(entry["item"].startswith("P80_") for entry in raw["parameters"]))   # se conservan
-        self.assertTrue((self.project.parent.parent / "boleta.docx.bak").exists() or update.backup is not None)
+        self.assertIsNotNone(update.version)                                             # el proyecto anterior
+        self.assertTrue(update.version.file("boleta.docx").is_file())
+        self.assertFalse((self.project.parent.parent / "boleta.docx.bak").exists())
         self.declare_local(self.project, ["PRUEBAP_ALUMNO"])
         self.assertTrue(validate_project(self.project).valid)
 

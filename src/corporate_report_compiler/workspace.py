@@ -13,7 +13,7 @@ Cada plantilla Word tiene una carpeta con su mismo nombre::
           validation.json      diagnósticos de la compilación
 
 Cargar de nuevo un DOCX con el mismo nombre solo reemplaza esos archivos; cada
-uno que existía se conserva como ``generado/<archivo>.bak``. Cualquier otro
+uno que existía queda guardado antes en una versión del proyecto (``.versiones``). Cualquier otro
 archivo de la carpeta (documentación, notas) no se toca.
 """
 
@@ -33,6 +33,7 @@ from .layout_reader import is_layout_docx, read_layout_template
 from .reports_convert import CODE_DIR as REPORTS_CODE_DIR, plan_conversion, with_break_order
 from .reports_model import LEGACY_TEMP_PREFIX, TEMP_DIR, discard_conversion, load_reports_model, reports_xml
 from .project import GENERATED_DIRNAME
+from .versions import VERSIONS_DIRNAME, Version, VersionError, save_version
 
 
 PROJECTS_DIRNAME = "proyectos"
@@ -67,8 +68,9 @@ SCANNED_SUFFIXES = {".json", ".sql", ".txt"}
 def page_placeholder_locations(project_dir: Path) -> list[tuple[Path, int, list[str]]]:
     """(archivo, línea, items) de cada Page Item P{XX}_ que falta numerar en la carpeta del proyecto.
 
-    Se omiten las copias .bak y los archivos generados (template.json,
-    layout.json, validation.json): Compilar los rehace desde el .report.json.
+    Se omiten las copias .bak, las versiones guardadas (.versiones) y los archivos
+    generados (template.json, layout.json, validation.json): Compilar los rehace desde
+    el .report.json.
     """
 
     found = []
@@ -77,7 +79,8 @@ def page_placeholder_locations(project_dir: Path) -> list[tuple[Path, int, list[
         return found
     skip = {*GENERATED_ARTIFACTS, "layout.json"}
     for path in sorted(folder.rglob("*")):
-        if not path.is_file() or path.suffix.lower() not in SCANNED_SUFFIXES or path.name in skip:
+        if not path.is_file() or path.suffix.lower() not in SCANNED_SUFFIXES or path.name in skip \
+                or VERSIONS_DIRNAME in path.relative_to(folder).parts:
             continue
         try:
             text = path.read_text(encoding="utf-8-sig", errors="replace")
@@ -177,6 +180,7 @@ class PageChange:
     renamed: dict[str, str] = field(default_factory=dict)       # item anterior -> item nuevo
     files: list[tuple[Path, int]] = field(default_factory=list)  # archivo, reemplazos
     error: str | None = None
+    version: Version | None = None          # el estado anterior al cambio
 
 
 VALID_ITEM = re.compile(rf"^P(?:0|[1-9][0-9]{{0,5}}|{PAGE_PLACEHOLDER})_[A-Z][A-Z0-9_]{{0,119}}$")
@@ -214,11 +218,18 @@ def rename_items(project_path: Path, mapping: dict[str, str]) -> PageChange:
         change.error = "No hay cambios: los Page Items ya tienen esos nombres."
         return change
     change.renamed = renamed
+    try:
+        change.version = save_version(path, "antes de cambiar Page Items: " + ", ".join(
+            f"{old} -> {new}" for old, new in renamed.items()))
+    except VersionError as exc:
+        change.error = str(exc)
+        return change
     pattern = re.compile(r"(?<![\w$#])(" + "|".join(map(re.escape, renamed)) + r")(?![\w$#])", re.IGNORECASE)
     layout = workspace_outputs(path)
     folder = layout[1] if layout is not None else path.parent
     candidates = {path, *(item for item in folder.rglob("*")
-                          if item.is_file() and item.suffix.lower() in SCANNED_SUFFIXES)}
+                          if item.is_file() and item.suffix.lower() in SCANNED_SUFFIXES
+                          and VERSIONS_DIRNAME not in item.relative_to(folder).parts)}
     for target in sorted(candidates):
         try:
             data = target.read_bytes()
@@ -287,7 +298,7 @@ class WorkspacePaths:
         )
 
     def managed_files(self) -> tuple[Path, ...]:
-        """Archivos que la carga reemplaza (con copia .bak). Nada más se toca."""
+        """Archivos que la carga reemplaza (antes se guarda una versión). Nada más se toca."""
 
         return (
             self.docx,
@@ -304,7 +315,7 @@ class ImportResult:
     paths: WorkspacePaths | None = None
     skeleton: ProjectSkeleton | None = None
     written: tuple[Path, ...] = ()
-    backups: tuple[Path, ...] = field(default_factory=tuple)
+    version: Version | None = None          # versión con el proyecto anterior a esta carga
     layout: bool = False
     notes: tuple[str, ...] = ()
     skipped: tuple[str, ...] = ()      # consultas del Modelo de Datos que no se copiaron, con el motivo
@@ -561,7 +572,7 @@ def _import_layout_docx(source: Path, root: Path, *, replace: bool, page: str = 
         for path in existing:
             diagnostics.error(
                 "GUIDE-002",
-                "Ya existe; vuelva a cargar con reemplazo para sustituirlo (se guarda una copia .bak).",
+                "Ya existe; vuelva a cargar con reemplazo para sustituirlo (antes se guarda una versión del proyecto).",
                 location=str(path),
             )
         return ImportResult(diagnostics, paths=paths)
@@ -647,17 +658,17 @@ def _import_layout_docx(source: Path, root: Path, *, replace: bool, page: str = 
         for name in project["constants"]:
             if name in prior["constants"]:
                 project["constants"][name] = prior["constants"][name]
-    backups: list[Path] = []
+    version = None
     written: list[Path] = []
     xml_copy_source = xml_path
     try:
+        if existing:
+            version = save_version(paths.project_dir, f"antes de volver a cargar el Word {source.name}")
         paths.generated_dir.mkdir(parents=True, exist_ok=True)
         for path in existing:
-            backup = paths.generated_dir / f"{path.name}.bak"
-            os.replace(path, backup)
-            backups.append(backup)
-            if xml_copy_source is not None and path.resolve() == xml_copy_source.resolve():
-                xml_copy_source = backup
+            if version is not None and xml_copy_source is not None and path.resolve() == xml_copy_source.resolve():
+                xml_copy_source = version.file(path.relative_to(paths.project_dir).as_posix())
+            path.unlink()
         if not _same_file(paths.docx, source):
             shutil.copyfile(source, paths.docx)
         written.append(paths.docx)
@@ -680,10 +691,10 @@ def _import_layout_docx(source: Path, root: Path, *, replace: bool, page: str = 
         paths.project.write_text(json.dumps(project, ensure_ascii=False, indent=2) + "\n",
                                  encoding="utf-8", newline="\n")
         written.append(paths.project)
-    except OSError as exc:
+    except (OSError, VersionError) as exc:
         diagnostics.error("IO-010", f"No se pudo preparar la carpeta del proyecto: {exc}", location=str(paths.project_dir))
-        return ImportResult(diagnostics, paths=paths, backups=tuple(backups))
-    return ImportResult(diagnostics, paths=paths, written=tuple(written), backups=tuple(backups), layout=True,
+        return ImportResult(diagnostics, paths=paths, version=version)
+    return ImportResult(diagnostics, paths=paths, written=tuple(written), version=version, layout=True,
                         notes=tuple(notes), skipped=tuple(skipped))
 
 
@@ -699,8 +710,8 @@ def import_docx(
     """Copia el DOCX a ``proyectos/<nombre>/`` y genera el proyecto inicial.
 
     El DOCX se valida antes de tocar ningún archivo. Si la carpeta ya tiene
-    archivos de una carga anterior, se exige ``replace=True``; entonces cada
-    archivo reemplazado se mueve antes a ``generado/<archivo>.bak``. Con
+    archivos de una carga anterior, se exige ``replace=True``; entonces antes de
+    reemplazarlos se guarda una versión del proyecto (``.versiones``). Con
     ``reports`` (el .rdf o .xml del Oracle Reports original), los marcadores se
     resuelven con su Modelo de Datos y cada consulta se crea con su SQL real.
     """
@@ -732,7 +743,7 @@ def import_docx(
         for path in existing:
             diagnostics.error(
                 "GUIDE-002",
-                "Ya existe; vuelva a cargar con reemplazo para sustituirlo (se guarda una copia .bak).",
+                "Ya existe; vuelva a cargar con reemplazo para sustituirlo (antes se guarda una versión del proyecto).",
                 location=str(path),
             )
         return ImportResult(diagnostics, paths=paths)
@@ -741,13 +752,13 @@ def import_docx(
     skeleton.project["template"] = f"../{paths.docx.name}"
     skeleton.project["query_file"] = paths.sql.name
 
-    backups: list[Path] = []
+    version = None
     try:
+        if existing:
+            version = save_version(paths.project_dir, f"antes de volver a cargar el Word {source.name}")
         paths.generated_dir.mkdir(parents=True, exist_ok=True)
         for path in existing:
-            backup = paths.generated_dir / f"{path.name}.bak"
-            os.replace(path, backup)
-            backups.append(backup)
+            path.unlink()
         if not _same_file(paths.docx, source):
             shutil.copyfile(source, paths.docx)
         paths.sql.write_text(skeleton.sql, encoding="utf-8", newline="\n")
@@ -756,15 +767,15 @@ def import_docx(
             encoding="utf-8",
             newline="\n",
         )
-    except OSError as exc:
+    except (OSError, VersionError) as exc:
         diagnostics.error("IO-010", f"No se pudo preparar la carpeta del proyecto: {exc}", location=str(paths.project_dir))
-        return ImportResult(diagnostics, paths=paths, skeleton=skeleton, backups=tuple(backups))
+        return ImportResult(diagnostics, paths=paths, skeleton=skeleton, version=version)
     return ImportResult(
         diagnostics,
         paths=paths,
         skeleton=skeleton,
         written=(paths.docx, paths.sql, paths.project),
-        backups=tuple(backups),
+        version=version,
     )
 
 
@@ -774,9 +785,8 @@ def format_import(result: ImportResult, page: str) -> str:
     if result.layout:
         lines = ["PROYECTO (MODO LAYOUT) PREPARADO DESDE EL DOCX", "=" * 46, "", f"Carpeta: {paths.project_dir}", ""]
         lines += [f"  {path.relative_to(paths.project_dir).as_posix()}" for path in result.written]
-        if result.backups:
-            lines += ["", "Copias de los archivos reemplazados:"]
-            lines += [f"  {path}" for path in result.backups]
+        if result.version is not None:
+            lines += ["", f"El proyecto anterior quedó guardado en la versión del {result.version.label}."]
         if any(path.name.endswith(".reports.xml") for path in result.written):
             lines += ["", "Convertido de Oracle Reports automáticamente: el SQL de cada consulta, las fórmulas,",
                       "los marcadores de posición, los totales y los Data Links que usa el Word."]
@@ -815,9 +825,8 @@ def format_import(result: ImportResult, page: str) -> str:
     )
     width = max(len(name) for name, _ in entries)
     lines += [f"  {name.ljust(width)}  {description}" for name, description in entries]
-    if result.backups:
-        lines += ["", "Copias de los archivos reemplazados:"]
-        lines += [f"  {path}" for path in result.backups]
+    if result.version is not None:
+        lines += ["", f"El proyecto anterior quedó guardado en la versión del {result.version.label}."]
     lines += ["", "Mapeo de marcadores del DOCX a Page Items:"]
     lines += _table(result.skeleton.mapping)
     lines.append("")
@@ -861,8 +870,11 @@ def temporary_files(projects_root: Path | None = None, *, system_temp: Path | No
 
     - ``proyectos/_temporal/``: conversiones de rwconverter (.rdf -> .xml) que quedaron
       a medias (el XML útil ya está en ``generado/<nombre>.reports.xml``).
-    - ``*.bak``: copias de los archivos que reemplazó una nueva carga del DOCX.
-    - Carpetas ``.<nombre>-xxxxxxxx`` que deja una compilación interrumpida.
+    - ``*.bak``: copias que dejaban versiones anteriores de la herramienta al recargar un DOCX.
+    - Carpetas ``.<nombre>-xxxxxxxx`` que deja una compilación interrumpida, o una versión
+      que no se terminó de guardar (``.versiones/.nueva-xxxxxxxx``).
+
+    Las versiones del proyecto (``.versiones/<fecha>``) no son temporales y no se listan.
     - ``%TEMP%/reports-xml-*``: conversiones de versiones anteriores de la herramienta.
     """
 
@@ -879,8 +891,12 @@ def temporary_files(projects_root: Path | None = None, *, system_temp: Path | No
         for path in sorted(root.rglob("*")):
             if temp_dir in path.parents or path == temp_dir:
                 continue
+            if VERSIONS_DIRNAME in path.relative_to(root).parts:
+                if path.is_dir() and path.parent.name == VERSIONS_DIRNAME and STAGING_DIR.match(path.name):
+                    found.append(TemporaryItem(path, "versión que no se terminó de guardar", _size(path)))
+                continue
             if path.is_file() and path.suffix.lower() == ".bak":
-                found.append(TemporaryItem(path, "copia .bak de una carga anterior", _size(path)))
+                found.append(TemporaryItem(path, "copia .bak de una versión anterior de la herramienta", _size(path)))
             elif path.is_dir() and STAGING_DIR.match(path.name):
                 found.append(TemporaryItem(path, "carpeta de una compilación interrumpida", _size(path)))
     legacy = Path(system_temp or tempfile.gettempdir())
@@ -921,7 +937,7 @@ def format_size(size: int) -> str:
 class DocxUpdate:
     diagnostics: Diagnostics
     docx: Path | None = None
-    backup: Path | None = None
+    version: Version | None = None          # el proyecto antes de actualizar el Word
     added_queries: list[str] = field(default_factory=list)      # q_*.sql nuevos
     added_parameters: list[str] = field(default_factory=list)   # Page Items nuevos
     added_constants: list[str] = field(default_factory=list)
@@ -1025,11 +1041,15 @@ def update_docx(project_path: Path, docx_path: Path) -> DocxUpdate:
     # Esquema/DB link que ya usa cada tabla en el resto del proyecto (antes de agregar las consultas nuevas).
     known_forms = {table.table: table.forms for table in project_tables(project)} if files else {}
 
-    backup = project.parent / f"{target.name}.bak"
+    replaces_word = target.exists() and not _same_file(target, source)
+    changes_project = bool(files or code_files or (layout and (result.added_parameters or result.added_constants)))
     try:
-        if target.exists() and not _same_file(target, source):
-            os.replace(target, backup)
-            result.backup = backup
+        if replaces_word or changes_project:
+            result.version = save_version(project, f"antes de actualizar el Word con {source.name}")
+        if replaces_word:
+            temporary = target.with_name(f".{target.name}.nuevo")
+            shutil.copyfile(source, temporary)
+            os.replace(temporary, target)
         if not target.exists():
             shutil.copyfile(source, target)
         for name, content in files.items():
@@ -1044,7 +1064,7 @@ def update_docx(project_path: Path, docx_path: Path) -> DocxUpdate:
             result.code_files.append(path)
         if layout and (files or result.added_parameters or result.added_constants or code_files):
             project.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
-    except OSError as exc:
+    except (OSError, VersionError) as exc:
         diagnostics.error("IO-010", f"No se pudo actualizar el proyecto: {exc}", location=str(project.parent))
         return result
     result.docx = target
@@ -1061,8 +1081,8 @@ def update_docx(project_path: Path, docx_path: Path) -> DocxUpdate:
 
 def format_update(result: DocxUpdate) -> list[str]:
     lines = ["WORD ACTUALIZADO", "=" * 16, f"Plantilla: {result.docx}"]
-    if result.backup:
-        lines.append(f"Copia del Word anterior: {result.backup.name}")
+    if result.version is not None:
+        lines.append(f"El proyecto anterior quedó guardado en la versión del {result.version.label}.")
     lines.append("Se conservaron el .report.json (Page Items, título...), los q_*.sql y generado/codigo_reports.")
     if result.added_queries:
         lines += ["", "Consultas nuevas que usa el Word (con el SQL de Oracle Reports):",

@@ -8,7 +8,8 @@ con su párrafo exacto (``Diagnostics.marker_issues``). Este módulo:
   mensaje, el motivo y la corrección. La plantilla original no se modifica.
 - ``apply_fixes``: aplica a la plantilla solo las correcciones inequívocas (por ejemplo
   ``{{SUM:X}}`` en la fila de detalle -> ``{{COLUMN:X}}``), sin colores ni comentarios,
-  después de guardar una copia ``.bak``.
+  después de guardar una versión del proyecto (o una copia ``.bak`` si el Word no es de
+  un proyecto de ``proyectos/``).
 """
 
 from __future__ import annotations
@@ -17,6 +18,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import shutil
 from typing import Any
+
+from .versions import Version, project_folder, save_version
 
 from docx import Document
 from docx.oxml import OxmlElement
@@ -37,6 +40,7 @@ class ReviewResult:
     fixed: list[dict] = field(default_factory=list)       # corregidos (verde / aplicados)
     pending: list[dict] = field(default_factory=list)     # pendientes (amarillo)
     not_found: list[dict] = field(default_factory=list)   # no se ubicó el texto en el Word
+    version: Version | None = None                        # el proyecto antes de aplicar las correcciones
 
 
 def review_path(docx: Path) -> Path:
@@ -195,7 +199,11 @@ def make_revision(docx: Path, issues: list[dict]) -> ReviewResult:
 
 
 def apply_fixes(docx: Path, issues: list[dict], *, backup: bool = True) -> ReviewResult:
-    """Aplica a la plantilla las correcciones inequívocas (guarda antes <plantilla>.bak)."""
+    """Aplica a la plantilla las correcciones inequívocas.
+
+    Antes guarda una versión del proyecto; si el Word no es de un proyecto, una copia <plantilla>.bak.
+    Si no se puede guardar la versión, lanza VersionError y la plantilla no cambia.
+    """
 
     docx = Path(docx)
     safe = [issue for issue in _issues_for(docx, issues) if issue.get("fix")]
@@ -216,6 +224,9 @@ def apply_fixes(docx: Path, issues: list[dict], *, backup: bool = True) -> Revie
         result.fixed.append(issue)
     if result.fixed:
         if backup:
-            shutil.copy2(docx, docx.with_name(docx.name + ".bak"))
+            result.version = (save_version(docx, "antes de aplicar correcciones al Word")
+                              if project_folder(docx) is not None else None)
+            if result.version is None:
+                shutil.copy2(docx, docx.with_name(docx.name + ".bak"))
         document.save(str(docx))
     return result

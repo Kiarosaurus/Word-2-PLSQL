@@ -250,7 +250,7 @@ git status --short proyectos/demo     # sin salida = idéntico a la referencia
 
 ## Cargar de nuevo un DOCX con el mismo nombre
 
-«Nuevo proyecto desde DOCX» (o `apex-report-compiler new --docx ...`) copia el Word a `proyectos/<nombre>/`. Si esa carpeta ya existe, pide confirmación y reemplaza únicamente sus archivos conocidos: el DOCX, lo que se sube a APEX y los archivos de `generado/`. Antes de reemplazar cada uno guarda una copia `generado/<archivo>.bak`; la siguiente carga sobrescribe esa copia. Cualquier otro archivo que haya puesto en la carpeta (documentación, notas, capturas, datos de prueba) no se toca.
+«Nuevo proyecto desde DOCX» (o `apex-report-compiler new --docx ...`) copia el Word a `proyectos/<nombre>/`. Si esa carpeta ya existe, pide confirmación y reemplaza únicamente sus archivos conocidos: el DOCX, lo que se sube a APEX y los archivos de `generado/`. Antes de reemplazarlos guarda antes una versión del proyecto completo en `proyectos/<nombre>/.versiones/` (se conservan las 3 más recientes). Cualquier otro archivo que haya puesto en la carpeta (documentación, notas, capturas, datos de prueba) no se toca.
 
 ```
 # Primera carga desde cualquier carpeta
@@ -258,11 +258,11 @@ apex-report-compiler new --docx C:\Descargas\ventas.docx --page 42
 
 # Nueva versión del Word con el mismo nombre: sin --replace se detiene (GUIDE-002)
 apex-report-compiler new --docx C:\Descargas\ventas.docx --page 42 --replace
-#   proyectos\ventas\generado\ventas.sql.bak         <- su SQL editado anterior
-#   proyectos\ventas\generado\ventas.report.json.bak <- su proyecto anterior
+#   proyectos\ventas\.versiones\<fecha>\archivos\   <- el proyecto anterior completo
+#   (vea y restaure versiones con: apex-report-compiler versiones --project proyectos\ventas)
 ```
 
-Después de reemplazar, recupere desde los `.bak` lo que había editado a mano (tablas reales, filtros, anchos) y vuelva a compilar.
+Después de reemplazar, compare con la versión anterior (`versiones --comparar <versión>`) para recuperar lo que había editado a mano (tablas reales, filtros, anchos) y vuelva a compilar. Si prefiere volver atrás, `versiones --restaurar <versión>`.
 
 ## De una demo a un reporte real
 
