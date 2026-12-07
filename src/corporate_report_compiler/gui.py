@@ -214,7 +214,7 @@ def _format_result(result: CompilationResult, *, compiled: bool = False) -> str:
             lines.append(build_apex_guide(result))
         else:
             lines.append("Validación correcta; no se escribió ningún archivo.")
-            lines.append("Pulse Compilar para generar o actualizar los archivos citados abajo. «Copiar código APEX»")
+            lines.append("Pulse Compilar para generar o actualizar los archivos citados abajo. «Copiar el proceso APEX»")
             lines.append("ya copia el proceso y abre dónde pegarlo, con acceso a las instrucciones detalladas.")
             lines.append("")
             lines.append(build_apex_guide(result))
@@ -225,7 +225,7 @@ def _format_result(result: CompilationResult, *, compiled: bool = False) -> str:
             f"No válido: {result.diagnostics.error_count} error(es), "
             f"{result.diagnostics.warning_count} advertencia(s)."
         )
-        lines.append("«Copiar código APEX» queda desactivado mientras haya errores: el proceso se genera "
+        lines.append("«Copiar el proceso APEX» queda desactivado mientras haya errores: el proceso se genera "
                      "solo con un proyecto válido.")
         lines.append("Al corregirlos, Validar y Compilar muestran qué subir a APEX y dónde.")
     return "\n".join(lines)
@@ -332,8 +332,8 @@ class CompilerApplication:
 
         creation = ttk.Frame(frame)
         creation.grid(row=3, column=0, columnspan=3, sticky="w", pady=(4, 4))
-        ttk.Button(creation, text="Nuevo proyecto desde DOCX…", command=self._new_from_docx).pack(side="left", padx=(0, 12))
-        ttk.Button(creation, text="Nuevo proyecto desde RDF…", command=self._new_from_rdf).pack(side="left", padx=(0, 12))
+        ttk.Button(creation, text="Nuevo desde Word…", command=self._new_from_docx).pack(side="left", padx=(0, 12))
+        ttk.Button(creation, text="Nuevo desde Oracle Reports…", command=self._new_from_rdf).pack(side="left", padx=(0, 12))
         ttk.Button(creation, text="Actualizar Word…", command=self._update_docx).pack(side="left")
 
         actions = ttk.Frame(frame)
@@ -341,7 +341,7 @@ class CompilerApplication:
         ttk.Button(actions, text="Validar", command=self._validate).pack(side="left", padx=(0, 8))
         ttk.Button(actions, text="Compilar", command=self._compile).pack(side="left", padx=(0, 8))
         ttk.Button(actions, text="Items, tablas y funciones…", command=self._manage_project).pack(side="left", padx=(0, 16))
-        self.copy_button = ttk.Button(actions, text="Copiar código APEX", command=self._copy_process, state="disabled")
+        self.copy_button = ttk.Button(actions, text="Copiar el proceso APEX", command=self._copy_process, state="disabled")
         self.copy_button.pack(side="left", padx=(0, 8))
         self.open_button = ttk.Button(actions, text="Abrir carpeta de salida", command=self._open_output, state="disabled")
         self.open_button.pack(side="left", padx=(0, 8))
@@ -674,7 +674,7 @@ class CompilerApplication:
         load(Path(value))
 
     def _remember_process(self, result: CompilationResult) -> None:
-        """Deja listo «Copiar código APEX» (y la carpeta) tanto al validar como al compilar."""
+        """Deja listo «Copiar el proceso APEX» (y la carpeta) tanto al validar como al compilar."""
 
         from .apex_guide import expected_artifact
 
@@ -686,72 +686,99 @@ class CompilerApplication:
         self.open_button.configure(state="normal" if folder_exists else "disabled")
 
     def _propose_review(self, diagnostics, what: str, rerun, on_decline=None) -> None:
-        """Si el Word tiene marcadores con problemas, muestra las propuestas sin pasos extra.
+        """Si hay errores en los marcadores del Word, explica cada uno y ofrece corregir los que tienen
+        una corrección segura.
 
-        Abre una copia del Word con las propuestas (verde: corrección propuesta; amarillo:
-        problema que corrige la persona; un comentario en cada marcador) y pregunta si se
-        aceptan. Al aceptar se crea <plantilla>.revision.docx junto al Word original (que
-        no se modifica) y se repite la acción con ese Word; el proyecto conserva su nombre.
+        Solo los errores detienen la acción: los avisos (por ejemplo LAYOUT-INFER) no abren nada. La
+        copia marcada del Word (verde: se corrige solo; amarillo: lo corrige usted) se abre solo si la
+        persona la pide. Al aceptar se crea <plantilla>.revision.docx junto al Word original (que no se
+        modifica) y se repite la acción con esa copia; el proyecto conserva su nombre.
         """
 
         import os
         import time
-        from tkinter import messagebox
-        from .review import make_revision, revision_target, write_review
+        from .review import blocking, describe_fix, make_revision, revision_target, write_review
         from .workspace import default_projects_root
 
-        issues = list(getattr(diagnostics, "marker_issues", []) or [])
+        issues = blocking(list(getattr(diagnostics, "marker_issues", []) or []))
         if not issues:
             return
         source = Path(issues[0]["docx"])
-        folder = default_projects_root() / "_temporal" / "revision"
-        try:
-            folder.mkdir(parents=True, exist_ok=True)
-            target = folder / f"{source.stem} (propuestas).docx"
-            try:
-                review = write_review(source, issues, target=target)
-            except PermissionError:                 # la copia anterior sigue abierta en Word
-                review = write_review(source, issues,
-                                      target=folder / f"{source.stem} (propuestas {time.strftime('%H%M%S')}).docx")
-        except OSError as exc:
-            messagebox.showerror("Revisión del Word", f"No se pudo preparar la revisión del Word: {exc}",
-                                 parent=self.root)
-            return
-        try:
-            os.startfile(str(review.path))          # type: ignore[attr-defined]
-        except (OSError, AttributeError):
-            pass
-        legend = ("Se abrió una copia de {name} para que la revise (no se modificó nada):\n"
-                  "   verde: corrección propuesta por el compilador\n"
-                  "   amarillo: problema que debe corregir usted\n"
-                  "Cada marcador tiene un comentario de Word con la explicación.").format(name=source.name)
-        if not review.fixed:
-            messagebox.showinfo(
-                "Revisión del Word",
-                f"El Word tiene {len(review.pending)} marcador(es) que el compilador no puede corregir solo.\n\n"
-                f"{legend}\n\nCorríjalos en {source} y vuelva a intentarlo.",
-                parent=self.root)
-            if on_decline:
-                on_decline()
-            return
-        changes = "\n".join(f"   {issue['written']}  →  {issue['fix']}" for issue in review.fixed)
-        pending = (f"\n\nQuedan {len(review.pending)} problema(s) en amarillo para corregir a mano."
-                   if review.pending else "")
+        fixed = [issue for issue in issues if issue.get("fix")]
+        pending = [issue for issue in issues if not issue.get("fix")]
         revision = revision_target(source)
-        if not messagebox.askyesno(
-                "Propuestas de revisión",
-                f"El compilador tiene {len(review.fixed)} propuesta(s) de corrección para el Word.\n\n"
-                f"{legend}\n\nCorrecciones propuestas:\n{changes}{pending}\n\n"
-                f"¿Acepta las correcciones? Se creará {revision.name} en {revision.parent} "
-                f"y se volverá a {what} con ese Word.",
-                parent=self.root):
+
+        def where(issue: dict) -> str:
+            location = str(issue.get("location") or "").split(": ", 1)[-1]
+            return f" ({location})" if location else ""
+
+        lines = [f"No se pudo {what}: el Word {source.name} tiene "
+                 f"{len(issues)} error(es) en sus marcadores.", ""]
+        if fixed:
+            lines += [f"El compilador puede corregir {len(fixed)} solo:"]
+            lines += [f"  • {issue['message']}{where(issue)}\n      → {describe_fix(issue['written'], issue['fix'])}."
+                      for issue in fixed]
+            lines.append("")
+        if pending:
+            lines += [f"Debe corregir usted en el Word {len(pending)}:"]
+            lines += [f"  • {issue['message']}{where(issue)}"
+                      + (f"\n      → {issue['suggestion']}" if issue.get("suggestion") else "") for issue in pending]
+            lines.append("")
+        if fixed:
+            lines.append(f"«Corregir y seguir» no toca {source.name}: crea una copia corregida ({revision.name}) "
+                         f"y vuelve a {what} con ella." + (" Los errores que debe corregir usted seguirán ahí."
+                                                           if pending else ""))
+        else:
+            lines.append(f"Corríjalos en {source.name}, guárdelo y vuelva a intentarlo.")
+
+        def open_marked() -> None:
+            folder = default_projects_root() / "_temporal" / "revision"
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+                try:
+                    review = write_review(source, issues, target=folder / f"{source.stem} (propuestas).docx")
+                except PermissionError:             # la copia anterior sigue abierta en Word
+                    review = write_review(source, issues, target=folder /
+                                          f"{source.stem} (propuestas {time.strftime('%H%M%S')}).docx")
+                os.startfile(str(review.path))      # type: ignore[attr-defined]
+            except (OSError, AttributeError) as exc:
+                from tkinter import messagebox
+                messagebox.showerror("Copia marcada", f"No se pudo abrir la copia marcada: {exc}", parent=window)
+
+        tk, ttk = self.tk, self.ttk
+        window = tk.Toplevel(self.root)
+        window.title("Errores en los marcadores del Word")
+        window.transient(self.root)
+        window.minsize(720, 360)
+        body = tk.Text(window, wrap="word", font=("Segoe UI", 10), height=18, width=96, padx=10, pady=8)
+        body.insert("1.0", "\n".join(lines))
+        body.configure(state="disabled")
+        bar = ttk.Frame(window, padding=(10, 6, 10, 10))
+        bar.pack(side="bottom", fill="x")
+        body.pack(side="top", fill="both", expand=True)
+        choice = {"value": None}
+
+        def finish(value) -> None:
+            choice["value"] = value
+            window.destroy()
+
+        if fixed:
+            ttk.Button(bar, text="Corregir y seguir", command=lambda: finish("fix")).pack(side="right")
+        ttk.Button(bar, text="Cancelar" if fixed else "Cerrar", command=lambda: finish(None)).pack(
+            side="right", padx=(0, 8))
+        ttk.Button(bar, text="Ver los errores marcados en una copia del Word", command=open_marked).pack(side="left")
+        window.protocol("WM_DELETE_WINDOW", lambda: finish(None))
+        window.grab_set()
+        self.root.wait_window(window)
+        if choice["value"] != "fix":
             if on_decline:
                 on_decline()
             return
         try:
             made = make_revision(source, issues)
         except OSError as exc:
-            messagebox.showerror("Propuestas de revisión",
+            from tkinter import messagebox
+            messagebox.showerror("Corregir el Word",
                                  f"No se pudo crear {revision.name} (¿está abierto en Word?): {exc}", parent=self.root)
             return
         self._show(f"Se creó {made.path} con {len(made.fixed)} corrección(es). Volviendo a {what}…")
@@ -794,7 +821,8 @@ class CompilerApplication:
             return
         self._compile_saved(path, automatic=False)
 
-    def _compile_saved(self, path: Path, summary: str = "", *, status=None, automatic: bool = True) -> None:
+    def _compile_saved(self, path: Path, summary: str = "", *, status=None, automatic: bool = True,
+                       accept_sql: bool = False) -> None:
         """Regenera los artefactos después de guardar un cambio, con la salida elegida."""
 
         custom = self.project.get().strip() == str(path) and self._output_is_custom()
@@ -810,7 +838,18 @@ class CompilerApplication:
 
         def show_compiled(outcome_and_result) -> None:
             result, version, warning = outcome_and_result
-            saved = (warning or "") if version is None else f"Versión guardada: {version.label} (válida)."
+            if not result.valid and not accept_sql and self._sql_only_blocks(result):
+                # La revisión no ejecuta la consulta y puede equivocarse: la persona decide.
+                listed = "\n".join(f"  {item.location}: {item.message}" for item in result.diagnostics.items
+                                   if item.severity == "ERROR")
+                if messagebox.askyesno(
+                        "El SQL no coincide con el Word",
+                        f"La revisión del SQL encontró errores:\n\n{listed}\n\nSi el SQL es correcto, puede "
+                        "compilar de todos modos: los errores quedan como advertencias y la versión no cuenta "
+                        "como válida. ¿Compilar de todos modos?", parent=self.root):
+                    self._compile_saved(path, summary, status=status, automatic=automatic, accept_sql=True)
+                    return
+            saved = (warning or "") if version is None else f"Versión guardada: {version.describe()}."
             outcome = ("Compilación automática correcta." if result.valid else
                        "Los cambios se guardaron, pero la compilación automática falló. "
                        "No se generó una nueva salida.") if automatic else ""
@@ -825,7 +864,8 @@ class CompilerApplication:
                                  lambda docx: self._replace_project_word(path, docx, action))
 
         def work():
-            result = compile_project(path, Path(output), strict=strict, process_directory=process_directory)
+            result = compile_project(path, Path(output), strict=strict, process_directory=process_directory,
+                                     accept_sql=accept_sql)
             version, warning = record_compilation(result) if layout is not None else (None, None)
             return result, version, warning
 
@@ -834,6 +874,12 @@ class CompilerApplication:
                              message="Recompilando automáticamente" if automatic else "Compilando el reporte")
 
         action()
+
+    @staticmethod
+    def _sql_only_blocks(result) -> bool:
+        from .sql_review import BLOCKING
+        errors = [item for item in result.diagnostics.items if item.severity == "ERROR"]
+        return bool(errors) and all(item.code in BLOCKING for item in errors)
 
     def _copy_process(self) -> None:
         if not self._process_text:
@@ -857,7 +903,7 @@ class CompilerApplication:
 
     def _text_window(self, title: str, text: str, *, size: tuple[int, int] = (860, 560),
                      extra: tuple[str, object] | None = None) -> None:
-        """Ventana de solo lectura con «Copiar código APEX» y «Copiar instrucciones»."""
+        """Ventana de solo lectura con «Copiar el proceso APEX» y «Copiar instrucciones»."""
 
         window = self.tk.Toplevel(self.root)
         window.title(title)
@@ -869,7 +915,7 @@ class CompilerApplication:
             window.clipboard_clear()
             window.clipboard_append(value)
 
-        self.ttk.Button(bar, text="Copiar código APEX", command=lambda: copy(self._process_text or ""),
+        self.ttk.Button(bar, text="Copiar el proceso APEX", command=lambda: copy(self._process_text or ""),
                         state="normal" if self._process_text else "disabled").pack(side="left", padx=(0, 8))
         self.ttk.Button(bar, text="Copiar instrucciones", command=lambda: copy(text)).pack(side="left")
         if extra is not None:
@@ -1269,7 +1315,7 @@ class CompilerApplication:
             "ARCHIVOS TEMPORALES",
             "=" * 19,
             f"Conversiones de rwconverter (.rdf -> .xml): {TEMP_DIR}",
-            "  Se borran solas al terminar «Nuevo proyecto desde DOCX»; el XML que el proyecto",
+            "  Se borran solas al terminar «Nuevo desde Word»; el XML que el proyecto",
             "  necesita queda en generado/<nombre>.reports.xml (ese no es temporal).",
             f"Copias .bak de versiones anteriores de la herramienta y compilaciones interrumpidas: "
             f"dentro de {default_projects_root()}",

@@ -29,6 +29,7 @@
       <div class="row">
         <button id="back" class="back" title="Volver a la lista de proyectos">‹ Proyectos</button>
         <div class="actions">
+          <button id="dock-word" class="icon" title="Pone el Word a la izquierda de esta ventana, sin hueco ni encimarse">⇤ Word</button>
           <button id="open-word">Abrir Word</button>
           <button id="compile" class="primary">Compilar</button>
         </div>
@@ -113,7 +114,7 @@
     </div>
 
     <div id="tab-project" class="tab scroll" hidden>
-      <section class="naming">
+      <section class="card naming">
         <h2>Nombre</h2>
         <p class="hint">La carpeta se llama «P&lt;página&gt; - &lt;código&gt; - &lt;descripción&gt;». El código
           (<code id="p-code"></code>) es el del Word y no cambia; la descripción es opcional.</p>
@@ -126,17 +127,29 @@
         <p id="p-new-name" class="hint"></p>
         <p id="p-items-page" class="hint"></p>
       </section>
-      <dl class="facts">
-        <dt>Carpeta</dt><dd id="p-folder"></dd>
-        <dt>Word</dt><dd id="p-docx"></dd>
-      </dl>
-      <div class="stack">
-        <button id="open-folder">Abrir la carpeta del proyecto</button>
-        <button id="copy-process">Copiar el proceso APEX</button>
-        <button id="classic-2">Abrir la ventana clásica</button>
-      </div>
-      <p class="hint">Page Items, esquemas y DB links de tablas y funciones, y los archivos temporales se siguen
-        administrando en la ventana clásica.</p>
+      <div id="admin"></div>
+      <section class="card">
+        <h2>Archivos y APEX</h2>
+        <p class="lead">Dónde está el proyecto y lo que se copia a APEX.</p>
+        <dl class="facts">
+          <dt>Carpeta</dt><dd id="p-folder"></dd>
+          <dt>Word</dt><dd id="p-docx"></dd>
+        </dl>
+        <div class="buttons">
+          <button id="open-folder">Abrir la carpeta</button>
+          <button id="copy-process">Copiar el proceso APEX</button>
+          <button id="apex-guide">Instrucciones para APEX</button>
+        </div>
+      </section>
+      <section class="card">
+        <h2>Ventana</h2>
+        <p class="lead">Cómo se acomodan esta ventana y Word.</p>
+        <label class="check"><input type="checkbox" id="dock-auto"> Al abrir Word, ponerlo a la izquierda de esta
+          ventana (sin hueco ni encimarse)</label>
+        <p class="hint">También con el botón «⇤ Word» de arriba, cuando quiera. Los archivos temporales, el modo
+          compatible y la carpeta de salida propia siguen en la ventana clásica.</p>
+        <div class="buttons"><button id="classic-2">Abrir la ventana clásica</button></div>
+      </section>
     </div>
   </section>
 </main>

@@ -26,11 +26,12 @@ class WordError(Exception):
     """El pedido no se pudo hacer en Word; el mensaje es para la persona."""
 
 
-# Historias de Word (WdStoryType) por parte del documento.
-STORIES = {"body": (1,), "header": (7, 10, 6), "footer": (9, 11, 8)}
+# Historias de Word (WdStoryType) por parte del documento (5: cuadros de texto del cuerpo).
+STORIES = {"body": (1, 5), "header": (7, 10, 6), "footer": (9, 11, 8)}
 WD_FIND_STOP = 0
 WD_COLLAPSE_END = 0
 WD_WITHIN_TABLE = 12
+WD_IN_HEADER_FOOTER = 28
 WD_AUTOFIT_WINDOW = 2
 WD_MINIMIZED = 2
 WD_NORMAL = 0
@@ -62,29 +63,80 @@ def _plain(paragraph: Any) -> str:
     return "".join(node.text or "" for node in paragraph.iter(qn("w:t")))
 
 
+def _squeezed(text: str) -> str:
+    return " ".join(str(text or "").removesuffix("...").split())
+
+
+_ASIDE = {qn("w:txbxContent"), "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"}
+
+
+def _aside(paragraph: Any) -> bool:
+    """Párrafo de un cuadro de texto (otra historia de Word) o de la copia de compatibilidad."""
+
+    return any(ancestor.tag in _ASIDE for ancestor in paragraph.iterancestors())
+
+
+def _origin_text(origin: dict[str, Any]) -> str | None:
+    text = str(origin.get("text") or "").removesuffix("...").strip()
+    return text.split("  ")[0][:SEARCH_LIMIT] or None
+
+
 def search_target(docx: Path, origin: dict[str, Any]) -> tuple[str | None, int]:
     """(texto a buscar, cuántas veces aparece antes en la misma parte) para el párrafo del origen.
 
-    Solo el cuerpo se ubica por posición; en encabezados y pies se busca la primera aparición.
+    El texto sale del propio Word (con sus espacios y tabulaciones), no del texto abreviado del
+    origen. El cuerpo se ubica por posición; en encabezados y pies se busca la primera aparición.
     """
 
     index = origin.get("paragraph")
     if index is None:
-        text = str(origin.get("text") or "").removesuffix("...").strip()
-        return (text[:SEARCH_LIMIT] or None), 0
-    if origin.get("part", "body") != "body":
-        text = str(origin.get("text") or "").removesuffix("...").strip()
-        return (text.split("  ")[0][:SEARCH_LIMIT] or None), 0
-    with ZipFile(docx) as archive:
-        root = etree.fromstring(archive.read("word/document.xml"))
+        return _origin_text(origin), 0
+    try:
+        with ZipFile(docx) as archive:
+            if origin.get("part", "body") != "body":
+                prefix = "word/header" if origin.get("part") == "header" else "word/footer"
+                wanted = _squeezed(str(origin.get("text") or ""))
+                for name in sorted(name for name in archive.namelist() if name.startswith(prefix)):
+                    paragraphs = list(etree.fromstring(archive.read(name)).iter(qn("w:p")))
+                    if 0 <= int(index) < len(paragraphs):
+                        found = _squeezed(" ".join(_plain(paragraphs[int(index)]).split()))
+                        if wanted and found.startswith(wanted):
+                            target = _chunk(paragraphs[int(index)])
+                            if len(target) >= 2:
+                                return target, 0
+                return _origin_text(origin), 0
+            root = etree.fromstring(archive.read("word/document.xml"))
+    except (OSError, KeyError, etree.XMLSyntaxError):
+        return _origin_text(origin), 0
     paragraphs = list(root.iter(qn("w:p")))
     if not 0 <= int(index) < len(paragraphs):
-        return None, 0
-    target = _chunk(paragraphs[int(index)])
+        return _origin_text(origin), 0
+    paragraph = paragraphs[int(index)]
+    target = _chunk(paragraph)
     if len(target) < 2:
-        return None, 0
-    before = sum(_plain(paragraph).count(target) for paragraph in paragraphs[:int(index)])
+        return _origin_text(origin), 0
+    if _aside(paragraph):
+        return target, 0
+    # Word busca en el cuerpo sin los cuadros de texto: tampoco se cuentan aquí.
+    before = sum(_plain(item).count(target) for item in paragraphs[:int(index)] if not _aside(item))
     return target, before
+
+
+def _shorter(text: str) -> list[str]:
+    """Búsquedas de repuesto si el texto exacto ya no está (el Word cambió desde que se guardó)."""
+
+    import re
+
+    found: list[str] = []
+    marker = re.search(r"\{\{[^{}]{1,100}\}\}", text)
+    if marker:
+        found.append(marker.group(0))
+    if len(text) > 40:
+        found.append(text[:40].strip())
+    words = [word for word in text.split() if len(word) >= 4 and "{{" not in word]
+    if words:
+        found.append(" ".join(words[:2]) if len(words) > 1 and f"{words[0]} {words[1]}" in text else words[0])
+    return [item for item in dict.fromkeys(found) if len(item) >= 3 and item != text]
 
 
 # --------------------------------------------------------------------------- COM
@@ -148,6 +200,112 @@ def _foreground(window: Any, app: Any) -> None:
             app.Activate()
         except Exception:
             pass
+
+
+# --------------------------------------------------------------------------- Word a la izquierda
+Rect = tuple[int, int, int, int]          # izquierda, arriba, derecha, abajo (píxeles de pantalla)
+PANEL_MIN = 460
+
+
+def side_by_side(work: Rect, panel: Rect) -> tuple[Rect, Rect]:
+    """(ventana del compilador, Word): el compilador pegado al borde derecho del área de trabajo y
+    Word ocupando todo lo que queda a su izquierda, sin hueco ni encimarse.
+
+    Si el compilador ocupa más de 60 % del ancho (o está maximizado) vuelve a un tercio.
+    """
+
+    left, top, right, bottom = work
+    width = panel[2] - panel[0]
+    if width > (right - left) * 0.6 or width < PANEL_MIN:
+        width = max(PANEL_MIN, (right - left) // 3)
+    width = min(width, right - left - 200)
+    panel_rect = (right - width, top, right, bottom)
+    return panel_rect, (left, top, right - width, bottom)
+
+
+def _frame_margins(hwnd: int) -> Rect:
+    """Bordes invisibles de Windows 10/11 (los de cambiar el tamaño): GetWindowRect los incluye y
+    se notarían como un hueco entre las dos ventanas."""
+
+    import ctypes
+    from ctypes import wintypes
+
+    import win32gui
+
+    outer = win32gui.GetWindowRect(hwnd)
+    frame = wintypes.RECT()
+    try:
+        ctypes.windll.dwmapi.DwmGetWindowAttribute(wintypes.HWND(hwnd), 9, ctypes.byref(frame),
+                                                   ctypes.sizeof(frame))          # DWMWA_EXTENDED_FRAME_BOUNDS
+    except (AttributeError, OSError):
+        return 0, 0, 0, 0
+    if frame.right <= frame.left:
+        return 0, 0, 0, 0
+    return frame.left - outer[0], frame.top - outer[1], outer[2] - frame.right, outer[3] - frame.bottom
+
+
+def _place(hwnd: int, visible: Rect) -> None:
+    """Mueve la ventana para que su parte visible quede exactamente en ``visible``."""
+
+    import win32con
+    import win32gui
+
+    if win32gui.IsIconic(hwnd) or win32gui.IsZoomed(hwnd):
+        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+    left, top, right, bottom = _frame_margins(hwnd)
+    x, y = visible[0] - left, visible[1] - top
+    width = visible[2] - visible[0] + left + right
+    height = visible[3] - visible[1] + top + bottom
+    win32gui.SetWindowPos(hwnd, 0, x, y, width, height, win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE)
+
+
+def arrange(word_hwnd: int, panel_hwnd: int) -> dict[str, Any]:
+    """Word a la izquierda del compilador, en el monitor donde está el compilador.
+
+    Se mide en píxeles reales (consciente del DPI de cada monitor): así las medidas de Windows, de
+    Word y de esta ventana coinciden aunque la pantalla esté escalada al 125 % o 150 %."""
+
+    import ctypes
+
+    user32 = ctypes.windll.user32
+    setter = getattr(user32, "SetThreadDpiAwarenessContext", None)
+    previous = None
+    if setter is not None:
+        setter.restype = ctypes.c_void_p
+        setter.argtypes = [ctypes.c_void_p]
+        previous = setter(ctypes.c_void_p(-4))                 # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+    try:
+        return _arrange(word_hwnd, panel_hwnd)
+    finally:
+        if setter is not None and previous:
+            setter(ctypes.c_void_p(previous))
+
+
+def _is_maximized(hwnd: int) -> bool:
+    # pywin32 no expone IsZoomed en win32gui: se llama directo a user32.
+    import ctypes
+
+    return bool(ctypes.windll.user32.IsZoomed(hwnd))
+
+
+def _arrange(word_hwnd: int, panel_hwnd: int) -> dict[str, Any]:
+    import win32api
+    import win32con
+    import win32gui
+
+    word_hwnd = win32gui.GetAncestor(int(word_hwnd), win32con.GA_ROOT) or int(word_hwnd)
+    monitor = win32api.MonitorFromWindow(int(panel_hwnd), win32con.MONITOR_DEFAULTTONEAREST)
+    work = tuple(win32api.GetMonitorInfo(monitor)["Work"])
+    margins = _frame_margins(int(panel_hwnd))
+    outer = win32gui.GetWindowRect(int(panel_hwnd))
+    panel = (outer[0] + margins[0], outer[1] + margins[1], outer[2] - margins[2], outer[3] - margins[3])
+    if _is_maximized(int(panel_hwnd)):
+        panel = (work[0], work[1], work[2], work[3])
+    panel_rect, word_rect = side_by_side(work, panel)     # type: ignore[arg-type]
+    if panel_rect != panel:
+        _place(int(panel_hwnd), panel_rect)
+    _place(word_hwnd, word_rect)
+    return {"docked": True, "word": list(word_rect), "panel": list(panel_rect)}
 
 
 class WordLink:
@@ -245,22 +403,39 @@ class WordLink:
         return found
 
     @staticmethod
-    def _find(scope: Any, text: str, skip: int) -> Any:
+    def _search(scope: Any, text: str) -> tuple[Any, Any]:
+        """Rango y búsqueda con todas las opciones fijadas: Word recuerda las del cuadro «Buscar» de
+        la persona (comodines, palabra completa, ignorar espacios…) y cambiarían el resultado."""
+
         found = scope.Duplicate
         search = found.Find
         search.ClearFormatting()
         search.Text = text.replace("^", "^^")
         search.Forward = True
         search.Wrap = WD_FIND_STOP
+        search.Format = False
         search.MatchCase = True
-        search.MatchWildcards = False
-        seen = 0
+        for option in ("MatchWildcards", "MatchWholeWord", "MatchSoundsLike", "MatchAllWordForms",
+                       "MatchPrefix", "MatchSuffix", "IgnorePunct", "IgnoreSpace"):
+            try:
+                setattr(search, option, False)
+            except Exception:  # pragma: no cover - opción que esta versión de Word no tiene
+                pass
+        return found, search
+
+    @classmethod
+    def _find(cls, scope: Any, text: str, skip: int, *, last: bool = False) -> Any:
+        """La aparición número ``skip``; con ``last``, la última si hay menos apariciones."""
+
+        found, search = cls._search(scope, text)
+        seen, previous = 0, None
         while search.Execute():
             if seen == skip:
                 return found
             seen += 1
+            previous = found.Duplicate
             found.Collapse(WD_COLLAPSE_END)
-        return None
+        return previous if last else None
 
     def _show(self, document: Any, target: Any) -> None:
         app = document.Application
@@ -274,49 +449,109 @@ class WordLink:
             pass
         _foreground(window, app)
 
+    # ------------------------------------------------------------ acomodar
+    def dock(self, path: Path, panel_hwnd: int, wait: float = 0) -> dict[str, Any]:
+        """Pone el Word del proyecto a la izquierda de la ventana del compilador.
+
+        ``wait``: segundos que se espera a que el documento aparezca en Word (recién abierto)."""
+
+        return self._call(self._dock, Path(path), int(panel_hwnd), float(wait), timeout=max(30.0, wait + 15))
+
+    def _dock(self, path: Path, panel_hwnd: int, wait: float) -> dict[str, Any]:
+        import time
+
+        deadline = time.monotonic() + wait
+        while True:
+            document = self._open_document(path)
+            if document is not None:
+                break
+            if time.monotonic() >= deadline:
+                return {"docked": False}
+            time.sleep(0.5)
+        window = document.Windows(1)
+        if window.WindowState != WD_NORMAL:
+            window.WindowState = WD_NORMAL
+        return arrange(int(window.Hwnd), panel_hwnd)
+
     # ------------------------------------------------------------ ir al error
     def go_to(self, path: Path, origin: dict[str, Any], text: str | None, skip: int = 0) -> dict[str, Any]:
         return self._call(self._go_to, Path(path), dict(origin), text, skip)
+
+    @staticmethod
+    def _table_place(stories: list[Any], origin: dict[str, Any]) -> tuple[Any, Any, str]:
+        """(tabla, rango, cómo) del origen: la celda, la fila o la tabla entera; (None, None, "") si no está."""
+
+        for story in stories:
+            try:
+                table = story.Tables(int(origin["table"]))
+            except Exception:  # la tabla no está en esta historia (o cambió)
+                continue
+            row = int(origin.get("row") or 0)
+            if row and origin.get("cell"):
+                try:
+                    return table, table.Cell(row, int(origin["cell"])).Range, "cell"
+                except Exception:  # celdas combinadas: Word las numera distinto
+                    pass
+            if row:
+                try:
+                    return table, table.Rows(row).Range, "row"
+                except Exception:  # filas con combinación vertical: se marca su primera celda
+                    try:
+                        return table, table.Cell(row, 1).Range, "row"
+                    except Exception:
+                        pass
+            return table, table.Range, "table"
+        return None, None, ""
 
     def _go_to(self, path: Path, origin: dict[str, Any], text: str | None, skip: int) -> dict[str, Any]:
         document = self._document(path)
         stories = self._stories(document, str(origin.get("part") or "body"))
         target, how = None, ""
-        if origin.get("table") and origin.get("row") and origin.get("cell"):
-            for story in stories:
-                try:
-                    cell = story.Tables(int(origin["table"])).Cell(int(origin["row"]), int(origin["cell"]))
-                except Exception:  # la tabla no está en esta historia (o cambió)
-                    continue
-                target, how = cell.Range, "cell"
-                if text:
-                    inside = self._find(cell.Range, text, 0)
-                    if inside is not None:
-                        target, how = inside, "text"
-                break
+        place, place_how = None, ""
+        if origin.get("table"):
+            table, place, place_how = self._table_place(stories, origin)
+            if place is not None and text:
+                inside = self._find(place, text, 0)
+                if inside is not None:
+                    target, how = inside, "text"
+            if target is None and place is not None and (not text or place_how != "cell"):
+                target, how = place, place_how
         if target is None and text:
-            remaining = skip
-            for story in stories:
-                found = self._find(story, text, remaining)
-                if found is not None:
-                    target, how = found, "text"
-                    break
-                remaining = max(0, remaining - self._count(story, text))
+            target = self._find_in(stories, text, skip)
+            how = "text" if target is not None else ""
+            if target is None:                       # el Word cambió: la última aparición o un trozo del texto
+                target = self._find_in(stories, text, skip, last=True)
+                for shorter in ([] if target is not None else _shorter(text)):
+                    target = self._find_in(stories, shorter, 0)
+                    if target is not None:
+                        break
+                how = "approx" if target is not None else ""
+        if target is None and place is not None:
+            target, how = place, "approx"
         if target is None:
             _foreground(document.Windows(1), document.Application)
-            raise WordError("No se encontró el lugar en el Word: puede haber cambiado desde que se guardó. "
-                            "Guarde el Word (Ctrl+S) y vuelva a intentarlo.")
+            unsaved = not bool(getattr(document, "Saved", True))
+            raise WordError("No se encontró ese lugar en el Word: el texto cambió desde la última validación "
+                            "(¿ya lo corrigió?). " + ("Guarde el Word (Ctrl+S): la ventana valida de nuevo y "
+                                                       "actualiza la lista." if unsaved else
+                                                       "Valide de nuevo para actualizar la lista."))
         self._show(document, target)
         return {"found": how}
 
+    def _find_in(self, stories: list[Any], text: str, skip: int, *, last: bool = False) -> Any:
+        remaining, previous = skip, None
+        for story in stories:
+            found = self._find(story, text, remaining)
+            if found is not None:
+                return found
+            if last:
+                candidate = self._find(story, text, 10 ** 6, last=True)
+                previous = candidate if candidate is not None else previous
+            remaining = max(0, remaining - self._count(story, text))
+        return previous if last else None
+
     def _count(self, story: Any, text: str) -> int:
-        found = story.Duplicate
-        search = found.Find
-        search.ClearFormatting()
-        search.Text = text.replace("^", "^^")
-        search.Forward = True
-        search.Wrap = WD_FIND_STOP
-        search.MatchCase = True
+        found, search = self._search(story, text)
         count = 0
         while search.Execute():
             count += 1
@@ -346,6 +581,32 @@ class WordLink:
         _foreground(document.Windows(1), document.Application)
         return {"inserted": text}
 
+    def cursor_zone(self, path: Path) -> dict[str, Any]:
+        """Dónde está el cursor: «page» (encabezado o pie), «table» (dentro de una tabla) o «body»."""
+
+        return self._call(self._cursor_zone, Path(path))
+
+    def _cursor_zone(self, path: Path) -> dict[str, Any]:
+        _document, selection = self._cursor(path)
+        if selection.Information(WD_IN_HEADER_FOOTER):
+            return {"zone": "page"}
+        return {"zone": "table" if selection.Information(WD_WITHIN_TABLE) else "body"}
+
+    def insert_pair(self, path: Path, opening: str, closing: str) -> dict[str, Any]:
+        """Apertura, un párrafo vacío y el cierre ({{KEEP}} … {{KEEP_END}}); el cursor queda en el medio."""
+
+        return self._call(self._insert_pair, Path(path), opening, closing)
+
+    def _insert_pair(self, path: Path, opening: str, closing: str) -> dict[str, Any]:
+        document, selection = self._cursor(path)
+        place = selection.Range
+        start = place.Start
+        place.Text = f"{opening}\r\r{closing}"
+        middle = start + len(opening) + 1
+        document.Range(middle, middle).Select()
+        _foreground(document.Windows(1), document.Application)
+        return {"inserted": f"{opening} … {closing}"}
+
     def insert_file(self, path: Path, source: Path) -> dict[str, Any]:
         return self._call(self._insert_file, Path(path), Path(source))
 
@@ -363,4 +624,4 @@ class WordLink:
         return {"tables": tables}
 
 
-__all__ = ["WordError", "WordLink", "search_target"]
+__all__ = ["WordError", "WordLink", "arrange", "search_target", "side_by_side"]

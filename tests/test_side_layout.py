@@ -205,10 +205,16 @@ def test_preview_includes_lateral_columns_and_dependencies(tmp_path):
     viewed = preview_project(project, output)
     assert viewed["valid"], viewed
     page = output.read_text(encoding="utf-8")
-    assert '<div class="block side">' in page
-    assert 'data-side-id="C" data-side-lane="2" data-side-after="A"' in page
-    assert 'data-x="75.0" data-w="70.0"' in page
-    assert 'start = later(start, ends[lane.dataset.sideAfter])' in page
+    spans = [(float(left), float(top), re.sub(r"<[^>]+>", "", text)) for left, top, text in
+             re.findall(r'<span class="t" style="left:([\d.]+)mm;top:([\d.]+)mm;[^"]*">(.*?)</span>(?=<|$)', page)]
+    first = {text: (left, top) for left, top, text in reversed(spans)}
+    # B empieza a la altura de A, 75 mm más a la derecha; C (AFTER:A) va debajo de la última fila de A.
+    assert abs(first["B"][1] - first["A"][1]) < 0.01
+    assert abs(first["B"][0] - first["A"][0] - 75) < 0.01
+    assert abs(first["C"][0] - first["B"][0]) < 0.01
+    lane_a = [top for left, top, text in spans if abs(left - first["A"][0]) < 0.01 and top >= first["A"][1]]
+    assert first["C"][1] > max(lane_a)
+    assert first["Después"][1] > first["C"][1]
 
 
 def word_columns(section, count=2, *, widths=None, gaps=None):

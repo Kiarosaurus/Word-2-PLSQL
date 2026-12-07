@@ -12,6 +12,7 @@ from docx.table import _Cell
 from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 
+from .messages import explain_error
 from .diagnostics import Diagnostics
 from .model import ColumnModel, TemplateModel, TextStyle
 from .placeholders import (
@@ -426,7 +427,7 @@ def read_template(path: Path, diagnostics: Diagnostics) -> TemplateModel | None:
     try:
         document = Document(str(path))
     except Exception as exc:
-        diagnostics.error("DOCX-STRUCT-001", f"Word no pudo interpretar la plantilla: {exc}", location=str(path))
+        diagnostics.error("DOCX-STRUCT-001", f"No se pudo abrir la plantilla. {explain_error(exc, path)}", location=str(path))
         return None
 
     try:

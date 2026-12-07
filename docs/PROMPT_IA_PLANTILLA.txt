@@ -62,7 +62,11 @@ Tablas de datos (una por cada bloque repetitivo del original):
 - Filas ANTES de la fila de marcadores = cabecera (por ejemplo una banda gris con el título del bloque y una fila con los títulos de columna). Se repiten en cada página.
 - UNA fila con {{COLUMN:NOMBRE}} por bloque: cada celda tiene {{COLUMN:NOMBRE}} o queda vacía.
 - Filas DESPUÉS = totales, con {{SUM:NOMBRE}} en las columnas que el original totaliza. Si el original muestra el total arriba (junto al título del bloque), póngalo en esa fila.
-- Si el original muestra un subtítulo que cambia dentro del bloque (por ejemplo "Planilla DITELE" antes de sus filas), hágalo una fila justo encima de la fila con {{COLUMN:NOMBRE}}, con {{FIELD:NOMBRE}} donde va el subtítulo.
+- Si el original muestra un subtítulo que cambia dentro del bloque (por ejemplo "Planilla DITELE" antes de sus filas), hágalo una fila justo encima de la fila con {{COLUMN:NOMBRE}} y escriba en ella, además del dato, la marca {{GROUP:NOMBRE}} con el campo por el que cambia. La marca no se imprime.
+- Si el bloque tiene totales por grupo, agregue debajo del detalle una fila con {{GROUP_END_NO_BREAK:NOMBRE}} (o {{GROUP_END:NOMBRE}} si cada grupo debe empezar en una hoja nueva) y, en esa fila, {{SUM:NOMBRE}} en las columnas que se totalizan.
+- Firmas y vistos buenos que van al pie de la última hoja: un párrafo propio {{REPORT_BOTTOM}} justo antes de ellos.
+- Bloques que no deben partirse entre dos hojas (actas, recuadros de firma): un párrafo {{KEEP}} antes y otro {{KEEP_END}} después.
+- Promedios y cantidades: {{AVG:NOMBRE}} y {{COUNT:NOMBRE}} en los mismos lugares que {{SUM:NOMBRE}}.
 - Si el original apila varios bloques repetitivos con las mismas columnas (por ejemplo "Amortizaciones", "Moras"), puede ir todo en UNA tabla: cada bloque con su título, su fila {{COLUMN:NOMBRE}} y sus totales, uno debajo del otro.
 - Nada de tablas de datos dentro del encabezado o pie de Word.
 
@@ -475,6 +479,7 @@ if __name__ == "__main__":
 ---------------------------------------------------------------------
 - La función diseno() de ejemplo es solo ilustrativa (una cabecera y una tabla): reemplázala COMPLETA con TODO el contenido de MIS capturas: encabezado, cabecera en cuadrícula, cada bloque repetitivo como tabla de datos con sus totales, los recuadros de resumen y el pie.
 - {{FIELD:NOMBRE}}, {{COLUMN:NOMBRE}} y {{SUM:NOMBRE}} siempre con nombre detectado o propuesto y color: verde alta, amarillo media, rojo baja o nula. Usa marcador(tipo, nombre, confianza) para cada dato; concatena sus fragmentos con textos fijos si comparten celda. Fuera de tablas, pasa esos fragmentos a texto() con sus opciones. {{PAGE}} y {{PAGES}} solo en el encabezado o pie de Word; {{COLUMN:NOMBRE}} solo en la fila que se repite; {{SUM:NOMBRE}} en las filas de título o de totales de su tabla.
+- {{GROUP:...}}, {{GROUP_END...}}, {{KEEP}}/{{KEEP_END}} y {{REPORT_BOTTOM}} van en negro (son estructura, no datos).
 - Ante la duda entre parecido visual y validez, elige validez.
 - Si el original tiene tablas al costado, puedes usar COLUMNS/TABLE/AFTER/COLUMNS_END o columnas nativas de Word con saltos de columna, secciones continuas y TABLE/AFTER explícitos. Comprueba anchos, identificadores, referencias vecinas y cierre del grupo; el contenido posterior debe esperar a todas sus tablas.
 - Recuerda: la respuesta es SOLO el archivo .docx.

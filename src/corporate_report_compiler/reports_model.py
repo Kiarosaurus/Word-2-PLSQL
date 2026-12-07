@@ -21,6 +21,7 @@ import tempfile
 import unicodedata
 from xml.etree import ElementTree as ET
 
+from .messages import explain_error
 from .diagnostics import Diagnostics
 
 
@@ -308,7 +309,7 @@ def convert_rdf(rdf: Path, destination: Path, diagnostics: Diagnostics) -> Path 
     except OSError as exc:
         diagnostics.error(
             "REPORTS-002",
-            f"No se pudo preparar o ejecutar rwconverter: {exc}",
+            f"No se pudo preparar o ejecutar rwconverter. {explain_error(exc)}",
             location=str(rdf),
             suggestion="Defina RWCONVERTER_BATCH con el rwconverter.bat configurado dentro del dominio de Reports.",
         )
@@ -530,7 +531,7 @@ def load_reports_model(xml_path: Path, diagnostics: Diagnostics) -> ReportsModel
     try:
         root = ET.parse(xml_path).getroot()
     except (OSError, ET.ParseError) as exc:
-        diagnostics.error("REPORTS-004", f"No se pudo leer el XML de Reports: {exc}", location=str(xml_path))
+        diagnostics.error("REPORTS-004", f"No se pudo leer el XML de Reports. {explain_error(exc, xml_path)}", location=str(xml_path))
         return None
     if root.tag != "report" or root.find("data") is None:
         diagnostics.error("REPORTS-004", "El XML no es un reporte de Oracle Reports.", location=str(xml_path))

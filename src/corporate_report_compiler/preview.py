@@ -1,9 +1,22 @@
 """Vista previa del reporte a partir del layout compilado, con datos de ejemplo.
 
 No vuelve a leer el Word ni repite reglas del compilador: dibuja el ``layout.json`` que el
-compilador ya produjo (el mismo que recibe RPT_LAYOUT en Oracle) con sus medidas en mm y pt,
-la fuente Helvetica (Arial) e interlineado 1,2. Las páginas se arman en el navegador: encabezado
-y pie en cada hoja, tablas que se parten por filas repitiendo su cabecera y {{PAGE}}/{{PAGES}}.
+compilador ya produjo (el mismo que recibe RPT_LAYOUT en Oracle) **con el mismo algoritmo que
+RPT_LAYOUT usa en APEX** (``sql/modo_layout/rpt_layout.pkb``):
+
+* los anchos de Helvetica de RPT_PDF (WinAnsi, en milésimas de em) para cortar las líneas
+  palabra por palabra, las palabras sin espacios letra por letra y recortar las celdas «clip»;
+* interlineado 1,2 del tamaño mayor del renglón, márgenes de celda, alineación vertical y
+  filas de alto exacto que crecen si el dato no entra (el PDF no recorta texto);
+* un párrafo de solo marcadores que quedan vacíos no ocupa alto;
+* el recorrido del cuerpo: cada fila o bloque pide su alto y salta de hoja si no cabe; las
+  cabeceras se repiten, el título del grupo viaja con su primer detalle, un único GROUP_END
+  abre hoja nueva por grupo, los cierres repiten los títulos GROUP_REPEAT, GROUP_BOTTOM va al pie,
+  {{KEEP}}, columnas laterales, {{REPORT_BOTTOM}} y {{PAGE}}/{{PAGES}} en encabezado y pie;
+* los números con TO_CHAR de Oracle (``TM9`` sin máscara, ``###`` si no entran en la máscara).
+
+Cada hoja se dibuja como el PDF: cada texto en su posición (mm), sin que el navegador vuelva a
+partir líneas. Una prueba compara la tabla de anchos con la de ``rpt_pdf.pkb``.
 
 Tres juegos de datos ficticios y deterministas:
 
@@ -13,14 +26,15 @@ Tres juegos de datos ficticios y deterministas:
 * ``extremo`` (ultra compresión): 200 filas, palabras sin espacios que no se pueden partir,
   números con todos sus dígitos y grupos de una sola fila (cada fila abre y cierra su grupo).
 
-Es una aproximación: las condiciones (SHOW_IF, ROW_IF, filtros y fórmulas PL/SQL de Reports) no se
-evalúan y el corte exacto de líneas y páginas lo decide RPT_LAYOUT; el PDF final se revisa en APEX.
+Lo que no se puede saber sin la base: los datos reales, las condiciones (SHOW_IF, ROW_IF, filtros)
+y las fórmulas PL/SQL de Reports; esas filas se muestran siempre.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 import html
 import json
 import re
@@ -40,6 +54,47 @@ _NUMERIC = re.compile(r"(^|_)(IMP|MONTO|MTO|SALDO|SAL|TOTAL|TOT|DOL|CANT|CANTIDA
 _INTEGER = re.compile(r"(^|_)(NRO|NUM|NUMERO|ANO|ANIO|MES|DIA|COD|ID|SEC|ITEM|ORDEN|CTA|CUENTA)(_|\d|$)")
 _DATE = re.compile(r"(^|_)(FEC|FECHA|DATE|FCH)(_|\d|$)")
 _DATE_MASK = re.compile(r"DD|MM|YY|RR|MON|HH|MI|SS", re.IGNORECASE)
+
+# ---------------------------------------------------------------- medidas de RPT_PDF / RPT_LAYOUT
+PT_TO_MM = 25.4 / 72
+CLIP_MARGIN = 0.000001
+SLACK = 0.01                       # como «g_y > g_top + 0.01» de RPT_LAYOUT
+# Anchos de Helvetica / Helvetica-Bold (WinAnsi 32..255, milésimas de em): los de rpt_pdf.pkb.
+# La cursiva usa los mismos anchos que su variante recta.
+WIDTHS_REGULAR = tuple(int(value) for value in (
+    "278,278,355,556,556,889,667,191,333,333,389,584,278,333,278,278,556,556,556,556,556,556,556,556,556,"
+    "556,278,278,584,584,584,556,1015,667,667,722,722,667,611,778,722,278,500,667,556,833,722,778,667,"
+    "778,722,667,611,722,667,944,667,667,611,278,278,278,469,556,333,556,556,500,556,556,278,556,556,222,"
+    "222,500,222,833,556,556,556,556,333,500,278,556,500,722,500,500,500,334,260,334,584,0,556,0,222,556,"
+    "333,1000,556,556,333,1000,667,333,1000,0,611,0,0,222,222,333,333,350,556,1000,333,1000,500,333,944,"
+    "0,500,667,278,333,556,556,556,556,260,556,333,737,370,556,584,333,737,552,400,549,333,333,333,576,"
+    "537,333,333,333,365,556,834,834,834,611,667,667,667,667,667,667,1000,722,667,667,667,667,278,278,"
+    "278,278,722,722,778,778,778,778,778,584,778,722,722,722,722,667,667,611,556,556,556,556,556,556,889,"
+    "500,556,556,556,556,278,278,278,278,556,556,556,556,556,556,556,549,611,556,556,556,556,500,556,500"
+).split(","))
+WIDTHS_BOLD = tuple(int(value) for value in (
+    "278,333,474,556,556,889,722,238,333,333,389,584,278,333,278,278,556,556,556,556,556,556,556,556,556,"
+    "556,333,333,584,584,584,611,975,722,722,722,722,667,611,778,722,278,556,722,611,833,722,778,667,778,"
+    "722,667,611,722,667,944,667,667,611,333,278,333,584,556,333,556,611,556,611,556,333,611,611,278,278,"
+    "556,278,889,611,611,611,611,389,556,333,611,556,778,556,556,500,389,280,389,584,0,556,0,278,556,500,"
+    "1000,556,556,333,1000,667,333,1000,0,611,0,0,278,278,500,500,350,556,1000,333,1000,556,333,944,0,"
+    "500,667,278,333,556,556,556,556,280,556,333,737,370,556,584,333,737,552,400,549,333,333,333,576,556,"
+    "333,333,333,365,556,834,834,834,611,722,722,722,722,722,722,1000,722,667,667,667,667,278,278,278,"
+    "278,722,722,778,778,778,778,778,584,778,722,722,722,722,667,667,611,556,556,556,556,556,556,889,556,"
+    "556,556,556,556,278,278,278,278,611,611,611,611,611,611,611,549,611,611,611,611,611,556,611,556"
+).split(","))
+# Marcas invisibles (código < 32: RPT_PDF no les da ancho) que rodean cada dato, para resaltarlo.
+_OPEN, _CLOSE = "\x01", "\x02"
+
+
+def text_width_mm(text: str, bold: bool, size: float) -> float:
+    """Como RPT_PDF.TEXT_WIDTH_MM: WinAnsi (lo que no existe es «?») y la tabla de anchos."""
+
+    if not text:
+        return 0.0
+    table = WIDTHS_BOLD if bold else WIDTHS_REGULAR
+    total = sum(table[code - 32] for code in text.encode("cp1252", errors="replace") if code >= 32)
+    return total * size / 1000 * PT_TO_MM
 
 
 # ---------------------------------------------------------------- datos de ejemplo
@@ -94,7 +149,6 @@ class Sample:
             return None
         return " ".join((LOREM[(seed + row) % 30:] + LOREM)[:2]).capitalize() + f" {row + 1}"
 
-
     def _extreme(self, row: int, column: str) -> Any:
         seed = sum(ord(char) for char in column)
         if column in self._level:
@@ -147,42 +201,114 @@ def _numeric_columns(definition: dict[str, Any]) -> dict[str, set[str]]:
     return found
 
 
-# ---------------------------------------------------------------- formato
+# ---------------------------------------------------------------- formato (TO_CHAR de Oracle)
+_MONTHS = ["ENE", "FEB", "MAR", "ABR", "MAY", "JUN", "JUL", "AGO", "SEP", "OCT", "NOV", "DIC"]
+
+
+def _number_mask(value: float, mask: str) -> str | None:
+    """TRIM(TO_CHAR(n, mask)) con separadores «.,»; None si la máscara usa algo que no se imita."""
+
+    upper = mask.upper()
+    fm = "FM" in upper
+    pattern = upper.replace("FM", "").replace("G", ",").replace("D", ".")
+    if re.search(r"[^90,.$\s]", pattern):
+        return None
+    integer_part, _, decimal_part = pattern.partition(".")
+    decimals = sum(1 for char in decimal_part if char in "90")
+    amount = Decimal(repr(float(value))).copy_abs().quantize(Decimal(1).scaleb(-decimals), rounding=ROUND_HALF_UP)
+    whole, _, fraction = f"{amount:f}".partition(".")
+    digits = whole.lstrip("0")
+    positions = [index for index, char in enumerate(integer_part) if char in "90"]
+    if len(digits) > len(positions):
+        return "#" * (len(pattern) + 1)
+    forced = next((len(positions) - n for n, index in enumerate(positions) if integer_part[index] == "0"), 0)
+    shown = max(len(digits), forced)
+    if not shown and not decimals and "." not in pattern:
+        shown, digits = 1, "0"
+    digits = digits.rjust(shown, "0")
+    text, used = "", 0
+    for char in reversed(integer_part):
+        if used >= shown:
+            if char not in "90,":
+                text = char + text
+            continue
+        if char in "90":
+            text = digits[len(digits) - 1 - used] + text
+            used += 1
+        else:
+            text = char + text
+    if "." in pattern:
+        fraction = fraction.ljust(decimals, "0")
+        if fm:
+            nines = [char for char in decimal_part if char in "90"]
+            while fraction and nines and nines[-1] == "9" and fraction[-1] == "0":
+                fraction, nines = fraction[:-1], nines[:-1]
+        text += "." + fraction
+    return ("-" if value < 0 and amount != 0 else "") + text.strip()
+
+
+def _tm9(value: float | int) -> str:
+    """TO_CHAR(n, 'TM9'): sin ceros de más; 0,5 se escribe «.5»."""
+
+    text = f"{Decimal(repr(value)).normalize():f}" if isinstance(value, float) else str(value)
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    if text.startswith("0."):
+        text = text[1:]
+    elif text.startswith("-0."):
+        text = "-" + text[2:]
+    return text
+
+
 def _format(value: Any, mask: str | None) -> str:
     if value is None:
         return ""
     if isinstance(value, (date, datetime)):
-        if mask and _DATE_MASK.search(mask):
-            text = mask.upper().replace("FM", "")
-            moment = value if isinstance(value, datetime) else datetime(value.year, value.month, value.day)
-            for token, part in (("HH24", f"{moment.hour:02d}"), ("HH12", f"{(moment.hour % 12) or 12:02d}"),
-                                ("HH", f"{(moment.hour % 12) or 12:02d}"), ("MI", f"{moment.minute:02d}"),
-                                ("SS", f"{moment.second:02d}"), ("AM", "AM" if moment.hour < 12 else "PM"),
-                                ("PM", "AM" if moment.hour < 12 else "PM"),
-                                ("YYYY", f"{value.year:04d}"), ("RRRR", f"{value.year:04d}"),
-                                ("MON", ["ENE", "FEB", "MAR", "ABR", "MAY", "JUN", "JUL", "AGO", "SEP", "OCT",
-                                         "NOV", "DIC"][value.month - 1]),
-                                ("YY", f"{value.year % 100:02d}"), ("MM", f"{value.month:02d}"),
-                                ("DD", f"{value.day:02d}")):
-                text = text.replace(token, part)
-            return text
-        return value.strftime("%d/%m/%Y")
+        text = (mask or "DD/MM/YYYY").upper().replace("FM", "")
+        moment = value if isinstance(value, datetime) else datetime(value.year, value.month, value.day)
+        for token, part in (("HH24", f"{moment.hour:02d}"), ("HH12", f"{(moment.hour % 12) or 12:02d}"),
+                            ("HH", f"{(moment.hour % 12) or 12:02d}"), ("MI", f"{moment.minute:02d}"),
+                            ("SS", f"{moment.second:02d}"), ("AM", "AM" if moment.hour < 12 else "PM"),
+                            ("PM", "AM" if moment.hour < 12 else "PM"),
+                            ("YYYY", f"{value.year:04d}"), ("RRRR", f"{value.year:04d}"),
+                            ("MON", _MONTHS[value.month - 1]),
+                            ("YY", f"{value.year % 100:02d}"), ("RR", f"{value.year % 100:02d}"),
+                            ("MM", f"{value.month:02d}"), ("DD", f"{value.day:02d}")):
+            text = text.replace(token, part)
+        return text
+    if isinstance(value, bool):
+        return str(value)
     if isinstance(value, (int, float)):
         if mask and re.search(r"[90]", mask):
-            upper = mask.upper().replace("FM", "")
-            parts = re.split(r"[.D]", upper, maxsplit=1)
-            decimals = len(re.sub(r"[^90]", "", parts[1])) if len(parts) > 1 else 0
-            grouped = "," in upper or "G" in upper
-            text = f"{value:{',' if grouped else ''}.{decimals}f}"
-            return text
-        if isinstance(value, float) and not value.is_integer():
-            return f"{value:.2f}"
-        return str(int(value)) if isinstance(value, float) else str(value)
+            shown = _number_mask(value, mask)
+            if shown is not None:
+                return shown
+        return _tm9(value)
     return str(value)
 
 
-# ---------------------------------------------------------------- dibujo
-class _Renderer:
+# ---------------------------------------------------------------- RPT_LAYOUT
+class _RuntimeError(Exception):
+    """Lo que en APEX detiene el reporte (RAISE_APPLICATION_ERROR de RPT_LAYOUT)."""
+
+
+ALL, PLAIN, CELL = 0, 1, 2          # c_row_all, c_row_plain, c_row_cell
+
+
+def _has(item: dict[str, Any], key: str) -> bool:
+    return isinstance(item, dict) and key in item
+
+
+def _num(value: Any, default: float = 0.0) -> float:
+    try:
+        return float(value) if value is not None else default
+    except (TypeError, ValueError):
+        return default
+
+
+class _Engine:
+    """Lo mismo que RPT_LAYOUT.RENDER, con las filas de ``Sample`` en lugar de las consultas."""
+
     def __init__(self, definition: dict[str, Any], mode: str) -> None:
         self.definition = definition
         self.mode = mode
@@ -190,8 +316,29 @@ class _Renderer:
         self.samples: dict[str, Sample] = {}
         self.parameters = {str(p.get("name", "")).upper(): p for p in definition.get("parameters", [])}
         self.constants = {str(k).upper(): v for k, v in (definition.get("constants") or {}).items()}
-        self.tokens = 0
+        layout = definition.get("layout") or {}
+        self.page_def = layout.get("page") or {}
+        self.pages: list[list[str]] = []
+        self.current = 0
+        # Recuadro de cada tabla en cada hoja: (hoja, tabla) -> [x, y_arriba, ancho, y_abajo, tabla].
+        self.extents: dict[tuple[int, int], list[Any]] = {}
+        self.y = self.top = self.limit = 0.0
+        self.left = self.width = 0.0
+        self.page_no: int | None = None
+        self.page_total: int | None = None
+        self.repeat_table: dict[str, Any] | None = None
+        self.repeat_rows: list[dict[str, Any]] = []
+        # Fila que se está dibujando: consulta, número de fila y filas que suman SUM/AVG/COUNT.
+        self.query: str | None = None
+        self.row = 0
+        self.sum_rows: list[int] | None = None
+        self.errors: list[str] = []
+        self.overflows = 0
+        self.images = 0
+        self.texts = 0
+        self.values = 0
 
+    # ------------------------------------------------------------ datos
     def sample(self, query: str, levels: list[list[str]] | None = None) -> Sample:
         query = query.upper()
         if query not in self.samples or (levels and not self.samples[query].levels):
@@ -199,223 +346,711 @@ class _Renderer:
             self.samples[query] = Sample(query, self.mode, rows, levels or [], self.numeric.get(query, set()))
         return self.samples[query]
 
-    # ---- texto
-    def text(self, value: str, scope: dict[str, Any]) -> str:
-        output, previous = [], 0
-        for match in re.finditer(r"\{\{\s*([A-Z_]+)\s*(?::\s*([^{}|]*?))?\s*(?:\|([^{}]*))?\}\}", value):
-            output.append(html.escape(value[previous:match.start()]))
-            previous = match.end()
-            output.append(self.token(match.group(1), (match.group(2) or "").strip().upper(), match.group(3), scope))
-        output.append(html.escape(value[previous:]))
-        return "".join(output)
-
-    def token(self, kind: str, name: str, mask: str | None, scope: dict[str, Any]) -> str:
-        self.tokens += 1
-        title = f' title="{html.escape(kind + (":" + name if name else ""))}"'
-        if kind in {"PAGE", "PAGES"}:
-            return f'<span class="builtin" data-builtin="{kind}">1</span>'
-        if kind == "REPORT_TITLE":
-            return html.escape(str(self.definition.get("report", {}).get("title", "")))
-        if kind == "APP_USER":
-            return "USUARIO"
-        if kind == "GENERATED_AT":
-            return html.escape(_format(datetime(2026, 12, 5, 9, 30), mask or "DD/MM/YYYY"))
-        if kind == "LABEL":
-            return ""                                        # rótulo condicional: el texto ya está en la línea
+    def _value(self, name: str) -> Any:
         if "." in name:
             query, column = name.split(".", 1)
         elif name in self.parameters:
             default = self.parameters[name].get("default")
-            shown = default if default is not None else f"«{name}»"
-            return f'<span class="value"{title}>{html.escape(_format(shown, mask))}</span>'
+            return default if default is not None else f"«{name}»"
         elif name in self.constants:
-            return html.escape(str(self.constants[name]))
+            return self.constants[name]
         else:
-            query, column = scope.get("query") or "", name
-        if kind in {"SUM", "AVG", "COUNT"}:
-            rows = scope.get("rows") if scope.get("query") == query and scope.get("rows") is not None \
-                else range(self.sample(query).rows)
-            sample = self.sample(query)
-            values = [sample.value(row, column) for row in rows]
-            values = [value for value in values if isinstance(value, (int, float))]
-            result: Any = (len(values) if kind == "COUNT" else
-                           round(sum(values), 2) if kind == "SUM" else
-                           round(sum(values) / len(values), 2) if values else None)
-            return f'<span class="value"{title}>{html.escape(_format(result, mask))}</span>'
-        row = scope.get("row", 0) if scope.get("query") == query else 0
-        value = self.sample(query).value(row, column)
-        return f'<span class="value"{title}>{html.escape(_format(value, mask))}</span>'
+            query, column = self.query or "", name
+        if not query:
+            return None
+        row = self.row if self.query == query else 0          # otra consulta: su primera fila
+        return self.sample(query).value(row, column)
 
-    def paragraph(self, node: dict[str, Any], scope: dict[str, Any]) -> str:
-        style = [f"text-align:{ {'C': 'center', 'R': 'right', 'J': 'justify'}.get(node.get('al'), 'left') }",
-                 f"margin:{node.get('bf', 0)}mm {node.get('ri', 0)}mm {node.get('af', 0)}mm {node.get('li', 0)}mm"]
-        if node.get("fi"):
-            style.append(f"text-indent:{node['fi']}mm")
-        lines = []
-        for line in node.get("ln", []):
-            if not line or not any((run.get("t") or run.get("img")) for run in line):
-                lines.append(f'<div class="ln" style="font-size:{node.get("es", 10)}pt">&#8203;</div>')
-                continue
-            runs = []
-            size = max([float(run.get("s") or node.get("es") or 10) for run in line if "img" not in run] or [10])
-            for run in line:
+    def _aggregate(self, kind: str, name: str) -> Any:
+        query, _, column = name.rpartition(".")
+        query = query or self.query or ""
+        if not query:
+            return None
+        sample = self.sample(query)
+        rows = self.sum_rows if self.query == query and self.sum_rows is not None else range(sample.rows)
+        values = [sample.value(row, column) for row in rows]
+        present = [value for value in values if value is not None]
+        numbers = [value for value in present if isinstance(value, (int, float)) and not isinstance(value, bool)]
+        if kind == "COUNT":
+            return len(present)
+        if kind == "SUM":
+            return round(sum(numbers), 2)
+        return round(sum(numbers) / len(present), 2) if present else None
+
+    def _shown(self, text: str) -> str:
+        if not text:
+            return ""
+        self.values += 1
+        return _OPEN + text + _CLOSE
+
+    def resolve(self, text: str) -> str:
+        """Como RESOLVE de RPT_LAYOUT: reemplaza cada {{...}} por su valor ya formateado."""
+
+        if not text or "{{" not in text:
+            return text or ""
+        result, position = [], 0
+        while True:
+            start = text.find("{{", position)
+            if start < 0:
+                break
+            end = text.find("}}", start)
+            if end < 0:
+                break
+            result.append(text[position:start])
+            token, bar, mask = text[start + 2:end].partition("|")
+            mask = mask if bar else None
+            token = token.strip().upper()
+            kind, _, name = token.partition(":")
+            if token == "PAGE":
+                result.append("" if self.page_no is None else str(self.page_no))
+            elif token == "PAGES":
+                result.append("" if self.page_total is None else str(self.page_total))
+            elif token == "GENERATED_AT":
+                result.append(_format(datetime(2026, 12, 5, 9, 30), mask or "DD/MM/YYYY HH24:MI"))
+            elif token == "REPORT_TITLE":
+                result.append(str(self.definition.get("report", {}).get("title", "")))
+            elif token == "APP_USER":
+                result.append("USUARIO")
+            elif kind in {"FIELD", "COLUMN"}:
+                result.append(self._shown(_format(self._value(name), mask)))
+            elif kind == "LABEL":
+                if _format(self._value(name), None).strip(" "):
+                    result.append(mask or "")
+            elif kind in {"SUM", "AVG", "COUNT"}:
+                result.append(self._shown(_format(self._aggregate(kind, name), mask)))
+            else:
+                self._fail(f"marca desconocida {{{{{token}}}}}")
+            position = end + 2
+        result.append(text[position:])
+        return "".join(result)
+
+    def _fail(self, message: str) -> None:
+        if message not in self.errors:
+            self.errors.append(message)
+
+    # ------------------------------------------------------------ hojas
+    def _emit(self, html_text: str) -> None:
+        self.pages[self.current].append(html_text)
+
+    def new_page(self) -> None:
+        self.pages.append([])
+        self.current = len(self.pages) - 1
+
+    def next_flow_page(self) -> None:
+        table, rows = self.repeat_table, self.repeat_rows
+        if self.current + 1 < len(self.pages):
+            self.current += 1
+        else:
+            self.new_page()
+        self.y = self.top
+        if rows and table is not None:
+            # Cierre de grupo partido: la hoja nueva repite los títulos GROUP_REPEAT del grupo.
+            self.repeat_table, self.repeat_rows = None, []
+            self.draw_rows(table, rows)
+            self.repeat_table, self.repeat_rows = table, rows
+
+    def ensure(self, height: float) -> None:
+        if self.y + height > self.limit and self.y > self.top + SLACK:
+            self.next_flow_page()
+
+    def _check_overflow(self) -> None:
+        if self.y > self.limit + SLACK:
+            self.overflows += 1
+            self._emit(f'<div class="overflow" style="left:{self.left:.3f}mm;top:{self.limit:.3f}mm;'
+                       f'width:{self.width:.3f}mm"></div>')
+
+    # ------------------------------------------------------------ texto
+    def paragraph(self, para: dict[str, Any], x: float, y: float, w: float, draw: bool, clip: bool = False) -> float:
+        lines = para.get("ln") or []
+        li, ri, fi = _num(para.get("li")), _num(para.get("ri")), _num(para.get("fi"))
+        limit = max(_num(w) - li - ri - fi, 0.1)
+        cursor = y + _num(para.get("bf"))
+        resolved: dict[tuple[int, int], str] = {}
+        visible = markers = False
+        for i, line in enumerate(lines):
+            for j, run in enumerate(line):
+                raw = str(run.get("t") or "")
+                if "{{" in raw:
+                    markers = True
+                resolved[i, j] = self.resolve(raw)
+                if resolved[i, j].replace(_OPEN, "").replace(_CLOSE, "").strip(" "):
+                    visible = True
+                    break
+            if visible:
+                break
+        if not visible and markers:
+            return 0.0                      # un campo sin dato no deja un hueco
+        state = {"first": True, "limit": limit, "y": cursor}
+        for i, line in enumerate(lines):
+            height = max((_num(run.get("s")) for run in line), default=0.0) or _num(para.get("es"), 8) or 8
+            height *= 1.2 * PT_TO_MM
+            pieces: list[list[Any]] = []    # [texto, índice del fragmento, ancho]
+            used = [0.0]
+            pending: str | None = None
+            pending_run: int | None = None
+
+            def add(text: str, index: int, width: float) -> None:
+                if not text:
+                    return
+                if pieces and pieces[-1][1] == index:
+                    pieces[-1][0] += text
+                    pieces[-1][2] += width
+                else:
+                    pieces.append([text, index, width])
+                used[0] += width
+
+            def finish() -> None:
+                if draw and pieces:
+                    align = para.get("al")
+                    first_indent = fi if state["first"] else 0
+                    if align == "R":
+                        left = x + w - ri - used[0]
+                    elif align == "C":
+                        left = x + li + first_indent + (state["limit"] - used[0]) / 2
+                    else:
+                        left = x + li + first_indent
+                    for text, index, width in pieces:
+                        self._text(left, state["y"], height, text, line[index], width)
+                        left += width
+                state["y"] += height
+                pieces.clear()
+                used[0] = 0.0
+                if state["first"]:
+                    state["first"] = False
+                    state["limit"] = max(_num(w) - li - ri, 0.1)
+
+            def measure(index: int, text: str) -> float:
+                run = line[index]
+                return text_width_mm(text, int(_num(run.get("f"), 1)) in (2, 4), _num(run.get("s")))
+
+            full = False
+            for j, run in enumerate(line):
                 if "img" in run:
-                    runs.append(f'<span class="image">imagen {html.escape(str(run["img"]))}</span>')
+                    self.images += 1
+                    if draw:
+                        self._image(x + li, state["y"], run)
+                text = resolved[i, j] if (i, j) in resolved else self.resolve(str(run.get("t") or ""))
+                if clip:
+                    if text:
+                        width = measure(j, text)
+                        if used[0] + width <= state["limit"] - CLIP_MARGIN:
+                            add(text, j, width)
+                            continue
+                        for char in text:
+                            width = measure(j, char)
+                            if used[0] + width > state["limit"]:
+                                full = True
+                                break
+                            add(char, j, width)
+                    if full:
+                        break
                     continue
-                css = [f"font-size:{run.get('s', 10)}pt"]
-                flags = int(run.get("f") or 0)
-                if flags & 1:
-                    css.append("font-weight:bold")
-                if flags & 2:
-                    css.append("font-style:italic")
-                if re.fullmatch(r"[0-9A-Fa-f]{6}", str(run.get("c") or "")):
-                    css.append(f"color:#{run['c']}")
-                decoration = " ".join(name for key, name in (("u", "underline"), ("x", "line-through")) if run.get(key))
-                if decoration:
-                    css.append(f"text-decoration:{decoration}")
-                runs.append(f'<span style="{";".join(css)}">{self.text(run.get("t", ""), scope)}</span>')
-            lines.append(f'<div class="ln" style="font-size:{size}pt">' + "".join(runs) + "</div>")
-        if node.get("im"):
-            lines.append('<div class="ln"><span class="image">imagen flotante</span></div>')
-        return f'<div class="p" style="{";".join(style)}">' + "".join(lines) + "</div>"
+                for piece in re.findall(r"[ \t]+|[^ \t]+", text):
+                    if piece[0] in " \t":
+                        pending = (pending or "") + piece.replace("\t", "    ")
+                        pending_run = j
+                        continue
+                    width = measure(j, piece)
+                    gap = 0.0
+                    if used[0] > 0 and pending is not None and pending_run is not None:
+                        gap = measure(pending_run, pending)
+                    if used[0] > 0 and used[0] + gap + width > state["limit"]:
+                        finish()
+                        gap = 0.0
+                    if gap > 0 and pending is not None and pending_run is not None:
+                        add(pending, pending_run, gap)
+                    if width <= state["limit"]:
+                        add(piece, j, width)
+                    else:                   # una palabra sin espacios también queda dentro de la celda
+                        for char in piece:
+                            char_width = measure(j, char)
+                            if used[0] > 0 and used[0] + char_width > state["limit"]:
+                                finish()
+                            add(char, j, char_width)
+                    pending = pending_run = None
+            finish()
+        return state["y"] + _num(para.get("af")) - y
 
-    # ---- tablas
-    @staticmethod
-    def _border(cell: dict[str, Any]) -> list[str]:
-        css = []
-        for side_name, border in (cell.get("b") or {}).items():
-            direction = {"t": "top", "b": "bottom", "l": "left", "r": "right"}.get(side_name)
-            if not direction or not isinstance(border, list) or len(border) not in {2, 3}:
-                continue
-            style = border[2] if len(border) == 3 else "single"
-            css_style = {"dotted": "dotted", "dashed": "dashed", "dashSmallGap": "dashed", "dotDash": "dashed",
-                         "dotDotDash": "dashed", "double": "double", "triple": "double"}.get(style, "solid")
-            color = str(border[1])
-            if re.fullmatch(r"[0-9A-Fa-f]{6}", color):
-                css.append(f"border-{direction}:{float(border[0]):g}pt {css_style} #{color}")
-        return css
+    def _text(self, x: float, y: float, height: float, text: str, run: dict[str, Any], width: float) -> None:
+        size = _num(run.get("s"), 10)
+        baseline = y + height * 0.78
+        style = int(_num(run.get("f"), 1))
+        color = str(run.get("c") or "000000")
+        css = [f"left:{x:.3f}mm", f"top:{baseline - 0.8465 * size * PT_TO_MM:.3f}mm", f"font-size:{size:g}pt"]
+        if style in (2, 4):
+            css.append("font-weight:bold")
+        if style in (3, 4):
+            css.append("font-style:italic")
+        if re.fullmatch(r"[0-9A-Fa-f]{6}", color) and color != "000000":
+            css.append(f"color:#{color}")
+        self.texts += 1
+        self._emit(f'<span class="t" style="{";".join(css)}">{_marked(text)}</span>')
+        for key, offset in (("u", 0.12), ("x", -0.3)):
+            if key in run and width > 0:
+                line_y = baseline + size * offset * PT_TO_MM
+                self.line(x, line_y, x + width, line_y, size / 16, color, "single")
 
-    def row(self, row: dict[str, Any], block: dict[str, Any], scope: dict[str, Any], role: str,
-            level: int | None = None) -> str:
-        widths = block.get("w") or []
-        pad = (block.get("pd") or [1.9, 0, 1.9, 0]) + [0, 0, 0, 0]
-        height = row.get("h") or 0
-        rule = row.get("hr", "auto")
-        cells = []
-        for cell in row.get("cs", []):
-            start, span = int(cell.get("c", 0)), int(cell.get("sp", 1) or 1)
-            width = sum(widths[start:start + span]) if widths else 0
-            css = [f"width:{width:.2f}mm", f"padding:{pad[1]}mm {pad[2]}mm {pad[3]}mm {pad[0]}mm",
-                   f"vertical-align:{ {'C': 'middle', 'B': 'bottom'}.get(cell.get('va'), 'top') }"]
-            css += self._border(cell)
-            if re.fullmatch(r"[0-9A-Fa-f]{6}", str(cell.get("fl") or "")):
-                css.append(f"background-color:#{cell['fl']}")
-            if height and rule in {"exact", "atLeast"}:
-                css.append(f"height:{height}mm")
-            inner = "".join(self.paragraph(p, scope) for p in cell.get("ps", []))
-            if rule == "exact" or cell.get("clip"):
-                inner = f'<div class="clip" style="{f"max-height:{height}mm;" if rule == "exact" and height else ""}">{inner}</div>'
-            attrs = f' colspan="{span}"' if span > 1 else ""
-            if cell.get("rs"):
-                attrs += f' rowspan="{int(cell["rs"])}"'
-            cells.append(f'<td{attrs} style="{html.escape(";".join(css))}">{inner}</td>')
-        flags = " ".join(flag for flag, on in (("repeat", role == "head" and not row.get("ho")),
-                                                ("grouprepeat", role == "group" and row.get("gh"))) if on)
-        level_attr = f' data-level="{level}"' if level is not None else ""
-        if row.get("kr"):
-            level_attr += f' data-keep="{int(row["kr"])}"'                # {{KEEP}} entre filas
-        return f'<tr data-role="{role}"{level_attr} class="{flags}">' + "".join(cells) + "</tr>"
+    def _image(self, x: float, y: float, run: dict[str, Any]) -> None:
+        name = html.escape(str(run.get("img")))
+        self._emit(f'<div class="image" title="{name}: RPT_LAYOUT todavía no dibuja imágenes" style="left:{x:.3f}mm;'
+                   f'top:{y:.3f}mm;width:{_num(run.get("w"), 20):.3f}mm;height:{_num(run.get("h"), 10):.3f}mm">'
+                   f"{name}</div>")
 
-    def table(self, block: dict[str, Any]) -> str:
-        widths = block.get("w") or []
-        total = sum(widths)
-        cols = "".join(f'<col style="width:{width:.2f}mm">' for width in widths)
-        rows: list[str] = []
-        query = (block.get("q") or "").upper()
-        if block.get("k") == "D" and query:
-            levels = _levels(block)
-            sample = self.sample(query, levels)
-            headers = [row for row in block.get("hd", []) if not row.get("g")]
-            groups = [row for row in block.get("hd", []) if row.get("g")]
-            footers = ([block["gf"]] if "gf" in block else []) + list(block.get("gfs", []))
-            footers.sort(key=lambda footer: -len(footer.get("g", [])))      # del más interno al más externo
-            everything = list(range(sample.rows))
-            rows += [self.row(row, block, {"query": query, "row": 0, "rows": everything}, "head") for row in headers]
-
-            def key(row_index: int, keys: list[str]) -> tuple:
-                return tuple(sample.value(row_index, column) for column in keys)
-
-            for index in everything:
-                scope = {"query": query, "row": index}
-                for level, group in enumerate(groups):
-                    keys = [str(column).upper() for column in group["g"]]
-                    if index == 0 or key(index, keys) != key(index - 1, keys):
-                        rows.append(self.row(group, block, scope, "group", level))
-                if block.get("bd"):
-                    rows.append(self.row(block["bd"], block, scope, "detail"))
-                for footer in footers:
-                    keys = [str(column).upper() for column in footer.get("g", [])]
-                    if index + 1 == sample.rows or key(index + 1, keys) != key(index, keys):
-                        first = index
-                        while first > 0 and key(first - 1, keys) == key(index, keys):
-                            first -= 1
-                        members = list(range(first, index + 1))
-                        rows += [self.row(row, block, {"query": query, "row": index, "rows": members}, "groupfoot")
-                                 for row in footer.get("rs", [])]
-            rows += [self.row(row, block, {"query": query, "row": sample.rows - 1, "rows": everything}, "foot")
-                     for row in block.get("ft", [])]
+    def line(self, x1: float, y1: float, x2: float, y2: float, width_pt: float, color: str, style: str) -> None:
+        style = (style or "single").lower()
+        if style in {"none", "nil"} or (x1 == x2 and y1 == y2) or width_pt <= 0:
+            return
+        css_style = {"dotted": "dotted", "dashed": "dashed", "dashsmallgap": "dashed", "dotdash": "dashed",
+                     "dotdotdash": "dashed", "double": "double", "triple": "double"}.get(style, "solid")
+        color = color if re.fullmatch(r"[0-9A-Fa-f]{6}", str(color)) else "000000"
+        thick = width_pt * PT_TO_MM
+        if abs(y1 - y2) < 1e-9:
+            box = (min(x1, x2), y1 - thick / 2, abs(x2 - x1), thick, "top")
         else:
-            rows += [self.row(row, block, {"query": query or None, "row": 0}, "layout")
-                     for row in block.get("rs", block.get("rows", []))]
-        kind = "data" if block.get("k") == "D" else "grid"
-        title = f' title="Tabla de datos {html.escape(query)}"' if kind == "data" else ""
-        return (f'<table class="{kind}" style="margin-left:{block.get("x", 0)}mm;width:{total:.2f}mm"{title}>'
-                f"<colgroup>{cols}</colgroup><tbody>{''.join(rows)}</tbody></table>")
+            box = (x1 - thick / 2, min(y1, y2), thick, abs(y2 - y1), "left")
+        left, top, width, height, side = box
+        self._emit(f'<div class="rule" style="left:{left:.3f}mm;top:{top:.3f}mm;width:{width:.3f}mm;'
+                   f'height:{height:.3f}mm;border-{side}:{width_pt:g}pt {css_style} #{color}"></div>')
 
-    def blocks(self, nodes: list[dict[str, Any]]) -> str:
-        out = []
-        open_side = False
-        for node in nodes:
-            side = node.get("side")
-            if side and side.get("start"):
-                out.append('<div class="block side">')
-                open_side = True
-            if node.get("k") == "P":
-                content = self.paragraph(node, {})
-            elif node.get("k") in {"D", "G"}:
-                content = self.table(node)
-            else:
+    def rect(self, x: float, y: float, w: float, h: float, color: str) -> None:
+        if re.fullmatch(r"[0-9A-Fa-f]{6}", str(color)):
+            self._emit(f'<div class="fill" style="left:{x:.3f}mm;top:{y:.3f}mm;width:{w:.3f}mm;height:{h:.3f}mm;'
+                       f'background:#{color}"></div>')
+
+    # ------------------------------------------------------------ tablas
+    @staticmethod
+    def _pad(table: dict[str, Any]) -> list[float]:
+        pad = table.get("pd") or []
+        return [_num(pad[i]) if i < len(pad) else 0.0 for i in range(4)]
+
+    def cell_x(self, table: dict[str, Any], column: int) -> float:
+        widths = table.get("w") or []
+        return self.left + _num(table.get("x")) + sum(_num(value) for value in widths[:column])
+
+    @staticmethod
+    def cell_w(table: dict[str, Any], column: int, span: int) -> float:
+        widths = table.get("w") or []
+        return sum(_num(value) for value in widths[column:column + span])
+
+    def table_row(self, table: dict[str, Any], row: dict[str, Any] | None, y: float, draw: bool,
+                  fixed: float | None = None, mode: int = ALL, cell: dict[str, Any] | None = None) -> float:
+        pad = self._pad(table)
+        if mode == CELL:
+            cells, rule = [cell or {}], "auto"
+        else:
+            cells = [item for item in (row or {}).get("cs", []) if mode == ALL or "rs" not in item]
+            rule = (row or {}).get("hr") or "auto"
+        heights, total = [], 0.0
+        for item in cells:
+            width = self.cell_w(table, int(_num(item.get("c"))), int(_num(item.get("sp"), 1) or 1)) - pad[0] - pad[2]
+            content = sum(self.paragraph(para, 0, 0, width, False, "clip" in item) for para in item.get("ps", []))
+            heights.append(content)
+            total = max(total, content + pad[1] + pad[3])
+        if rule in {"exact", "atLeast"}:
+            total = max(total, _num((row or {}).get("h")))   # incluso exacta crece si el dato no entra
+        if fixed is not None:
+            total = fixed
+        if not draw:
+            return total
+        if mode != CELL:
+            self._extent(table, y, total)
+        places = [(self.cell_x(table, int(_num(item.get("c")))),
+                   self.cell_w(table, int(_num(item.get("c"))), int(_num(item.get("sp"), 1) or 1))) for item in cells]
+        for item, (left, width) in zip(cells, places):                     # 1: rellenos
+            if item.get("fl") is not None and "fl" in item:
+                self.rect(left, y, width, total, str(item["fl"]))
+        for item, (left, width), content in zip(cells, places, heights):   # 2: textos
+            top = y + pad[1]
+            if item.get("va") == "C":
+                top = y + (total - content) / 2
+            elif item.get("va") == "B":
+                top = y + total - pad[3] - content
+            for para in item.get("ps", []):
+                top += self.paragraph(para, left + pad[0], top, width - pad[0] - pad[2], True, "clip" in item)
+        for item, (left, width) in zip(cells, places):                     # 3: bordes
+            borders = item.get("b") if "b" in item else None
+            if not isinstance(borders, dict):
                 continue
-            if open_side and side:
-                out.append(f'<div class="lane" data-side-id="{html.escape(str(side.get("id", "")))}" '
-                           f'data-side-lane="{side.get("lane", 0)}" data-side-after="{html.escape(str(side.get("after", "")))}" '
-                           f'data-x="{side.get("x", 0)}" data-w="{side.get("width", 0)}" '
-                           f'data-before="{side.get("before", 0) or 0}" data-tail="{side.get("tail", 0) or 0}">{content}</div>')
-            elif open_side:
-                out.append(f'<div class="lane">{content}</div>')
-            else:
-                keep = f' data-keep="{int(node["kg"])}"' if node.get("kg") else ""     # {{KEEP}} entre bloques
-                out.append(f'<div class="block{" data" if node.get("k") == "D" else ""}"{keep}>{content}</div>')
-            if side and side.get("end"):
-                out.append("</div>")
-                open_side = False
-        if open_side:
-            out.append("</div>")
-        return "".join(out)
+            for key, (x1, y1, x2, y2) in (("t", (left, y, left + width, y)), ("b", (left, y + total, left + width, y + total)),
+                                          ("l", (left, y, left, y + total)), ("r", (left + width, y, left + width, y + total))):
+                spec = borders.get(key)
+                if isinstance(spec, list) and len(spec) in (2, 3):
+                    self.line(x1, y1, x2, y2, _num(spec[0], 0.5), str(spec[1]), spec[2] if len(spec) == 3 else "single")
+        return total
+
+    def _extent(self, table: dict[str, Any], y: float, height: float) -> None:
+        key = (self.current, id(table))
+        box = self.extents.get(key)
+        if box is None:
+            width = sum(_num(value) for value in table.get("w") or [])
+            self.extents[key] = [self.cell_x(table, 0), y, width, y + height, table]
+        else:
+            box[1], box[3] = min(box[1], y), max(box[3], y + height)
+
+    def table_boxes(self) -> tuple[list[list[str]], int]:
+        """Recuadros de «Resaltar tablas» por hoja y cuántas tablas se salen de los márgenes izquierdo o derecho."""
+
+        boxes: list[list[str]] = [[] for _ in self.pages]
+        names = self._table_names()
+        outside: set[int] = set()
+        page_w = _num(self.page_def.get("w"), 210)
+        left_m, right_m = _num(self.page_def.get("ml"), 15), page_w - _num(self.page_def.get("mr"), 15)
+        for (page, ident), (x, top, width, bottom, table) in self.extents.items():
+            data = table.get("k") == "D"
+            name = names.get(ident, "Tabla al pie del grupo")
+            if data and table.get("q"):
+                name += f" · datos {table.get('q')}"
+            if x < left_m - 0.5 or x + width > right_m + 0.5:
+                outside.add(ident)
+            label = html.escape(name)
+            boxes[page].append(f'<div class="tbox{" data" if data else ""}" style="left:{x:.3f}mm;top:{top:.3f}mm;'
+                               f'width:{width:.3f}mm;height:{max(bottom - top, 0.1):.3f}mm"><span>{label}</span></div>')
+        return boxes, len(outside)
+
+    def _table_names(self) -> dict[int, str]:
+        """Las tablas con el mismo nombre que usa la lista de problemas: «Cuerpo, tabla 2», «Encabezado, tabla 1»."""
+
+        layout = self.definition.get("layout") or {}
+        names: dict[int, str] = {}
+        for part, label in (("header", "Encabezado"), ("body", "Cuerpo"), ("footer", "Pie")):
+            blocks = list(layout.get(part) or [])
+            if part == "body":
+                blocks += list(layout.get("bottom") or [])
+            number = 0
+            for block in blocks:
+                if isinstance(block, dict) and block.get("k") in {"G", "D"}:
+                    number += 1
+                    names[id(block)] = f"{label}, tabla {number}"
+        return names
+
+    def measure_rows(self, table: dict[str, Any], rows: list[dict[str, Any]]) -> list[float]:
+        heights = [max(self.table_row(table, row, 0, False, mode=PLAIN), 0.5) for row in rows]
+        for i, row in enumerate(rows):
+            for item in row.get("cs", []):
+                if "rs" not in item:
+                    continue
+                span = int(_num(item.get("rs")))
+                if span < 2 or i + span > len(rows):
+                    self._fail("combinación vertical fuera de la tabla")
+                    continue
+                needed = self.table_row(table, None, 0, False, mode=CELL, cell=item)
+                have = sum(heights[i:i + span])
+                if needed > have:
+                    for k in range(i, i + span):
+                        heights[k] += (needed - have) / span
+        return heights
+
+    def rows_height(self, table: dict[str, Any], rows: list[dict[str, Any]]) -> float:
+        return sum(self.measure_rows(table, rows)) if rows else 0.0
+
+    def draw_rows(self, table: dict[str, Any], rows: list[dict[str, Any]], flow: bool = True) -> None:
+        if not rows:
+            return
+        heights = self.measure_rows(table, rows)
+        first = 0
+        while first < len(rows):
+            if flow and "kr" in rows[first]:            # {{KEEP}} entre filas
+                keep = sum(heights[first:first + int(_num(rows[first].get("kr")))])
+                if keep <= self.limit - self.top:
+                    self.ensure(keep)
+            last = scan = first
+            while scan <= last and scan < len(rows):
+                for item in rows[scan].get("cs", []):
+                    if "rs" in item:
+                        last = max(last, scan + int(_num(item.get("rs"))) - 1)
+                scan += 1
+            last = min(last, len(rows) - 1)
+            cluster = sum(heights[first:last + 1])
+            if flow:
+                if last > first and cluster > self.limit - self.top:
+                    self._fail("combinación vertical más alta que una página")
+                self.ensure(cluster)
+            for i in range(first, last + 1):
+                self.table_row(table, rows[i], self.y, True, heights[i], mode=PLAIN)
+                for item in rows[i].get("cs", []):
+                    if "rs" in item:
+                        span_h = sum(heights[i:i + int(_num(item.get("rs")))])
+                        self.table_row(table, None, self.y, True, span_h, mode=CELL, cell=item)
+                self.y += heights[i]
+                if flow:
+                    self._check_overflow()
+            first = last + 1
+
+    def data_row(self, table: dict[str, Any], row: dict[str, Any], header: list[dict[str, Any]]) -> None:
+        height = self.table_row(table, row, self.y, False)
+        if self.y + height > self.limit and self.y > self.top + SLACK:
+            self.next_flow_page()
+            self.y = self.top
+            self.draw_rows(table, header)
+        self.y += self.table_row(table, row, self.y, True)
+        self._check_overflow()
+
+    def _key(self, sample: Sample, row: int, columns: list[Any]) -> tuple:
+        return tuple(sample.value(row, str(column)) for column in columns)
+
+    def data_table(self, table: dict[str, Any]) -> None:
+        query = str(table.get("q") or "").upper()
+        rows_all = [dict(row) for row in table.get("hd", [])]
+        body = table.get("bd")
+        footer_rows = list(table.get("ft") or [])
+        group_end = table.get("gf") if isinstance(table.get("gf"), dict) else None
+        closings = [item for item in (table.get("gfs") or []) if isinstance(item, dict)]
+        if group_end is not None:
+            closings.append(group_end)
+        bottom = group_end.get("tb") if group_end else None
+        before_bottom = group_end.get("before_bottom") if group_end else None
+        # Filas de ancho completo inmediatamente anteriores al primer grupo: títulos de ese grupo.
+        first_group = next((i for i, row in enumerate(rows_all) if "g" in row), None)
+        if first_group:
+            start = first_group
+            for i in range(first_group - 1, -1, -1):
+                cells = rows_all[i].get("cs", [])
+                if len(cells) != 1 or int(_num(cells[0].get("c"), -1)) != 0 \
+                        or int(_num(cells[0].get("sp"), 1)) != len(table.get("w") or []):
+                    break
+                start = i
+            for i in range(start, first_group):
+                rows_all[i] = dict(rows_all[i], g=rows_all[first_group]["g"], gh=True)
+        header = [row for row in rows_all if "g" not in row]
+        groups = [row for row in rows_all if "g" in row]
+        page_header = [row for row in rows_all if ("g" in row and "gh" in row) or ("g" not in row and "ho" not in row)]
+        levels = _levels(dict(table, hd=rows_all))
+        sample = self.sample(query, levels) if query else Sample("", self.mode, 0)
+        count = sample.rows
+        everything = list(range(count))
+        saved = (self.query, self.row, self.sum_rows)
+        self.query, self.row, self.sum_rows = query, 0, everything
+
+        def same(columns: list[Any], row: int) -> list[int]:
+            key = self._key(sample, row, columns)
+            return [other for other in everything if self._key(sample, other, columns) == key]
+
+        def continued(before: int) -> list[dict[str, Any]]:
+            return [row for row in header if "ho" not in row] + [row for row in groups[:before] if "gh" in row]
+
+        def close_titles(keys: list[Any]) -> list[dict[str, Any]]:
+            wanted = [str(key).upper() for key in keys]
+            return [row for row in page_header if "gr" in row and "g" in row and len(row["g"]) <= len(wanted)
+                    and all(str(a).upper() == b for a, b in zip(row["g"], wanted))]
+
+        body_h = self.table_row(table, body, 0, False) if body else 0.0
+        self.ensure(self.rows_height(table, header) + self.rows_height(table, groups) + body_h)
+        self.draw_rows(table, header)
+        cluster_end: dict[int, int] = {}
+        j = 0
+        while j < len(groups):
+            last = scan = j
+            while scan <= last and scan < len(groups):
+                for item in groups[scan].get("cs", []):
+                    if "rs" in item:
+                        last = max(last, scan + int(_num(item.get("rs"))) - 1)
+                scan += 1
+            if last >= len(groups):
+                self._fail("combinación vertical fuera del grupo")
+                last = len(groups) - 1
+            cluster_end[j] = last
+            j = last + 1
+        previous: dict[int, tuple] = {}
+        for r in everything:
+            self.row, self.sum_rows = r, everything
+            # Un solo GROUP_END: cada grupo en hoja nueva (comprobantes); NO_BREAK sigue en la misma.
+            if group_end is not None and "nb" not in group_end and r > 0 and \
+                    self._key(sample, r - 1, group_end.get("g", [])) != self._key(sample, r, group_end.get("g", [])):
+                self.next_flow_page()
+                self.y = self.top
+                self.draw_rows(table, header)
+            new = False
+            j = 0
+            while j < len(groups):
+                last = cluster_end[j]
+                key = self._key(sample, r, groups[j].get("g", []))
+                if new or previous.get(j) != key:
+                    new = True
+                    for k in range(j, last + 1):
+                        previous[k] = self._key(sample, r, groups[k].get("g", []))
+                    self.sum_rows = same(groups[j].get("g", []), r)
+                    cluster = groups[j:last + 1]
+                    follow = body_h + self.rows_height(table, groups[last + 1:])
+                    if self.y + self.rows_height(table, cluster) + follow > self.limit and self.y > self.top + SLACK:
+                        titles = continued(j)
+                        self.next_flow_page()
+                        self.y = self.top
+                        self.draw_rows(table, titles)
+                    self.draw_rows(table, cluster)
+                    self.sum_rows = everything
+                j = last + 1
+            if body:
+                self.data_row(table, body, page_header)
+            for f, closing in enumerate(closings):
+                keys = closing.get("g", [])
+                if r == count - 1 or self._key(sample, r, keys) != self._key(sample, r + 1, keys):
+                    self.sum_rows = same(keys, r)
+                    self.repeat_table, self.repeat_rows = table, close_titles(keys)
+                    self.draw_rows(table, closing.get("rs", []))
+                    if closing.get("bl"):
+                        self.blocks(closing["bl"], True)
+                    if group_end is not None and f == 0:
+                        if isinstance(before_bottom, dict):
+                            self.draw_rows(before_bottom, before_bottom.get("rs", []))
+                        if isinstance(bottom, dict):
+                            height = self.rows_height(bottom, bottom.get("rs", []))
+                            if height > self.limit - self.top:
+                                self._fail("el bloque GROUP_BOTTOM no cabe en una página")
+                            if self.y + height > self.limit:
+                                self.next_flow_page()
+                                self.y = self.top
+                            self.y = self.limit - height
+                            self.draw_rows(bottom, bottom.get("rs", []), False)
+                    self.repeat_table, self.repeat_rows = None, []
+                    self.sum_rows = everything
+        self.sum_rows = everything
+        self.draw_rows(table, footer_rows)
+        self.query, self.row, self.sum_rows = saved
+
+    # ------------------------------------------------------------ bloques
+    def range_height(self, blocks: list[dict[str, Any]], first: int, last: int) -> float:
+        total = 0.0
+        for block in blocks[first:last + 1]:
+            if "bottom_only" in block or "group_only" in block:
+                continue
+            if block.get("k") == "P":
+                total += self.paragraph(block, 0, 0, self.width, False)
+            elif block.get("k") == "G":
+                total += self.rows_height(block, block.get("rs", []))
+        return total
+
+    def blocks_height(self, blocks: list[dict[str, Any]]) -> float:
+        total = 0.0
+        for block in blocks:
+            if block.get("k") == "P":
+                total += self.paragraph(block, 0, 0, self.width, False)
+            elif block.get("k") == "G":
+                total += self.rows_height(block, block.get("rs", []))
+        return total
+
+    def blocks(self, blocks: list[dict[str, Any]], flow: bool) -> None:
+        tables: dict[str, tuple[int, float]] = {}
+        lanes: dict[Any, tuple[int, float]] = {}
+        origin = furthest = (self.current, self.y)
+        left, width = self.left, self.width
+        active = False
+        for index, block in enumerate(blocks):
+            if "bottom_only" in block or "group_only" in block:
+                continue
+            side = block.get("side") if isinstance(block.get("side"), dict) else None
+            if side is not None:
+                if "start" in side:
+                    active, tables, lanes = True, {}, {}
+                    left, width = self.left, self.width
+                    origin = furthest = (self.current, self.y)
+                start = origin
+                lane = side.get("lane")
+                if lane in lanes:
+                    start = max(start, lanes[lane])
+                after = side.get("after")
+                if after:
+                    if after in tables:
+                        start = max(start, tables[after])
+                    else:
+                        self._fail("dependencia AFTER inexistente")
+                self.current, self.y = start
+                self.left = left + _num(side.get("x"))
+                self.width = _num(side.get("width"), width)
+                before = _num(side.get("before"))
+                self.ensure(before)
+                self.y += before
+            if flow and "kg" in block:                      # {{KEEP}} entre bloques
+                height = self.range_height(blocks, index, index + int(_num(block.get("kg"))) - 1)
+                if height <= self.limit - self.top:
+                    self.ensure(height)
+            kind = block.get("k")
+            if kind == "P":
+                height = self.paragraph(block, self.left, 0, self.width, False)
+                if flow:
+                    self.ensure(height)
+                self.y += self.paragraph(block, self.left, self.y, self.width, True)
+                if flow:
+                    self._check_overflow()
+            elif kind == "G":
+                self.draw_rows(block, block.get("rs", []), flow)
+            elif kind == "D":
+                self.data_table(block)
+            if side is not None:
+                tail = _num(side.get("tail"))
+                self.ensure(tail)
+                self.y += tail
+                finish = (self.current, self.y)
+                tables[str(side.get("id"))] = finish
+                lanes[side.get("lane")] = finish
+                furthest = max(furthest, finish)
+                self.left, self.width = left, width
+                if "end" in side:
+                    self.current, self.y = furthest
+                    active = False
+        if active:
+            self._fail("grupo lateral sin cierre")
+
+    # ------------------------------------------------------------ entrada
+    def render(self) -> dict[str, Any]:
+        layout = self.definition.get("layout") or {}
+        page = self.page_def
+        height = _num(page.get("h"), 297)
+        self.left = _num(page.get("ml"), 15)
+        self.width = _num(page.get("w"), 210) - self.left - _num(page.get("mr"), 15)
+        header, footer = layout.get("header") or [], layout.get("footer") or []
+        body, bottom = layout.get("body") or [], layout.get("bottom")
+        self.new_page()
+        header_h = self.blocks_height(header)
+        footer_h = self.blocks_height(footer)
+        self.top = max(_num(page.get("mt"), 25), _num(page.get("hd"), 12) + header_h)
+        self.limit = min(height - _num(page.get("mb"), 25), height - _num(page.get("fd"), 12) - footer_h)
+        if self.limit - self.top < 5:
+            self._fail("el encabezado y el pie no dejan lugar para el cuerpo")
+        self.y = self.top
+        self.blocks(body, True)
+        if bottom:
+            bottom_h = self.blocks_height(bottom)
+            if bottom_h > self.limit - self.top:
+                self._fail("el bloque inferior ({{REPORT_BOTTOM}}) no cabe en una página")
+            if self.y + bottom_h > self.limit:
+                self.next_flow_page()
+                self.y = self.top
+            self.y = self.limit - bottom_h
+            self.blocks(bottom, False)
+        self.page_total = len(self.pages)
+        for number in range(self.page_total):
+            self.current, self.page_no = number, number + 1
+            self.y = _num(page.get("hd"), 12)
+            self.blocks(header, False)
+            self.y = height - _num(page.get("fd"), 12) - footer_h
+            self.blocks(footer, False)
+        return {"pages": self.pages, "top": self.top, "limit": self.limit}
+
+
+def _marked(text: str) -> str:
+    """Texto de un fragmento con los datos resaltables; equilibra las marcas cortadas entre renglones."""
+
+    out = html.escape(text)
+    opens = out.count(_OPEN) - out.count(_CLOSE)
+    if out.find(_CLOSE) != -1 and (out.find(_OPEN) == -1 or out.find(_CLOSE) < out.find(_OPEN)):
+        out = _OPEN + out                                   # el dato empezó en el renglón anterior
+        opens += 1
+    out += _CLOSE * max(opens, 0)
+    return out.replace(_OPEN, '<span class="v">').replace(_CLOSE, "</span>")
 
 
 def _simple(definition: dict[str, Any], mode: str) -> str:
-    """Modo tabla (APEX_DATA_EXPORT): título, columnas y filas de ejemplo."""
+    """Modo tabla (APEX_DATA_EXPORT): título, columnas y filas de ejemplo; APEX decide el corte de hojas."""
 
     columns = definition.get("columns", [])
     sample = Sample("MAIN", mode, {"normal": 8, "estres": 60, "extremo": 200}[mode])
     head = "".join(f"<th>{html.escape(str(col.get('heading', col.get('name', ''))))}</th>" for col in columns)
-    body = "".join("<tr>" + "".join(f"<td>{html.escape(_format(sample.value(row, col.get('name', '')), None))}</td>"
-                                    for col in columns) + "</tr>" for row in range(sample.rows))
+    body = "".join('<tr data-role="detail">' + "".join(
+        f"<td>{html.escape(_format(sample.value(row, col.get('name', '')), None))}</td>" for col in columns) + "</tr>"
+        for row in range(sample.rows))
     title = html.escape(str(definition.get("report", {}).get("title_value") or definition.get("report", {}).get("title", "")))
-    return (f'<div class="block"><h1 class="simple-title">{title}</h1></div>'
-            f'<div class="block data"><table class="data simple"><tbody><tr data-role="head" class="repeat">{head}</tr>'
-            + body.replace("<tr>", '<tr data-role="detail">') + "</tbody></table></div>")
+    return (f'<div class="simple"><h1 class="simple-title">{title}</h1><table class="simple"><tbody>'
+            f'<tr data-role="head">{head}</tr>{body}</tbody></table></div>')
 
 
 def render(definition: dict[str, Any], mode: str = "normal", *, title: str = "") -> str:
@@ -423,295 +1058,129 @@ def render(definition: dict[str, Any], mode: str = "normal", *, title: str = "")
 
     if mode not in MODES:
         raise ValueError(f"Modo de vista previa desconocido: {mode}")
-    layout = definition.get("layout")
-    renderer = _Renderer(definition, mode)
-    if layout:
-        page = layout.get("page") or {}
-        header = renderer.blocks(layout.get("header", []))
-        footer = renderer.blocks(layout.get("footer", []))
-        body = renderer.blocks(layout.get("body", []))
-        bottom = renderer.blocks(layout.get("bottom", [])) if layout.get("bottom") else ""
-    else:
-        page = {"w": 297.0, "h": 210.0, "mt": 15, "mb": 15, "ml": 15, "mr": 15, "hd": 8, "fd": 8}
-        header, footer, body, bottom = "", "", _simple(definition, mode), ""
-    geometry = {key: float(page.get(key, default)) for key, default in
-                (("w", 210), ("h", 297), ("mt", 25), ("mb", 25), ("ml", 15), ("mr", 15), ("hd", 12), ("fd", 12))}
     label = {"normal": "Datos normales", "estres": "Estrés: textos largos, números enormes, muchas filas",
              "extremo": "Extremo: 200 filas, palabras sin espacios, máximos dígitos, grupos de una fila"}[mode]
-    return _PAGE.replace("__TITLE__", html.escape(title or "Vista previa")) \
-        .replace("__GEOMETRY__", json.dumps(geometry)) \
-        .replace("__MODE__", html.escape(label)) \
-        .replace("__HEADER__", header).replace("__FOOTER__", footer) \
-        .replace("__BODY__", body).replace("__BOTTOM__", bottom)
+    layout = definition.get("layout")
+    if not layout:
+        return (_PAGE.replace("__TITLE__", html.escape(title or "Vista previa")).replace("__MODE__", html.escape(label))
+                .replace("__SUMMARY__", "Modo tabla: APEX_DATA_EXPORT arma las hojas; aquí se ven las columnas y filas.")
+                .replace("__NOTE__", "").replace("__ERRORS__", "").replace("__MARGINS__", "")
+                .replace("__WIDTH__", "297")
+                .replace("__SHEETS__", _simple(definition, mode)))
+    engine = _Engine(definition, mode)
+    try:
+        result = engine.render()
+    except RecursionError:                                    # pragma: no cover - layout circular
+        raise ValueError("El layout no se puede dibujar (anidación sin fin).") from None
+    page = engine.page_def
+    width, height = _num(page.get("w"), 210), _num(page.get("h"), 297)
+    left = _num(page.get("ml"), 15)
+    body_w = width - left - _num(page.get("mr"), 15)
+    boxes, outside = engine.table_boxes()
+    sheets = []
+    total = len(result["pages"])
+    area = (f'<div class="area" style="left:{left:.3f}mm;top:{result["top"]:.3f}mm;width:{body_w:.3f}mm;'
+            f'height:{max(result["limit"] - result["top"], 0):.3f}mm"></div>')
+    for number, items in enumerate(result["pages"], 1):
+        sheets.append(f'<div class="sheet" style="width:{width:.3f}mm;height:{height:.3f}mm">{area}'
+                      + "".join(items) + "".join(boxes[number - 1])
+                      + f'<div class="num">{number} / {total}</div></div>')
+    summary = f"{total} {'página' if total == 1 else 'páginas'}"
+    margins = (f"Márgenes del Word: superior {_num(page.get('mt'), 25):g}, inferior {_num(page.get('mb'), 25):g}, "
+               f"izquierdo {left:g}, derecho {_num(page.get('mr'), 15):g} mm. El cuerpo va de {result['top']:.1f} a "
+               f"{result['limit']:.1f} mm desde arriba: el margen, o más si el encabezado o el pie no caben en él.")
+    if outside:
+        margins += (f" {outside} {'tabla se sale' if outside == 1 else 'tablas se salen'} del margen izquierdo o "
+                    "derecho, como en el Word (sangría o ancho de la tabla): en el PDF también.")
+    if engine.overflows:
+        summary += (f" · {engine.overflows} {'fila o párrafo no cabe' if engine.overflows == 1 else 'filas o párrafos no caben'}"
+                    " en una hoja (línea roja): en el PDF se sale por debajo")
+    if engine.images:
+        summary += f" · {engine.images} imagen(es): RPT_LAYOUT todavía no las dibuja"
+    errors = "".join(f"<div class=\"error\">En APEX el reporte fallaría: {html.escape(message)}.</div>"
+                     for message in engine.errors)
+    return (_PAGE.replace("__TITLE__", html.escape(title or "Vista previa")).replace("__MODE__", html.escape(label))
+            .replace("__SUMMARY__", html.escape(summary))
+            .replace("__NOTE__", "Calculada como RPT_LAYOUT en APEX: misma fuente (Helvetica), mismos cortes de línea "
+                                 "y de hoja. Los datos son ficticios; las condiciones (SHOW_IF, ROW_IF) y las fórmulas "
+                                 "PL/SQL no se evalúan: esas filas se muestran siempre.")
+            .replace("__ERRORS__", errors).replace("__MARGINS__", html.escape(margins))
+            .replace("__WIDTH__", f"{width:.3f}")
+            .replace("__SHEETS__", "".join(sheets)))
 
 
 def element_count(html_text: str) -> int:
-    return html_text.count('class="value"') + html_text.count("<table")
+    return html_text.count('class="t"') + html_text.count('class="v"') + html_text.count("<table")
 
 
 _PAGE = """<!doctype html>
 <html lang="es"><head><meta charset="utf-8"><title>__TITLE__</title>
 <style>
   * { box-sizing: border-box; }
-  html, body { margin: 0; background: #eceef1; font-family: Arial, Helvetica, sans-serif; color: #000; }
-  .bar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: baseline;
+  html, body { margin: 0; background: #eceef1; color: #000; }
+  .bar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 2px 14px; align-items: baseline;
          padding: 7px 12px; font: 12px "Segoe UI", Arial, sans-serif; color: #5d646d; background: #fff;
          border-bottom: 1px solid #d6dade; }
   .bar b { font: 600 13px Bahnschrift, "Segoe UI", sans-serif; color: #1f1f1f; }
+  .bar label { display: inline-flex; gap: 4px; align-items: center; cursor: pointer; }
   #summary { color: #1f1f1f; }
-  #pages { padding: 14px 0 30px; transform-origin: top left; }
-  .sheet { position: relative; background: #fff; margin: 0 auto 14px; box-shadow: 0 1px 4px rgba(0,0,0,.18); overflow: hidden; }
-  .sheet .num { position: absolute; right: 2mm; bottom: 1mm; font: 8pt Arial; color: #b9b5ad; }
-  .zone { position: absolute; }
-  .zone.body { overflow: visible; }
-  .overflow { outline: 2px dashed #b3261e; outline-offset: -1px; }
-  #source, #measure { position: absolute; left: -10000px; top: 0; visibility: hidden; }
-  .p { line-height: 1.2; }
-  .ln { line-height: 1.2; min-height: 1.2em; white-space: pre-wrap; overflow-wrap: anywhere; }
-  table { border-collapse: collapse; table-layout: fixed; }
-  td { overflow-wrap: anywhere; }
-  .clip { overflow: hidden; white-space: nowrap; }
-  .clip .ln { white-space: nowrap; }
-  .value { background: rgba(36, 80, 143, .07); }
-  .image { display: inline-block; padding: 2mm 3mm; border: 1px dashed #8a8f96; color: #6b7076; font-size: 7pt; }
-  .piece { position: absolute; display: flow-root; }
-  #measure { display: flow-root; }
   .note { flex-basis: 100%; font: 11px "Segoe UI", Arial, sans-serif; color: #8b929b; }
+  .error { flex-basis: 100%; font: 600 12px "Segoe UI", Arial, sans-serif; color: #b3261e; }
+  #pages { padding: 14px 0 30px; }
+  .sheet { position: relative; background: #fff; margin: 0 auto 14px; box-shadow: 0 1px 4px rgba(0,0,0,.18);
+           overflow: hidden; font-family: Helvetica, Arial, "Liberation Sans", sans-serif; }
+  .sheet .num { position: absolute; right: 2mm; bottom: 1mm; font: 8pt Arial; color: #b9b5ad; }
+  .t { position: absolute; white-space: pre; line-height: 1; }
+  .rule, .fill, .image, .area, .overflow { position: absolute; }
+  .area { display: none; outline: 1px dashed #9fc0e6; }
+  body.guides .area { display: block; }
+  .margins { display: none; flex-basis: 100%; font: 11px "Segoe UI", Arial, sans-serif; color: #2f6fb5; }
+  body.guides .margins { display: block; }
+  .tbox { position: absolute; display: none; outline: 1.5px solid rgba(214, 120, 0, .85); background: rgba(214, 120, 0, .05);
+          pointer-events: none; }
+  .tbox.data { outline-color: rgba(28, 135, 75, .9); background: rgba(28, 135, 75, .05); }
+  .tbox span { position: absolute; left: 0; top: 0; transform: translateY(-100%); padding: 0 3px; white-space: nowrap;
+               font: 600 7pt "Segoe UI", Arial, sans-serif; color: #fff; background: rgba(214, 120, 0, .85); }
+  .tbox.data span { background: rgba(28, 135, 75, .9); }
+  body.tables .tbox { display: block; }
+  .v { background: transparent; }
+  body.marks .v { background: rgba(36, 80, 143, .14); }
+  .overflow { border-top: 2px solid #b3261e; }
+  .image { border: 1px dashed #8a8f96; color: #6b7076; font: 7pt Arial; padding: 1mm; overflow: hidden; }
+  .simple { background: #fff; margin: 0 auto; padding: 10mm; width: 277mm; font: 9pt Arial, sans-serif; }
+  .simple table { border-collapse: collapse; width: 100%; }
+  .simple th, .simple td { border: 1px solid #ccc; padding: 1mm 2mm; text-align: left; }
 </style></head>
 <body>
-<div class="bar"><b>__MODE__</b><span id="summary"></span>
-  <span class="note">Aproximación: condiciones y fórmulas PL/SQL no se evalúan; el PDF final se revisa en APEX.</span></div>
-<div id="pages"></div>
-<div id="source">
-  <div id="src-header">__HEADER__</div>
-  <div id="src-footer">__FOOTER__</div>
-  <div id="src-body">__BODY__</div>
-  <div id="src-bottom">__BOTTOM__</div>
-</div>
-<div id="measure"></div>
+<div class="bar"><b>__MODE__</b><span id="summary">__SUMMARY__</span>
+  <label><input type="checkbox" id="marks"> Resaltar datos</label>
+  <label title="Los márgenes de la hoja del Word; arriba y abajo, donde empieza y termina el cuerpo entre el encabezado y el pie"><input type="checkbox" id="guides"> Márgenes</label>
+  <label title="Recuadra cada tabla: verde las de datos (con su consulta), naranja las fijas"><input type="checkbox" id="tables"> Resaltar tablas</label>
+  <span class="margins">__MARGINS__</span>
+  __ERRORS__<span class="note">__NOTE__</span></div>
+<div id="pages">__SHEETS__</div>
 <script>
 (function () {
-  const G = __GEOMETRY__;
-  const probe = document.createElement("div");
-  probe.style.height = "100mm";
-  document.getElementById("measure").append(probe);
-  const PX = probe.getBoundingClientRect().height / 100;          // px por mm
-  probe.remove();
-  const mm = (value) => value * PX;
-  const width = G.w - G.ml - G.mr;
-
-  function measure(html) {
-    const box = document.getElementById("measure");
-    box.style.width = mm(width) + "px";
-    box.innerHTML = html;
-    const height = box.getBoundingClientRect().height / PX;
-    box.innerHTML = "";
-    return height;
-  }
-
-  const headerHtml = document.getElementById("src-header").innerHTML;
-  const footerHtml = document.getElementById("src-footer").innerHTML;
-  const headerH = headerHtml.trim() ? measure(headerHtml) : 0;
-  const footerH = footerHtml.trim() ? measure(footerHtml) : 0;
-  const top = Math.max(G.mt, G.hd + headerH);
-  const limit = Math.min(G.h - G.mb, G.h - G.fd - footerH);
-  const usable = limit - top;
   const pages = document.getElementById("pages");
-  const sheets = [];
-
-  function newSheet() {
-    const sheet = document.createElement("div");
-    sheet.className = "sheet";
-    sheet.style.width = mm(G.w) + "px";
-    sheet.style.height = mm(G.h) + "px";
-    const zone = (cls, y, h, html) => {
-      const el = document.createElement("div");
-      el.className = "zone " + cls;
-      el.style.left = mm(G.ml) + "px";
-      el.style.width = mm(width) + "px";
-      el.style.top = mm(y) + "px";
-      if (h !== null) el.style.height = mm(h) + "px";
-      if (html) el.innerHTML = html;
-      sheet.append(el);
-      return el;
-    };
-    zone("header", G.hd, null, headerHtml);
-    zone("footer", G.h - G.fd - footerH, null, footerHtml);
-    const body = zone("body", top, usable, "");
-    const num = document.createElement("div");
-    num.className = "num";
-    sheet.append(num);
-    pages.append(sheet);
-    sheets.push(sheet);
-    return body;
+  // Las casillas se recuerdan: la vista previa se rehace cada vez que se guarda el Word.
+  const store = (() => { try { return window.localStorage; } catch (error) { return null; } })();
+  for (const id of ["marks", "guides", "tables"]) {
+    const box = document.getElementById(id);
+    const apply = () => document.body.classList.toggle(id, box.checked);
+    try { box.checked = store !== null && store.getItem("preview." + id) === "1"; } catch (error) { /* sin almacenamiento */ }
+    apply();
+    box.addEventListener("change", () => {
+      apply();
+      try { if (store !== null) store.setItem("preview." + id, box.checked ? "1" : "0"); } catch (error) { /* sin almacenamiento */ }
+    });
   }
-
-  // Mismo recorrido que RPT_LAYOUT: un cursor (hoja, y); cada fila o bloque pide su alto con ensure()
-  // y salta de hoja si no cabe y la hoja ya tiene algo. Las columnas laterales vuelven a la hoja y altura
-  // donde empieza su carril (o termina la tabla AFTER) y el grupo sigue donde termina la más larga.
-  const bodies = [newSheet()];
-  const box = document.getElementById("measure");
-  const SLACK = 0.2;
-  let page = 0, y = 0;
-
-  function nextPage() {
-    page += 1;
-    if (page >= bodies.length) bodies.push(newSheet());
-    y = 0;
-  }
-  function ensure(h) { if (y + h > usable + SLACK && y > 0.01) nextPage(); }
-  function heightOf(el, w) {                         // alto en mm, con márgenes
-    box.style.width = mm(w) + "px";
-    box.replaceChildren(el);
-    const h = box.getBoundingClientRect().height / PX;
-    box.replaceChildren();
-    return h;
-  }
-  function piece(el, x, w) {
-    const div = document.createElement("div");
-    div.className = "piece";
-    div.style.left = mm(x) + "px";
-    div.style.width = mm(w) + "px";
-    div.style.top = mm(y) + "px";
-    div.append(el);
-    bodies[page].append(div);
-    return div;
-  }
-
-  function drawTable(table, x, w) {
-    const rows = Array.from(table.tBodies[0].rows);
-    box.style.width = mm(w) + "px";
-    box.replaceChildren(table);                      // una sola medición para todas las filas
-    const heights = rows.map((row) => row.getBoundingClientRect().height / PX);
-    const frame = Math.max(0, table.getBoundingClientRect().height / PX - heights.reduce((a, b) => a + b, 0));
-    box.replaceChildren();
-    const at = new Map(rows.map((row, index) => [row, index]));
-    const repeat = rows.filter((row) => row.dataset.role === "head" && row.classList.contains("repeat"));
-    const groupRepeat = {};                          // nivel -> último título de grupo que se repite
-    let tbody, holder, placed = 0, pastHead = false;
-
-    const begin = (repeats) => {
-      const shell = table.cloneNode(false);
-      const cols = table.querySelector("colgroup");
-      if (cols) shell.append(cols.cloneNode(true));
-      tbody = document.createElement("tbody");
-      shell.append(tbody);
-      holder = piece(shell, x, w);
-      y += frame;
-      placed = 0;
-      if (!repeats) return;
-      const again = repeat.concat(Object.keys(groupRepeat).map(Number).sort((a, b) => a - b)
-        .filter((key) => key < repeats).map((key) => groupRepeat[key]));
-      for (const row of again) { tbody.append(row.cloneNode(true)); y += heights[at.get(row)]; }
-    };
-    const breakPage = (level) => {
-      if (!tbody.rows.length) holder.remove();
-      nextPage();
-      begin(pastHead ? level : 0);
-    };
-
-    begin(0);
-    for (let first = 0; first < rows.length;) {
-      let last = first;                              // las combinaciones verticales van juntas
-      for (let j = first; j <= last && j < rows.length; j++) {
-        for (const cell of rows[j].cells) if (cell.rowSpan > 1) last = Math.max(last, j + cell.rowSpan - 1);
-      }
-      last = Math.min(last, rows.length - 1);
-      const lead = rows[first];
-      const level = lead.dataset.role === "group" ? Number(lead.dataset.level) : Infinity;
-      if (level !== Infinity) {
-        for (const key of Object.keys(groupRepeat)) if (Number(key) >= level) delete groupRepeat[key];
-      }
-      let h = 0;
-      for (let j = first; j <= last; j++) h += heights[j];
-      const canBreak = () => placed > 0 || (tbody.rows.length === 0 && Number.parseFloat(holder.style.top) > 0.01);
-      if (lead.dataset.keep) {                       // {{KEEP}}: si caben en una hoja vacía, saltan juntas
-        let keep = 0;
-        for (let j = first; j < Math.min(rows.length, first + Number(lead.dataset.keep)); j++) keep += heights[j];
-        if (keep <= usable && y + keep > usable + SLACK && canBreak()) breakPage(level);
-      }
-      if (y + h > usable + SLACK && canBreak()) breakPage(level);
-      for (let j = first; j <= last; j++) tbody.append(rows[j]);
-      if (y + h > usable + SLACK) holder.classList.add("overflow");      // no cabe ni en una hoja
-      y += h;
-      if (lead.dataset.role !== "head") { placed += 1; pastHead = true; }
-      if (level !== Infinity && lead.classList.contains("grouprepeat")) groupRepeat[level] = lead;
-      first = last + 1;
-    }
-  }
-
-  function drawContent(el, x, w) {
-    const table = el.tagName === "TABLE" ? el : el.querySelector(":scope > table");
-    if (table) { drawTable(table, x, w); return; }
-    const h = heightOf(el, w);
-    ensure(h);
-    const holder = piece(el, x, w);
-    if (y + h > usable + SLACK) holder.classList.add("overflow");
-    y += h;
-  }
-
-  function drawSide(group) {
-    const later = (a, b) => (a.page > b.page || (a.page === b.page && a.y >= b.y)) ? a : b;
-    const origin = { page, y };
-    const lanes = {}, ends = {};
-    let furthest = origin;
-    for (const lane of Array.from(group.children)) {
-      let start = origin;
-      if (lanes[lane.dataset.sideLane]) start = later(start, lanes[lane.dataset.sideLane]);
-      if (lane.dataset.sideAfter && ends[lane.dataset.sideAfter]) start = later(start, ends[lane.dataset.sideAfter]);
-      page = start.page;
-      y = start.y;
-      const before = Number(lane.dataset.before || 0), tail = Number(lane.dataset.tail || 0);
-      ensure(before);
-      y += before;
-      const content = lane.firstElementChild;
-      if (content) drawContent(content, Number(lane.dataset.x || 0), Number(lane.dataset.w || width));
-      ensure(tail);
-      y += tail;
-      const finish = { page, y };
-      lanes[lane.dataset.sideLane] = finish;
-      ends[lane.dataset.sideId] = finish;
-      furthest = later(furthest, finish);
-    }
-    page = furthest.page;
-    y = furthest.y;
-  }
-
-  const source = Array.from(document.getElementById("src-body").children);
-  source.forEach((block, index) => {
-    if (block.dataset.keep) {
-      const group = source.slice(index, index + Number(block.dataset.keep));
-      const h = group.reduce((sum, item) => sum + heightOf(item.cloneNode(true), width), 0);
-      if (h <= usable) ensure(h);
-    }
-    if (block.classList.contains("side")) drawSide(block);
-    else drawContent(block, 0, width);
-  });
-  const bottom = document.getElementById("src-bottom");
-  if (bottom.children.length) {                      // {{REPORT_BOTTOM}}: al pie de la última hoja
-    const wrap = document.createElement("div");
-    for (const block of Array.from(bottom.children)) wrap.append(block);
-    const h = heightOf(wrap, width);
-    if (y + h > usable + SLACK) nextPage();
-    y = Math.max(0, usable - h);
-    piece(wrap, 0, width);
-  }
-
-  const total = sheets.length;
-  sheets.forEach((sheet, index) => {
-    for (const span of sheet.querySelectorAll('[data-builtin="PAGE"]')) span.textContent = index + 1;
-    for (const span of sheet.querySelectorAll('[data-builtin="PAGES"]')) span.textContent = total;
-    sheet.querySelector(".num").textContent = `${index + 1} / ${total}`;
-  });
-  const overflow = document.querySelectorAll("#pages .overflow").length;
-  document.getElementById("summary").textContent = `${total} ${total === 1 ? "página" : "páginas"}` +
-    (overflow ? ` · ${overflow} ${overflow === 1 ? "bloque no cabe" : "bloques no caben"} en una hoja (borde rojo)` : "");
-  document.getElementById("source").remove();
-
-  function fit() {                                   // ajustar al ancho de la ventana
-    const scale = Math.min(1, (window.innerWidth - 16) / (mm(G.w) + 16));
-    pages.style.zoom = scale;
-  }
+  const probe = document.createElement("div");
+  probe.style.width = "__WIDTH__mm";
+  probe.style.position = "absolute";
+  document.body.append(probe);
+  const sheet = probe.getBoundingClientRect().width;
+  probe.remove();
+  function fit() { pages.style.zoom = Math.min(1, (window.innerWidth - 16) / (sheet + 16)); }
   fit();
   window.addEventListener("resize", fit);
 })();

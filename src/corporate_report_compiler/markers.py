@@ -24,6 +24,7 @@ Cada marcador indica:
 from __future__ import annotations
 
 from dataclasses import dataclass
+import difflib
 import re
 from typing import Any
 
@@ -31,6 +32,20 @@ from typing import Any
 IDENT = r"[A-Z][A-Z0-9_$#]{0,29}"
 # Cualquier {{...}} del texto.
 TOKEN_PATTERN = re.compile(r"\{\{(.*?)\}\}", re.DOTALL)
+
+# Comillas que Word pone al escribir (autocorrección) y su forma ASCII: dentro de un marcador
+# {{ROW_IF:MES=’12’}} vale lo mismo que {{ROW_IF:MES='12'}}.
+QUOTES = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201a": "'", "\u2032": "'",
+                        "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u2033": '"'})
+
+
+def straight_quotes(text: str) -> str:
+    """Las comillas tipográficas de dentro de cada {{...}} pasan a ser comillas rectas."""
+
+    if text.isascii() or "{{" not in text:
+        return text
+    return TOKEN_PATTERN.sub(lambda match: "{{" + match.group(1).translate(QUOTES) + "}}", text)
+
 
 SIMPLE = frozenset({"simple"})
 LAYOUT = frozenset({"layout"})
@@ -58,6 +73,7 @@ class MarkerSpec:
     value: bool = False                  # dato que se imprime y necesita un nombre (marcador sin completar)
     row_directive: bool = False          # marca de fila de tabla de datos que no se imprime
     pair: str | None = None              # marca que cierra la región (KEEP -> KEEP_END)
+    hidden: bool = False                 # se acepta, pero la paleta no lo ofrece (sinónimos viejos)
 
     @property
     def validation_kind(self) -> str:
@@ -71,6 +87,8 @@ class MarkerSpec:
             "argument": self.argument, "mask": self.mask,
             "zones": sorted(self.zones) if self.zones is not None else None,
             "modes": sorted(self.modes), "printed": self.printed, "pair": self.pair, "grammar": self.grammar,
+            "hidden": self.hidden, "row_directive": self.row_directive,
+            "argument_help": argument_help(self), "zone_text": zone_text(self),
         }
 
 
@@ -118,7 +136,7 @@ CATALOG: tuple[MarkerSpec, ...] = (
                "{{GROUP_BOTTOM:CONSULTA.COLUMNA}}", argument="qualified", zones=frozenset({"group-bottom"}),
                printed=False, reports_name=True, row_directive=True),
     MarkerSpec("KEEP_BOTTOM", "grupo", "Sinónimo de GROUP_BOTTOM.", "{{KEEP_BOTTOM:CONSULTA.COLUMNA}}",
-               argument="qualified", zones=frozenset({"group-bottom"}), printed=False, base="GROUP_BOTTOM",
+               argument="qualified", zones=frozenset({"group-bottom"}), printed=False, base="GROUP_BOTTOM", hidden=True,
                reports_name=True, row_directive=True),
     MarkerSpec("WRAP", "región", "La celda ajusta su texto en varias líneas.", "{{WRAP}}", printed=False),
     MarkerSpec("REPORT_BOTTOM", "región", "Desde este párrafo, el contenido va al pie de la última hoja (firmas).",
@@ -166,7 +184,57 @@ CATALOG: tuple[MarkerSpec, ...] = (
                grammar="directive"),
 )
 
+# Alias explícitos (C-05): dicen en el nombre lo que el original hace sin decirlo. El lector los
+# reescribe a su nombre de siempre antes de leer el Word; las plantillas existentes no cambian.
+MARKER_ALIASES = {"GROUP_END_BREAK": "GROUP_END", "TABLE_HEADER_REPEAT": "PAGE_HEADER"}
+ALIAS_PATTERN = re.compile(r"\{\{\s*(" + "|".join(MARKER_ALIASES) + r")(?=\s*[:|}])", re.IGNORECASE)
+CATALOG += (
+    MarkerSpec("GROUP_END_BREAK", "grupo", "Cierre de grupo con salto de página: igual que GROUP_END, pero lo "
+               "dice en el nombre (el grupo siguiente empieza en una hoja nueva).", "{{GROUP_END_BREAK:CONSULTA.COLUMNA}}",
+               argument="qualified", zones=frozenset({"data-footer", "body"}), printed=False, base="GROUP_END",
+               grammar="variant", reports_name=True, row_directive=True),
+    MarkerSpec("TABLE_HEADER_REPEAT", "fila", "Fila de títulos que se repite en cada página donde sigue la tabla "
+               "(el mismo efecto que PAGE_HEADER, que no es el encabezado de página de Word).",
+               "{{TABLE_HEADER_REPEAT:CONSULTA}}", argument="query", zones=_DATA_STATIC, printed=False,
+               base="PAGE_HEADER", grammar="variant", row_directive=True),
+)
+
 SPECS: dict[str, MarkerSpec] = {spec.kind: spec for spec in CATALOG}
+
+# Dónde va cada marcador, dicho para quien edita el Word.
+_ZONE_TEXT = {
+    "page": "el encabezado o el pie de Word", "body": "un párrafo del cuerpo",
+    "cell": "una celda de una tabla de maquetación", "data-header": "la fila de títulos de una tabla de datos",
+    "data-body": "la fila que se repite (detalle)", "data-group": "la fila de grupo",
+    "data-footer": "una fila de totales o de cierre", "group-bottom": "la tabla al pie de la hoja del grupo",
+}
+_ZONE_ORDER = tuple(_ZONE_TEXT)
+
+
+def zone_text(spec: MarkerSpec) -> str | None:
+    if spec.zones is None:
+        return None
+    places = [_ZONE_TEXT[zone] for zone in _ZONE_ORDER if zone in spec.zones]
+    return ("Solo en " + (", ".join(places[:-1]) + " o " + places[-1] if len(places) > 1 else places[0]) + "."
+            if places else None)
+
+
+def argument_help(spec: MarkerSpec) -> str | None:
+    """Qué va después de : y de | en este marcador (| significa cosas distintas según el marcador)."""
+
+    special = {
+        "LABEL": "Después de | va el rótulo, que solo se imprime si la columna tiene valor.",
+        "COLUMNS": "Anchos de cada tabla en mm, separados por comas; después de |, la separación entre ellas en mm.",
+        "TABLE": "Nombre de la tabla; después de |, el número de columna (1, 2…).",
+        "AFTER": "Nombre de la tabla vecina que esta espera.",
+        "ROW_IF": "PARAMETRO='valor': un parámetro VARCHAR2 del proyecto y el valor entre comillas simples.",
+        "SHOW_IF": "Columnas de la consulta de la tabla, separadas por comas.",
+    }
+    if spec.kind in special:
+        return special[spec.kind]
+    if spec.mask == "optional":
+        return "Opcional: después de | va el formato, por ejemplo 999,990.00 (números) o DD/MM/YYYY (fechas)."
+    return None
 
 
 def _alternation(specs: list[MarkerSpec]) -> str:
@@ -276,3 +344,92 @@ def catalog(mode: str = "layout") -> list[dict[str, Any]]:
     """Los marcadores de un modo, para la paleta de la interfaz y la documentación."""
 
     return [spec.to_dict() for spec in CATALOG if mode in spec.modes]
+
+
+# ------------------------------------------------------------------ marcadores mal escritos
+# Tipos escritos en español o abreviados: el error más común de quien empieza.
+SPANISH_KINDS = {
+    "COLUMNA": "COLUMN", "COLUMNAS": "COLUMN", "COLUM": "COLUMN", "COL": "COLUMN",
+    "SUMA": "SUM", "TOTAL": "SUM", "CAMPO": "FIELD", "VALOR": "FIELD", "DATO": "FIELD",
+    "GRUPO": "GROUP", "FIN_GRUPO": "GROUP_END", "PROMEDIO": "AVG", "MEDIA": "AVG",
+    "CONTAR": "COUNT", "CUENTA": "COUNT", "CANTIDAD": "COUNT", "PAGINA": "PAGE", "PAGINAS": "PAGES",
+    "TITULO": "REPORT_TITLE", "USUARIO": "APP_USER", "FECHA": "GENERATED_AT", "ETIQUETA": "LABEL",
+    "ROTULO": "LABEL", "MANTENER": "KEEP", "FIN_MANTENER": "KEEP_END", "AJUSTAR": "WRAP",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class MarkerHint:
+    """Qué está mal en un marcador que no se reconoce y, si es inequívoco, cómo queda corregido."""
+
+    message: str
+    fix: str | None = None               # el texto interior corregido (sin las llaves)
+    suggestion: str | None = None
+
+
+def _known_kinds() -> list[str]:
+    return [spec.kind for spec in CATALOG if spec.kind != "GROUP_END_N"]
+
+
+def diagnose_marker(inner: str) -> MarkerHint:
+    """Motivo de un {{...}} que no se reconoce: espacios de más, formato vacío, tipo mal escrito
+    («¿Quiso decir…?»), nombre que falta, que sobra o que no es válido."""
+
+    text = inner.strip()
+    head, bar, mask = text.partition("|")
+    compact = re.sub(r"\s*([:.])\s*", r"\1", head.strip())
+    empty_mask = bool(bar) and not mask.strip()
+    candidate = compact + (bar + mask if bar and not empty_mask else "")
+    head_spec = spec_for(compact.partition(":")[0].strip().upper())
+    if empty_mask and head_spec is not None and head_spec.mask == "required":
+        return MarkerHint(f"{head_spec.kind} debe incluir el rótulo después de |. Ejemplo: {head_spec.example}.")
+    if candidate != text and MARKER_PATTERN.match(candidate.upper()):
+        if empty_mask:
+            return MarkerHint("Después de | va un formato (por ejemplo 999,990.00 o DD/MM/YYYY) o nada.", candidate)
+        return MarkerHint("Sobran espacios dentro del marcador: se escribe todo junto.", candidate)
+    kind_text, colon, rest = candidate.partition(":")
+    kind = kind_text.strip().upper()
+    if len(kind) > 40:
+        kind = kind[:40] + "…"
+    if re.fullmatch(r"GROUP_END_N0+", kind):
+        return MarkerHint("Los niveles de GROUP_END_N empiezan en 1: N1 es el grupo más interno.",
+                          "GROUP_END_N1" + colon + rest)
+    if spec_for(kind) is None:
+        options = []
+        if kind in SPANISH_KINDS:
+            options = [SPANISH_KINDS[kind]]
+        else:
+            squeezed = {name.replace("_", ""): name for name in _known_kinds()}
+            options = ([squeezed[kind.replace("_", "")]] if kind.replace("_", "") in squeezed
+                       else difflib.get_close_matches(kind, _known_kinds(), n=3, cutoff=0.7))
+        valid = [option for option in options
+                 if MARKER_PATTERN.match((MARKER_ALIASES.get(option, option) + colon + rest).upper())]
+        if len(valid) == 1:
+            return MarkerHint(f"El tipo {kind} no existe. ¿Quiso decir {valid[0]}?", valid[0] + colon + rest)
+        if options:
+            return MarkerHint(f"El tipo {kind} no existe. ¿Quiso decir {' o '.join(options)}?",
+                              suggestion="Use un tipo de la pestaña Insertar de la ventana.")
+        return MarkerHint(f"El tipo {kind or '(vacío)'} no existe.",
+                          suggestion="Use un tipo de la pestaña Insertar de la ventana, por ejemplo "
+                                     "{{COLUMN:CONSULTA.COLUMNA}} o {{FIELD:NOMBRE}}.")
+    spec = spec_for(kind)
+    name = rest.partition("|")[0] if colon else ""
+    if spec.grammar == "directive":
+        return MarkerHint(f"{kind} está mal escrito. Ejemplo: {spec.example}.")
+    if needs_name(kind) and not (colon and name):
+        return MarkerHint(f"A {kind} le falta el nombre. Ejemplo: {spec.example}.")
+    if not needs_name(kind) and colon:
+        fixed = kind + (bar + mask if bar and not empty_mask else "")
+        return MarkerHint(f"{kind} no lleva nombre: se escribe {{{{{kind}}}}}.",
+                          fixed if MARKER_PATTERN.match(fixed.upper()) else None)
+    if name and not re.fullmatch(rf"{IDENT}(?:\.{IDENT})?", name.strip().upper()):
+        return MarkerHint(f"El nombre «{name}» no es válido.",
+                          suggestion="Use CONSULTA.COLUMNA o NOMBRE: letras sin tildes, números y _, empezando "
+                                     "por una letra y de hasta 30 caracteres cada parte.")
+    if spec.mask == "required" and not (bar and mask.strip()):
+        return MarkerHint(f"{kind} debe incluir el rótulo después de |. Ejemplo: {spec.example}.")
+    if bar and spec.mask == "no":
+        fixed = kind + colon + rest.partition("|")[0]
+        return MarkerHint(f"{kind} no admite formato después de |.",
+                          fixed if MARKER_PATTERN.match(fixed.upper()) else None)
+    return MarkerHint("El formato después de | no es válido (hasta 60 caracteres, sin llaves ni otra |).")

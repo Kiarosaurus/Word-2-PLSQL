@@ -100,7 +100,7 @@ Ejecutar cada plantilla con un proyecto válido y verificar. El proyecto debe de
 ]
 ```
 
-«Nuevo proyecto desde DOCX» crea automáticamente un proyecto válido con `UNIDAD` como campo `ITEM`; cualquiera de las dos formas sirve. Verificar:
+«Nuevo desde Word» crea automáticamente un proyecto válido con `UNIDAD` como campo `ITEM`; cualquiera de las dos formas sirve. Verificar:
 
 - el diagnóstico no contiene errores;
 - la lectura valida que el DOCX fuente use papel A4, sin emitir una opción de tamaño de papel en el proyecto ni en `template.json`;

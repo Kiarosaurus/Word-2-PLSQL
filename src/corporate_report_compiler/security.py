@@ -9,6 +9,7 @@ import zlib
 from xml.etree import ElementTree as ET
 from xml.parsers import expat
 
+from .messages import explain_error
 from .diagnostics import Diagnostics
 
 
@@ -205,7 +206,7 @@ def inspect_docx_zip(path: Path, diagnostics: Diagnostics, *, allow_images: bool
     try:
         size = path.stat().st_size
     except OSError as exc:
-        diagnostics.error("FILE-003", f"No se pudo leer la plantilla: {exc}", location=location)
+        diagnostics.error("FILE-003", f"No se pudo leer la plantilla. {explain_error(exc, path)}", location=location)
         return None
     if size > MAX_ARCHIVE_BYTES:
         diagnostics.error(
@@ -289,7 +290,7 @@ def inspect_docx_zip(path: Path, diagnostics: Diagnostics, *, allow_images: bool
             try:
                 defaults, overrides = _content_type_map(content_types)
             except (ET.ParseError, ValueError, LookupError) as exc:
-                diagnostics.error("OOXML-003", f"XML no válido: {exc}", location="[Content_Types].xml")
+                diagnostics.error("OOXML-003", f"El Word está dañado: {explain_error(exc, '[Content_Types].xml')}", location="[Content_Types].xml")
                 return None
 
             # Toda parte que el paquete declara como XML se inspecciona, aunque
@@ -311,7 +312,7 @@ def inspect_docx_zip(path: Path, diagnostics: Diagnostics, *, allow_images: bool
                 try:
                     root = ET.fromstring(data)
                 except (ET.ParseError, ValueError, LookupError) as exc:
-                    diagnostics.error("OOXML-003", f"XML no válido: {exc}", location=name)
+                    diagnostics.error("OOXML-003", f"El Word está dañado: {explain_error(exc, name)}", location=name)
                     continue
                 if name.lower().endswith(".rels"):
                     for relationship in root.findall(f"{{{REL_NS}}}Relationship"):
@@ -362,7 +363,7 @@ def inspect_docx_zip(path: Path, diagnostics: Diagnostics, *, allow_images: bool
         RuntimeError,
         ValueError,
     ) as exc:
-        diagnostics.error("ZIP-010", f"El archivo no es un DOCX válido: {exc}", location=location)
+        diagnostics.error("ZIP-010", explain_error(exc, path), location=location)
         return None
 
     if diagnostics.has_errors:

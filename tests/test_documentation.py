@@ -17,7 +17,7 @@ REQUIRED = {
         "When Button Pressed",
         "P0_REPORT_FORMAT",
         "Compilador de reportes APEX",
-        "Nuevo proyecto desde DOCX",
+        "Nuevo desde Word",
         "SQL-013",
         "automáticamente",
         "{{FIELD:UNIDAD}}",

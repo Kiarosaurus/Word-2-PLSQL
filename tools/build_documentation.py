@@ -350,7 +350,11 @@ def parse_table(lines: list[str], start: int) -> tuple[list[list[str]], int]:
     result: list[list[str]] = []
     index = start
     while index < len(lines) and lines[index].strip().startswith("|"):
-        cells = [cell.strip() for cell in lines[index].strip().strip("|").split("|")]
+        # «\|» es una barra dentro de una celda (marcadores con máscara), no un separador.
+        row = lines[index].strip()
+        row = row[1:] if row.startswith("|") else row
+        row = row[:-1] if row.endswith("|") and not row.endswith("\\|") else row
+        cells = [cell.strip().replace("\\|", "|") for cell in re.split(r"(?<!\\)\|", row)]
         if not all(re.fullmatch(r":?-{3,}:?", cell.replace(" ", "")) for cell in cells):
             result.append(cells)
         index += 1
@@ -493,7 +497,38 @@ DOCUMENTS = (
      "Modo layout · tiempo, memoria y tamaño del PDF · diciembre de 2026"),
     ("EXAMPLES_README.md", "proyectos/demo/README.docx", "Proyectos de demostración",
      "entidades (modo simple, página 70) y estado_cuenta (modo layout, página 71)"),
+    ("DIAGNOSTICOS.md", "docs/Catalogo_de_diagnosticos.docx", "Catálogo de diagnósticos",
+     "Qué significa cada código y qué hacer · generado desde el compilador"),
+    ("MARCADORES.md", "docs/Marcadores_en_una_pagina.docx", "Marcadores en una página",
+     "Referencia rápida · generada desde el catálogo del compilador"),
+    ("GUIA_15_MINUTOS.md", "deliverables/Guia_de_15_minutos.docx", "Su primer reporte en 15 minutos",
+     "Del .rdf de Oracle Reports a APEX con la ventana de trabajo"),
+    ("VEO_X_HAGO_Y.md", "docs/Veo_X_hago_Y.docx", "Veo X → hago Y",
+     "Síntomas frecuentes y qué hacer"),
+    ("FAQ_MIGRACION_REPORTS.md", "docs/Preguntas_frecuentes_migracion.docx",
+     "Preguntas frecuentes de la migración", "Desde Oracle Reports al modo layout"),
 )
+
+# Documentos que se generan desde el código antes de convertirlos (nunca se editan a mano).
+GENERATED = {"DIAGNOSTICOS.md": "diagnostics_markdown", "MARCADORES.md": "markers_markdown"}
+
+
+def generate_references() -> list[Path]:
+    """Escribe en tools/doc_sources los Markdown generados desde el código; devuelve los que cambiaron."""
+
+    import sys
+
+    sys.path.insert(0, str(ROOT / "src"))
+    from corporate_report_compiler import reference_docs
+
+    changed = []
+    for name, function in GENERATED.items():
+        target = SOURCES / name
+        text = getattr(reference_docs, function)() + "\n"
+        if not target.is_file() or target.read_text(encoding="utf-8") != text:
+            target.write_text(text, encoding="utf-8", newline="\n")
+            changed.append(target)
+    return changed
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -513,6 +548,7 @@ def main(argv: list[str] | None = None) -> int:
         markdown_to_docx(Path(args[0]), Path(args[1]), args[2], args[3])
         print(args[1])
         return 0
+    generate_references()
     for source, destination, title, subtitle in DOCUMENTS:
         if (SOURCES / source).is_file():
             markdown_to_docx(SOURCES / source, ROOT / destination, title, subtitle)

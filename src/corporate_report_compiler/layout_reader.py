@@ -30,12 +30,16 @@ from docx.oxml.ns import qn
 from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 
+from .messages import explain_error
 from .diagnostics import Diagnostics
 from .layout_images import PictureError, alt_text, read_picture
 from .markers import (
+    ALIAS_PATTERN,
     HIDE_EMPTY_PATTERN,
     IDENT,
+    MARKER_ALIASES,
     MARKER_PATTERN,
+    QUOTES,
     ROW_DIRECTIVE_PATTERN,
     ROW_IF_PATTERN,
     SHOW_EMPTY_PATTERN,
@@ -44,7 +48,9 @@ from .markers import (
     TOKEN_PATTERN,
     UNQUALIFIED_PATTERN,
     base_kind,
+    diagnose_marker,
     needs_name as marker_needs_name,
+    straight_quotes,
     zones_for,
 )
 from .docx_reader import (
@@ -86,7 +92,7 @@ def ascii_markers(text: str) -> str:
     def replace(match: re.Match) -> str:
         inner = match.group(1)
         name, bar, mask = inner.partition("|")
-        return "{{" + ascii_name(name) + bar + mask + "}}"
+        return "{{" + ascii_name(name.translate(QUOTES)) + bar + mask + "}}"
 
     return TOKEN_PATTERN.sub(replace, text)
 
@@ -113,6 +119,8 @@ class LayoutTemplate:
     pending: list[str] = field(default_factory=list)             # trabajo manual detectado con Reports
     # Lugar en el Word de cada nodo leído, por id del nodo (source_map.py). No va a layout.json.
     origins: dict[int, tuple[dict[str, Any], dict[str, Any]]] = field(default_factory=dict)
+    # "QUERY:CAJA" / "FIELD:FIRMANTE" -> (origen, ubicación) del primer marcador que los usa.
+    places: dict[str, tuple[dict[str, Any] | None, str]] = field(default_factory=dict)
 
     def copy_origin(self, original: dict[str, Any], copy: dict[str, Any]) -> None:
         """Un nodo copiado al compilar (por ejemplo, con «bottom_only») conserva el lugar del original."""
@@ -298,9 +306,11 @@ class _Reader:
         self._native_lanes: dict[Any, int] = {}
         self._cell_fields: dict[Any, set[str]] = {}   # celda de Word -> campos de Reports que contenía
         self._origins: dict[str, str] = {}             # marcador reescrito -> como está escrito (párrafo actual)
+        self.alias_origins: dict[str, str] = {}        # {{GROUP_END:X}} -> {{GROUP_END_BREAK:X}} (alias del Word)
         self._cell_origins: dict[Any, dict[str, str]] = {}  # celda -> sus marcadores reescritos y originales
         self._context: str | None = None               # texto (original) del párrafo que se revisa
         self._current_paragraph: Any = None            # párrafo de Word que se revisa (para la copia de revisión)
+        self.explicit = False                          # "explicit": true: las inferencias de tabla son errores
         self._current_token: str | None = None         # marcador que se revisa (reescrito)
         self._p_index: dict[Any, dict[Any, int]] = {}  # raíz XML -> posición de cada párrafo
         self._pictures: dict[Any, dict[str, Any] | None] = {}  # w:drawing leído -> su imagen (None: con error)
@@ -386,7 +396,7 @@ class _Reader:
         self.diagnostics.marker_issues.append({
             "docx": str(self.template.source_path), "part": root.tag.rsplit("}", 1)[-1],
             "paragraph": index.get(paragraph), "written": written, "code": code,
-            "message": message, "location": location, "suggestion": suggestion, "fix": fix,
+            "message": message, "location": location, "suggestion": suggestion, "fix": fix, "severity": "ERROR",
         })
 
     def _fixed_kind(self, kind: str) -> str | None:
@@ -417,12 +427,16 @@ class _Reader:
             return f"{written} (el compilador lo interpretó como {token})"
         return token
 
-    def check_markers(self, text: str, *, zone: str, location: str, query: str | None = None) -> None:
-        """zone: page (encabezado/pie), body, cell, data-header, data-body, data-footer."""
+    def check_markers(self, text: str, *, zone: str, location: str, query: str | None = None,
+                      braces: bool = True) -> None:
+        """zone: page (encabezado/pie), body, cell, data-header, data-body, data-footer.
+
+        ``braces``: comprobar aquí las llaves (False si ya se comprobaron en el párrafo entero).
+        """
 
         if self._context:
             location = f"{location} · texto en Word: «{self._context}»"
-        if text.count("{{") != text.count("}}"):
+        if braces and text.count("{{") != text.count("}}"):
             self._error("LAYOUT-TOKEN-001", "Hay llaves de marcador sin cerrar.", location=location)
         for match in SINGLE_BRACE_PATTERN.finditer(text):
             # {KEEP} en vez de {{KEEP}}: se imprimiría tal cual y la marca no tendría efecto.
@@ -442,11 +456,18 @@ class _Reader:
                 continue
             parsed = MARKER_PATTERN.match(inner)
             if parsed is None:
+                hint = diagnose_marker(match.group(1))
                 self._error(
-                    "LAYOUT-TOKEN-002", f"Marcador desconocido o mal formado: {shown}.", location=location
+                    "LAYOUT-TOKEN-002", f"Marcador mal escrito: {shown}. {hint.message}", location=location,
+                    suggestion=hint.suggestion, fix="{{" + hint.fix + "}}" if hint.fix else None,
                 )
                 continue
             kind, name = _base_marker_kind(parsed.group("kind")), parsed.group("name")
+            if name:
+                # Primer lugar del Word donde se usa cada consulta y cada FIELD sin consulta: lo citan
+                # los errores del proyecto (consulta o constante que falta, LAYOUT-PROJECT-040/042).
+                key = f"QUERY:{name.split('.', 1)[0]}" if "." in name else f"FIELD:{name}"
+                self.template.places.setdefault(key, (self.diagnostics.origin, location))
             if kind == "AUTO":
                 self._error(
                     "LAYOUT-TOKEN-010",
@@ -458,7 +479,9 @@ class _Reader:
                 )
                 continue
             if marker_needs_name(kind) != (name is not None):
-                self._error("LAYOUT-TOKEN-002", f"Marcador mal formado: {shown}.", location=location)
+                hint = diagnose_marker(match.group(1))
+                self._error("LAYOUT-TOKEN-002", f"Marcador mal escrito: {shown}. {hint.message}", location=location,
+                            suggestion=hint.suggestion, fix="{{" + hint.fix + "}}" if hint.fix else None)
                 continue
             if kind in {"PAGE", "PAGES"} and zone not in zones_for(kind):
                 self._error(
@@ -649,7 +672,7 @@ class _Reader:
         self._current_paragraph = element
         # Marcadores ya reescritos al leer la tabla: se recuerda cómo estaban escritos en esta celda.
         cell = next(element.iterancestors(qn("w:tc")), None)
-        self._origins = dict(self._cell_origins.get(cell, {})) if cell is not None else {}
+        self._origins = {**self.alias_origins, **(self._cell_origins.get(cell, {}) if cell is not None else {})}
         # Texto del párrafo tal como lo ve quien edita el Word (para ubicar los mensajes).
         written = re.sub(r"\s+", " ", self.original_text("".join(r.text for r in paragraph.runs))).strip()
         if SIDE_DIRECTIVE.search(written):
@@ -660,13 +683,27 @@ class _Reader:
         for picture in [run for line in lines for run in line if "img" in run] + floats:
             picture["img"] = self._image_name(picture["img"], zone=zone, location=location, query=query,
                                               auto_kind=auto_kind)
+        # Las llaves se cuentan en el párrafo entero: un marcador partido en dos formatos tiene sus llaves
+        # completas (formato mixto, TOKEN-007); si faltan en el párrafo, es una llave sin cerrar (TOKEN-001).
+        # Un solo mensaje por párrafo, sin los dos a la vez.
+        whole = "".join(run.get("t", "") for line in lines for run in line if "img" not in run)
+        braces_ok = whole.count("{{") == whole.count("}}")
+        written_at = f"{location} · texto en Word: «{self._context}»" if self._context else location
+        if not braces_ok:
+            self._current_token = None
+            self._error("LAYOUT-TOKEN-001", "Hay llaves de marcador sin cerrar.", location=written_at,
+                        suggestion="Cada marcador lleva dos llaves a cada lado, sin espacios entre ellas: "
+                                   "{{COLUMN:CONSULTA.COLUMNA}}.")
+        mixed_reported = False
         for line in lines:
             for run in line:
                 if "img" in run:
                     continue
                 had_directive = False
-                conditions = ROW_IF_PATTERN.findall(run["t"])
+                straight = straight_quotes(run["t"])        # Word cambia ' por ’ al escribir
+                conditions = ROW_IF_PATTERN.findall(straight)
                 if conditions:
+                    run["t"] = straight
                     if zone == "cell":
                         row_conditions.extend((name.upper(), value.replace("''", "'")) for name, value in conditions)
                     else:
@@ -715,13 +752,17 @@ class _Reader:
                             r"\{\{COLUMN:" + re.escape(query) + r"\.([A-Z][A-Z0-9_$#]*)(\|[^{}|]+)?\}\}",
                             group_total, run["t"], flags=re.IGNORECASE,
                         )
-                if run["t"].count("{{") != run["t"].count("}}"):
+                if braces_ok and not mixed_reported and run["t"].count("{{") != run["t"].count("}}"):
+                    mixed_reported = True
                     self.diagnostics.error(
                         "LAYOUT-TOKEN-007",
-                        "Un marcador {{...}} tiene formato mixto; aplique el mismo estilo a todo el marcador.",
-                        location=location,
+                        "Un marcador {{...}} tiene formato mixto (por ejemplo, una parte en negrita); aplique el "
+                        "mismo estilo a todo el marcador.",
+                        location=written_at,
+                        suggestion="Corrección: seleccione el marcador completo en Word y aplíquele un solo formato "
+                                   "(Ctrl+Espacio quita el formato de carácter).",
                     )
-                self.check_markers(run["t"], zone=zone, location=location, query=query)
+                self.check_markers(run["t"], zone=zone, location=location, query=query, braces=False)
                 before_directives = run["t"]
                 # {{WRAP}}: la celda ajusta su texto aunque el campo de Reports sea de alto fijo.
                 run["t"] = re.sub(r"\{\{\s*WRAP\s*\}\}", "", run["t"], flags=re.IGNORECASE)
@@ -1050,7 +1091,7 @@ class _Reader:
                     cell = next((a for a in node.iterancestors(qn("w:tc"))), None)
                     if cell is not None:
                         self._cell_fields.setdefault(cell, set()).update(self._field_names(node.text))
-                        self._origins = self._cell_origins.setdefault(cell, {})
+                        self._origins = self._cell_origins.setdefault(cell, dict(self.alias_origins))
                     self._current_paragraph = next(node.iterancestors(qn("w:p")), None)
                     with self.diagnostics.at(self.locator.locate(self._current_paragraph)):
                         node.text = self.resolve_text(node.text, row_location, auto_kind=inferred[index])
@@ -1094,10 +1135,18 @@ class _Reader:
             return self._border(table_borders.find(qn(f"w:{name}")), location) if table_borders is not None else None
 
         rows_xml = list(tbl.iter(qn("w:tr")))
-        if any(nested is not tbl for nested in tbl.iter(qn("w:tbl"))):
+        nested = next((inner for inner in tbl.iter(qn("w:tbl")) if inner is not tbl), None)
+        if nested is not None:
+            # El lugar es la celda que contiene la tabla interior (fila y columna), no solo la tabla.
+            holder = next(nested.iterancestors(qn("w:tc")), None)
+            origin = self.locator.locate(holder) if holder is not None else None
+            where = location
+            if origin and origin.get("row") and origin.get("column"):
+                where = f"{location}, fila {origin['row']}, columna {origin['column']}"
             self.diagnostics.error(
                 "LAYOUT-TABLE-001", "Se encontró una tabla dentro de otra; el diseño admite tablas separadas.",
-                location=location, suggestion="Saque la tabla interior de la celda y colóquela después de la tabla exterior.",
+                location=where, origin=origin,
+                suggestion="Saque la tabla interior de la celda y colóquela después de la tabla exterior.",
             )
             return None
         floating = props.find(qn("w:tblpPr")) if props is not None else None
@@ -1785,6 +1834,7 @@ class _Reader:
             bodies.append(index)
             queries.append(next((query for kind, query, _c in refs[index] if kind == "COLUMN" and query), None))
         inferred_groups: dict[int, list[str]] = {}
+        inferred_rows: dict[int, tuple[str, list[str], list[str]]] = {}   # fila de grupo deducida (C-05)
         if self.model is not None and len(bodies) > 1 and len(set(queries)) == 1 and queries[0]:
             # Oracle Reports coloca una fila por nivel (G_CTA2, G_CTA3, ...)
             # antes del detalle. Son rupturas de grupo, no cuatro recorridos de Q_1.
@@ -1891,6 +1941,7 @@ class _Reader:
                     continue
                 if own:
                     seen_group = True
+                    inferred_rows[index] = (query, own, list(keys))
                     keys += [column for column in own if column not in keys]
                     assignment[index] = (section, "data-group")
                     groups[index] = list(keys)
@@ -1900,8 +1951,118 @@ class _Reader:
                     assignment[index] = (section, "data-group")
                     groups[index] = list(keys)
                     group_titles.add(index)
+        self._explain_inferences(rows_xml, location, queries, assignment, explicit, inferred_rows)
         return {"queries": queries, "rows": assignment, "groups": groups,
                 "group_titles": group_titles, "explicit": explicit}
+
+    # ------------------------------------------------------------- inferencias (C-05)
+    def _explain_inferences(self, rows_xml: list[Any], location: str, queries: list[str | None],
+                            assignment: list[tuple[int, str]], explicit: dict[int, Any],
+                            inferred_rows: dict[int, tuple[str, list[str], list[str]]]) -> None:
+        """Lo que la tabla dedujo sin marcador queda dicho, con la marca que lo deja escrito.
+
+        LAYOUT-INFER-001: fila de grupo deducida porque tiene valores de la consulta antes del
+        detalle. LAYOUT-INFER-002: filas de títulos que se repiten en cada hoja sin marca.
+        La corrección propuesta solo se ofrece si la marca produce exactamente lo mismo.
+        Con "explicit": true en el .report.json son errores.
+        """
+
+        for index, (query, own, before) in inferred_rows.items():
+            markers = self._group_fix(query, own, before)
+            token = self._row_token(rows_xml[index], query, own[0])
+            columns = ", ".join(f"{query}.{column}" for column in dict.fromkeys(own))
+            example = "".join(markers) if markers else "{{GROUP:" + f"{query}.{own[0]}" + "}}"
+            self._infer_notice(
+                "LAYOUT-INFER-001",
+                f"La fila {index + 1} de la tabla {query} no tiene marca: se tomó como título de grupo de "
+                f"{columns} (sale una vez cada vez que cambia el valor). El reporte sale bien; solo falta "
+                "dejarlo escrito en el Word.",
+                location=f"{location}, fila {index + 1}",
+                suggestion=(f"Si es lo que quiere, agregue {example} al inicio de la fila." if markers else
+                            f"Si quiere dejarlo escrito, agregue {example} al inicio de la fila y compruebe en la "
+                            "vista previa que agrupa igual."),
+                token=token, fix=(example + token[1]) if markers and token else None, row=rows_xml[index])
+        sections_with_groups = {owner for owner, zone in assignment if zone == "data-group"}
+        for section, query in enumerate(queries):
+            if query is None or section in sections_with_groups:
+                continue
+            if next((i for i, candidate in enumerate(queries) if candidate == query), None) != section:
+                continue
+            body = next(i for i, (owner, zone) in enumerate(assignment) if owner == section and zone == "data-body")
+            header = [i for i, (owner, zone) in enumerate(assignment) if owner == section and zone == "data-header"]
+            # Solo el caso limpio: títulos contiguos justo antes del detalle, todos sin marca.
+            if not header or any(i in explicit for i in header) or header != list(range(header[0], body)):
+                continue
+            token = self._row_token(rows_xml[header[0]], None, None)
+            marker = "{{PAGE_HEADER:" + query + "}}"
+            if len(header) == 1:
+                rows = f"La fila {header[0] + 1} de la tabla {query} no tiene marca: se tomó como títulos"
+            else:
+                joined = " y " if len(header) == 2 else " a "
+                rows = (f"Las filas {header[0] + 1}{joined}{header[-1] + 1} de la tabla {query} no tienen marca: "
+                        "se tomaron como títulos")
+            self._infer_notice(
+                "LAYOUT-INFER-002",
+                f"{rows} que se repiten arriba de cada hoja. El reporte sale bien; solo falta dejarlo "
+                "escrito en el Word.",
+                location=f"{location}, fila {header[0] + 1}",
+                suggestion=(f"Si es lo que quiere, agregue {marker} al inicio de la fila {header[0] + 1}. "
+                            "Si los títulos deben salir una sola vez, use {{TABLE_HEADER:" + query + "}}."),
+                token=token, fix=(marker + token[1]) if token else None, row=rows_xml[header[0]])
+
+    def _group_fix(self, query: str, own: list[str], before: list[str]) -> list[str] | None:
+        """Marcas {{GROUP:...}} que agrupan exactamente igual que lo deducido, o None."""
+
+        target = [column for column in own if column not in before]
+        for chosen in ([own[0]], list(dict.fromkeys(own))):
+            keys = list(before)
+            for column in chosen:
+                translated = self._group_keys_for_query(query, column, query)
+                if translated is None:
+                    break
+                keys.extend(name for name in translated if name not in keys)
+            else:
+                if keys[len(before):] == target:
+                    return ["{{GROUP:" + f"{query}.{column}" + "}}" for column in chosen]
+        return None
+
+    def _row_token(self, row: Any, query: str | None, column: str | None) -> tuple[Any, str] | None:
+        """(párrafo, texto como está en el Word) donde poner la marca: el valor de la columna o,
+        en una fila de títulos, el primer texto de la fila."""
+
+        for paragraph in row.iter(qn("w:p")):
+            text = "".join(node.text or "" for node in paragraph.iter(qn("w:t")))
+            if query is None:
+                if text.strip() and "{{" not in text:
+                    return paragraph, text.strip()
+                continue
+            for match in TOKEN_PATTERN.finditer(text):
+                refs = self._marker_refs(match.group(0))
+                if refs and refs[0][0] in {"FIELD", "COLUMN"} and refs[0][1] == query and refs[0][2] == column:
+                    cell = next(paragraph.iterancestors(qn("w:tc")), None)
+                    origins = self._cell_origins.get(cell, self.alias_origins)
+                    return paragraph, origins.get(match.group(0), self.alias_origins.get(match.group(0), match.group(0)))
+        return None
+
+    def _infer_notice(self, code: str, message: str, *, location: str, suggestion: str,
+                      token: tuple[Any, str] | None, fix: str | None, row: Any) -> None:
+        if fix is not None:
+            suggestion += f" Corrección propuesta: {fix}."
+        report = self.diagnostics.error if self.explicit else self.diagnostics.warning
+        report(code, message, location=location, suggestion=suggestion, origin=self.locator.locate(row))
+        if token is None or fix is None:
+            return
+        paragraph, written = token
+        root = paragraph.getroottree().getroot()
+        index = self._p_index.get(root)
+        if index is None:
+            index = self._p_index[root] = {p: i for i, p in enumerate(root.iter(qn("w:p")))}
+        issue = {"docx": str(self.template.source_path), "part": root.tag.rsplit("}", 1)[-1],
+                 "paragraph": index.get(paragraph), "written": written, "code": code, "message": message,
+                 "location": location, "suggestion": suggestion, "fix": fix,
+                 "severity": "ERROR" if self.explicit else "WARNING"}
+        if issue not in self.diagnostics.marker_issues:
+            self.diagnostics.marker_issues.append(issue)
 
     # ------------------------------------------------------------- zonas
     def blocks(self, container: Any, parent: Any, *, zone: str, content_width: float, label: str) -> list[dict[str, Any]]:
@@ -2328,15 +2489,42 @@ class _Reader:
         return result
 
 
-def read_layout_template(path: Path, diagnostics: Diagnostics, model: Any = None) -> LayoutTemplate | None:
+def _canonical_aliases(document: Any) -> dict[str, str]:
+    """Los alias explícitos del catálogo pasan a su nombre de siempre antes de leer el Word (en memoria;
+    el archivo no cambia): {{GROUP_END_BREAK:…}} -> {{GROUP_END:…}}, {{TABLE_HEADER_REPEAT:…}} -> {{PAGE_HEADER:…}}.
+    Devuelve cada marcador reescrito con su forma escrita, para que los mensajes muestren lo que dice el Word."""
+
+    written: dict[str, str] = {}
+
+    parts = [document.element.body]
+    for section in document.sections:
+        for part in (section.header, section.footer):
+            if not part.is_linked_to_previous:
+                parts.append(part._element)
+    for root in parts:
+        for node in root.iter(qn("w:t")):
+            if node.text and "{{" in node.text and ALIAS_PATTERN.search(node.text):
+                before = node.text
+                node.text = ALIAS_PATTERN.sub(lambda match: "{{" + MARKER_ALIASES[match.group(1).upper()], before)
+                old = [match.group(0) for match in TOKEN_PATTERN.finditer(before)]
+                new = [match.group(0) for match in TOKEN_PATTERN.finditer(node.text)]
+                if len(old) == len(new):
+                    written.update((rewritten, original) for original, rewritten in zip(old, new)
+                                   if original != rewritten)
+    return written
+
+
+def read_layout_template(path: Path, diagnostics: Diagnostics, model: Any = None, *,
+                         explicit: bool = False) -> LayoutTemplate | None:
     if inspect_docx_zip(path, diagnostics, allow_images=True) is None:
         return None
     try:
         document = Document(str(path))
     except Exception as exc:
-        diagnostics.error("DOCX-STRUCT-001", f"Word no pudo interpretar la plantilla: {exc}", location=str(path))
+        diagnostics.error("DOCX-STRUCT-001", f"No se pudo abrir la plantilla. {explain_error(exc, path)}", location=str(path))
         return None
     _scan_prohibited_elements(document, diagnostics, allowed=frozenset({"drawing"}))
+    aliases = _canonical_aliases(document)
     if not document.sections or document.element.body.find(qn("w:sectPr")) is None:
         diagnostics.error("DOCX-STRUCT-002", "Faltan las propiedades de la sección final de Word.")
         return None
@@ -2362,6 +2550,8 @@ def read_layout_template(path: Path, diagnostics: Diagnostics, model: Any = None
     content_width = width - page["ml"] - page["mr"]
     template = LayoutTemplate(path, sha256(path.read_bytes()).hexdigest(), {})
     reader = _Reader(document, diagnostics, template, model)
+    reader.alias_origins = aliases
+    reader.explicit = explicit
     reader._native_items, reader._native_openings, reader._native_lanes = _native_column_items(document, diagnostics, content_width)
     if diagnostics.has_errors:
         return None

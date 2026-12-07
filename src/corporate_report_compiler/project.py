@@ -7,6 +7,7 @@ import re
 from typing import Any
 
 from .diagnostics import Diagnostics
+from .messages import explain_error, explain_oserror
 from .model import ProjectModel, TemplateModel
 from .placeholders import IDENTIFIER_PATTERN, normalize_identifier
 from .sql_reader import validate_sql
@@ -61,6 +62,22 @@ def _validate_varchar_text(
             code,
             f"{label} no puede superar {maximum_bytes} bytes UTF-8.",
         )
+
+
+_SKELETON = re.compile(r"\bfrom\s+tabla_origen\b", re.IGNORECASE)
+
+
+def skeleton_sql(sql: str | None) -> bool:
+    """El SQL todavía es el esqueleto que crea la carga del Word («from tabla_origen»), sin comentarios."""
+
+    if not sql:
+        return False
+    without_comments = re.sub(r"--[^\n]*|/\*.*?\*/", " ", sql, flags=re.DOTALL)
+    return bool(_SKELETON.search(without_comments))
+
+
+SKELETON_HINT = ("Pegue el SELECT de la consulta original (o escriba el real) y conserve como alias las columnas "
+                 "que usa el Word.")
 
 
 def _reject_json_constant(value: str) -> None:
@@ -122,7 +139,13 @@ def _load_json(path: Path, diagnostics: Diagnostics) -> dict[str, Any] | None:
                 parse_constant=_reject_json_constant,
                 object_pairs_hook=_reject_duplicate_keys,
             )
-    except (OSError, UnicodeError, json.JSONDecodeError, ValueError, RecursionError) as exc:
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        diagnostics.error("PROJECT-002", f"No se pudo leer el proyecto JSON. {explain_oserror(exc, path)}",
+                          location=str(path),
+                          suggestion=None if isinstance(exc, (OSError, UnicodeError)) else
+                          "Quite los comentarios // y las comas después del último elemento.")
+        return None
+    except (ValueError, RecursionError) as exc:
         diagnostics.error("PROJECT-002", f"No se pudo leer el proyecto JSON: {exc}", location=str(path))
         return None
     if not isinstance(value, dict):
@@ -809,7 +832,7 @@ def read_sql(path: Path, diagnostics: Diagnostics) -> tuple[str, tuple[str, ...]
     try:
         sql = path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeError) as exc:
-        diagnostics.error("FILE-020", f"No se pudo leer la consulta SQL: {exc}", location=str(path))
+        diagnostics.error("FILE-020", f"No se pudo leer la consulta SQL. {explain_error(exc, path)}", location=str(path))
         return "", ()
     sql = sql.strip()
     return sql, validate_sql(sql, diagnostics)

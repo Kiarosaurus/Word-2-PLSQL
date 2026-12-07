@@ -10,7 +10,7 @@ from docx import Document
 from docx.oxml.ns import qn
 
 from corporate_report_compiler.app.service import ServiceError, Workbench
-from corporate_report_compiler.app.word_link import WordError, WordLink, search_target
+from corporate_report_compiler.app.word_link import WordError, WordLink, _shorter, search_target
 from corporate_report_compiler.source_map import SourceLocator
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,6 +34,11 @@ class FakeWord:
 
     def insert_text(self, path, text):
         return self._record("insert_text", Path(path).name, text)
+
+    def cursor_zone(self, path):
+        if self.fail:
+            raise WordError(self.fail)
+        return {"zone": "table"}
 
     def insert_file(self, path, source):
         names = [t for t in Document(str(source)).element.body.iter(qn("w:t"))]
@@ -68,6 +73,19 @@ class SearchTargetTests(unittest.TestCase):
                          ("Página {{PAGE}}", 0))
         self.assertEqual(search_target(self.docx, {"part": "body", "paragraph": 99}), (None, 0))
         self.assertEqual(search_target(self.docx, {"part": "body", "text": "Algo largo..."}), ("Algo largo", 0))
+
+    def test_header_text_keeps_its_spaces(self) -> None:
+        # El origen abrevia los espacios («MES {{FIELD:MES}} DE»); Word busca el texto tal como está.
+        document = Document(str(self.docx))
+        document.sections[0].header.paragraphs[0].text = "MES   {{FIELD:MES}}   DE"
+        document.save(str(self.docx))
+        origin = SourceLocator().locate(Document(str(self.docx)).sections[0].header.paragraphs[0]._p)
+        self.assertEqual(origin["text"], "MES {{FIELD:MES}} DE")
+        self.assertEqual(search_target(self.docx, origin), ("MES   {{FIELD:MES}}   DE", 0))
+
+    def test_shorter_searches_when_the_word_changed(self) -> None:
+        self.assertEqual(_shorter("MES   {{FIELD:MES}}   DE"), ["{{FIELD:MES}}"])
+        self.assertIn("Total cuenta", _shorter("Total cuenta del periodo {{SUM:Q.MONTO}} y mucho texto más largo"))
 
 
 class ServiceWordTests(unittest.TestCase):
@@ -215,6 +233,15 @@ class RealWordTests(unittest.TestCase):
                     text, skip = search_target(docx, origin)
                     link.go_to(docx, origin, text, skip)
                     self.assertIn(" ".join((text or "").split())[:20], " ".join(app.Selection.Range.Text.split()))
+                tables = list(body.iter(qn("w:tbl")))
+                for element in tables[:2] + [row for row in tables[0] if row.tag == qn("w:tr")][:2]:
+                    origin = locator.locate(element)                     # avisos de una fila o tabla entera
+                    self.assertIn(link.go_to(docx, origin, *search_target(docx, origin))["found"], {"row", "table"})
+                origin = origins[5]
+                text, skip = search_target(docx, origin)
+                document.Content.Find.Execute(FindText=text, ReplaceWith=text[:3] + "XX" + text[3:], Replace=1)
+                self.assertIn(link.go_to(docx, origin, text, skip)["found"], {"approx", "text"})   # Word sin guardar
+                document.Undo()
                 end = document.Content
                 end.Collapse(0)
                 end.Select()

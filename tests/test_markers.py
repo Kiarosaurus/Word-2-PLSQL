@@ -98,7 +98,10 @@ class CatalogTests(unittest.TestCase):
                 if spec.grammar == "directive":
                     self.assertRegex(spec.example, directives[spec.kind])
                     continue
-                inners = [m.group(1) for m in markers.TOKEN_PATTERN.finditer(spec.example)]
+                # Los alias ({{GROUP_END_BREAK:…}}) se reescriben a su nombre de siempre antes de leer el Word.
+                example = markers.ALIAS_PATTERN.sub(lambda m: "{{" + markers.MARKER_ALIASES[m.group(1).upper()],
+                                                    spec.example)
+                inners = [m.group(1) for m in markers.TOKEN_PATTERN.finditer(example)]
                 self.assertTrue(inners)
                 self.assertTrue(any(MARKER_PATTERN.match(inner) for inner in inners), spec.example)
 

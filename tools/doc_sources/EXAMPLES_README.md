@@ -250,14 +250,14 @@ git status --short proyectos/demo     # sin salida = idéntico a la referencia
 
 ## Cargar de nuevo un DOCX con el mismo nombre
 
-«Nuevo proyecto desde DOCX» (o `apex-report-compiler new --docx ...`) copia el Word a `proyectos/<nombre>/`. Si esa carpeta ya existe, pide confirmación y reemplaza únicamente sus archivos conocidos: el DOCX, lo que se sube a APEX y los archivos de `generado/`. Antes de reemplazarlos guarda antes una versión del proyecto completo en `proyectos/<nombre>/.versiones/` (se conservan las 3 más recientes). Cualquier otro archivo que haya puesto en la carpeta (documentación, notas, capturas, datos de prueba) no se toca.
+«Nuevo desde Word» (o `apex-report-compiler proyecto crear --word ...`) copia el Word a `proyectos/<nombre>/`. Si esa carpeta ya existe, pide confirmación y reemplaza únicamente sus archivos conocidos: el DOCX, lo que se sube a APEX y los archivos de `generado/`. Antes de reemplazarlos guarda antes una versión del proyecto completo en `proyectos/<nombre>/.versiones/` (se conservan las 3 más recientes). Cualquier otro archivo que haya puesto en la carpeta (documentación, notas, capturas, datos de prueba) no se toca.
 
 ```
 # Primera carga desde cualquier carpeta
-apex-report-compiler new --docx C:\Descargas\ventas.docx --page 42
+apex-report-compiler proyecto crear --word C:\Descargas\ventas.docx --pagina 42
 
 # Nueva versión del Word con el mismo nombre: sin --replace se detiene (GUIDE-002)
-apex-report-compiler new --docx C:\Descargas\ventas.docx --page 42 --replace
+apex-report-compiler proyecto crear --word C:\Descargas\ventas.docx --pagina 42 --reemplazar
 #   proyectos\ventas\.versiones\<fecha>\archivos\   <- el proyecto anterior completo
 #   (vea y restaure versiones con: apex-report-compiler versiones --project proyectos\ventas)
 ```
@@ -269,7 +269,7 @@ Después de reemplazar, compare con la versión anterior (`versiones --comparar 
 ```flujo
 # Figura 1. Modo simple: de entidades a un reporte real
 Informática | Copiar entidades.docx con otro nombre y editarlo en Word | etiquetas, estilos y columnas; mantener los marcadores {{...}}
-Compilador | Nuevo proyecto desde DOCX | copia el Word a proyectos\<nombre>\ y crea automáticamente generado\<nombre>.sql y .report.json
+Compilador | Nuevo desde Word | copia el Word a proyectos\<nombre>\ y crea automáticamente generado\<nombre>.sql y .report.json
 Informática | Adaptar SQL y proyecto en generado\ | tablas reales, aliases del DOCX, Page Items, título y anchos
 Compilador | Validar y compilar | apex_process.sql (junto al DOCX) y generado\template.json se regeneran automáticamente
 APEX | Pegar proyectos\<nombre>\apex_process.sql y probar | Manual de uso, sección 9
@@ -278,7 +278,7 @@ APEX | Pegar proyectos\<nombre>\apex_process.sql y probar | Manual de uso, secci
 ```flujo
 # Figura 2. Modo layout: de estado_cuenta a un reporte real
 Informática | Diseñar el Word copiando estado_cuenta.docx o con el prompt de IA | docs\PROMPT_IA_PLANTILLA.txt genera la primera versión
-Compilador | Nuevo proyecto desde DOCX | crea generado\q_<consulta>.sql por cada consulta y el .report.json
+Compilador | Nuevo desde Word | crea generado\q_<consulta>.sql por cada consulta y el .report.json
 Informática | Pegar en cada q_<consulta>.sql la Query del reporte original | declarar los parámetros :P_NOMBRE en 'parameters'
 Compilador | Validar y compilar | rpt_<nombre>.sql y apex_process.sql quedan junto al DOCX
 APEX | Instalar rpt_<nombre>.sql y pegar apex_process.sql | Manual de uso, sección 13

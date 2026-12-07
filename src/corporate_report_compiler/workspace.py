@@ -28,13 +28,16 @@ import shutil
 
 from .apex_guide import PAGE_PLACEHOLDER, ProjectSkeleton, _table, build_skeleton
 from .diagnostics import Diagnostics
+from .messages import explain_oserror
 from .docx_reader import read_template
 from .layout_reader import is_layout_docx, read_layout_template
 from .reports_convert import CODE_DIR as REPORTS_CODE_DIR, plan_conversion, with_break_order
 from .reports_model import LEGACY_TEMP_PREFIX, TEMP_DIR, discard_conversion, load_reports_model, reports_xml
 from .project import GENERATED_DIRNAME
 from .project_names import find_folder, folder_name, page_part, parse_folder, rename_folder
-from .versions import VERSIONS_DIRNAME, Version, VersionError, base_version, save_base, save_version
+from .versions import (
+    VERSIONS_DIRNAME, Version, VersionError, base_version, project_folder, save_base, save_version,
+)
 
 
 PROJECTS_DIRNAME = "proyectos"
@@ -42,10 +45,45 @@ PROCESS_NAME = "apex_process.sql"
 GENERATED_ARTIFACTS = ("template.json", "validation.json")
 
 
+def _io_message(exc: BaseException) -> str:
+    """Error de archivos explicado para la persona (archivo abierto en Word, JSON mal escrito...)."""
+
+    if isinstance(exc, (OSError, ValueError)):
+        return explain_oserror(exc)
+    return str(exc)
+
+
 def default_projects_root() -> Path:
     """``proyectos/`` en la raíz de esta instalación (junto a ``src/``)."""
 
     return Path(__file__).resolve().parents[2] / PROJECTS_DIRNAME
+
+
+PROJECT_SUFFIX = ".report.json"
+
+
+def find_project_file(path: str | Path) -> Path | None:
+    """El .report.json de un proyecto a partir de su carpeta, su carpeta generado, su .report.json o su Word.
+
+    None si no se encuentra. Un .json que no está en proyectos/ (pruebas, otra carpeta) se usa tal cual.
+    """
+
+    path = Path(path).expanduser()
+    if path.suffix.casefold() == ".json":
+        return path.resolve() if path.is_file() else None
+    if not path.exists():
+        return None
+    if path.is_dir() and path.name.casefold() == GENERATED_DIRNAME:
+        path = path.parent
+    folder = project_folder(path)
+    if folder is None:
+        return None
+    reports = sorted((folder / GENERATED_DIRNAME).glob(f"*{PROJECT_SUFFIX}"))
+    if path.suffix.casefold() == ".docx":                 # el Word: el proyecto que lleva su nombre
+        same = [report for report in reports
+                if report.name[:-len(PROJECT_SUFFIX)].casefold() == path.stem.removesuffix(".revision").casefold()]
+        reports = same or reports
+    return reports[0].resolve() if reports else None
 
 
 def is_workspace_project(project_path: Path) -> bool:
@@ -642,7 +680,8 @@ def _import_layout_docx(source: Path, root: Path, *, replace: bool, page: str = 
         for path in existing:
             diagnostics.error(
                 "GUIDE-002",
-                "Ya existe; vuelva a cargar con reemplazo para sustituirlo (antes se guarda una versión del proyecto).",
+                "Ya existe. Para reemplazarlo: en la ventana, «Volver a cargar el Word»; en la línea de comandos, "
+                "--replace (antes se guarda una versión del proyecto).",
                 location=str(path),
             )
         return ImportResult(diagnostics, paths=paths)
@@ -762,7 +801,8 @@ def _import_layout_docx(source: Path, root: Path, *, replace: bool, page: str = 
                                  encoding="utf-8", newline="\n")
         written.append(paths.project)
     except (OSError, VersionError) as exc:
-        diagnostics.error("IO-010", f"No se pudo preparar la carpeta del proyecto: {exc}", location=str(paths.project_dir))
+        diagnostics.error("IO-010", f"No se pudo preparar la carpeta del proyecto. {_io_message(exc)}",
+                          location=str(paths.project_dir))
         return ImportResult(diagnostics, paths=paths, version=version)
     base = None
     if model is not None and base_version(paths.project_dir) is None:
@@ -877,7 +917,8 @@ def import_docx(
         for path in existing:
             diagnostics.error(
                 "GUIDE-002",
-                "Ya existe; vuelva a cargar con reemplazo para sustituirlo (antes se guarda una versión del proyecto).",
+                "Ya existe. Para reemplazarlo: en la ventana, «Volver a cargar el Word»; en la línea de comandos, "
+                "--replace (antes se guarda una versión del proyecto).",
                 location=str(path),
             )
         return ImportResult(diagnostics, paths=paths)
@@ -902,7 +943,8 @@ def import_docx(
             newline="\n",
         )
     except (OSError, VersionError) as exc:
-        diagnostics.error("IO-010", f"No se pudo preparar la carpeta del proyecto: {exc}", location=str(paths.project_dir))
+        diagnostics.error("IO-010", f"No se pudo preparar la carpeta del proyecto. {_io_message(exc)}",
+                          location=str(paths.project_dir))
         return ImportResult(diagnostics, paths=paths, skeleton=skeleton, version=version)
     return ImportResult(
         diagnostics,
@@ -936,7 +978,7 @@ def format_import(result: ImportResult, page: str) -> str:
                 "Siguientes pasos:",
                 "1. Resuelva los pendientes de arriba, si hay.",
                 "2. Revise 'parameters' (Page Item y tipo de cada parámetro de Reports) y el título.",
-                "3. Pulse Validar y luego Compilar: la validación vuelve a listar lo que falte.",
+                "3. Valide y luego compile: la validación vuelve a listar lo que falte.",
             ]
             return "\n".join(lines)
         if result.notes:
@@ -949,7 +991,7 @@ def format_import(result: ImportResult, page: str) -> str:
             "   con alias iguales a las columnas que usa la plantilla.",
             "2. Declare en 'parameters' cada :P_NOMBRE que usen las consultas (Page Item y tipo).",
             "3. Revise 'constants' (valores de los {{FIELD:NOMBRE}} sin consulta) y el título.",
-            "4. Pulse Validar y luego Compilar.",
+            "4. Valide y luego compile.",
         ]
         return "\n".join(lines)
     assert result.skeleton is not None
@@ -977,7 +1019,7 @@ def format_import(result: ImportResult, page: str) -> str:
         "1. Edite generado/<nombre>.sql: tabla real, columnas, JOIN para LOV.",
         "2. Elimine los filtros y bindings que no necesite (deben coincidir 1 a 1).",
         "3. Ajuste título, file_name y column_widths en el .report.json.",
-        "4. Pulse Validar y luego Compilar.",
+        "4. Valide y luego compile.",
     ]
     return "\n".join(lines)
 
@@ -1104,7 +1146,7 @@ def update_docx(project_path: Path, docx_path: Path) -> DocxUpdate:
     try:
         raw = json.loads(project.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
-        diagnostics.error("IO-011", f"No se pudo leer el proyecto: {exc}", location=str(project))
+        diagnostics.error("IO-011", f"No se pudo leer el proyecto. {_io_message(exc)}", location=str(project))
         return result
     target = (project.parent / str(raw.get("template") or "")).resolve()
     if not raw.get("template") or target.suffix.lower() != ".docx":
@@ -1202,7 +1244,7 @@ def update_docx(project_path: Path, docx_path: Path) -> DocxUpdate:
         if layout and (files or result.added_parameters or result.added_constants or code_files):
             project.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
     except (OSError, VersionError) as exc:
-        diagnostics.error("IO-010", f"No se pudo actualizar el proyecto: {exc}", location=str(project.parent))
+        diagnostics.error("IO-010", f"No se pudo actualizar el proyecto. {_io_message(exc)}", location=str(project.parent))
         return result
     result.docx = target
 
@@ -1216,6 +1258,30 @@ def update_docx(project_path: Path, docx_path: Path) -> DocxUpdate:
     return result
 
 
+def sync_project(project_path: Path) -> DocxUpdate:
+    """Agrega al proyecto lo que pide su propio Word y aún no tiene (consultas, constantes, Page Items).
+
+    Es «Actualizar Word» con el mismo Word: no reemplaza la plantilla ni cambia lo ya ajustado.
+    """
+
+    project = Path(project_path)
+    try:
+        raw = json.loads(project.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        result = DocxUpdate(Diagnostics(strict=True))
+        result.diagnostics.error("IO-011", f"No se pudo leer el proyecto. {_io_message(exc)}", location=str(project))
+        return result
+    template = project.parent / str(raw.get("template") or "")
+    if not raw.get("template") or not template.is_file():
+        result = DocxUpdate(Diagnostics(strict=True))
+        result.diagnostics.error("IO-011", f"No se encontró el Word del proyecto ({template.name or 'sin «template»'}).",
+                                 location=str(template),
+                                 suggestion="Vuelva a ponerlo en la carpeta del proyecto con el mismo nombre, o "
+                                            "restaure una versión.")
+        return result
+    return update_docx(project, template)
+
+
 def format_update(result: DocxUpdate) -> list[str]:
     lines = ["WORD ACTUALIZADO", "=" * 16, f"Plantilla: {result.docx}"]
     if result.version is not None:
@@ -1227,7 +1293,7 @@ def format_update(result: DocxUpdate) -> list[str]:
     if result.qualified_tables:
         lines += ["  Con el mismo esquema/DB link que ya tenían en el proyecto: " + ", ".join(result.qualified_tables)]
     if result.added_queries:
-        lines.append("  Revise el origen de sus tablas en «Administrar items y tablas…» > Tablas (FROM).")
+        lines.append("  Revise el origen de sus tablas en la pestaña Proyecto › Tablas y funciones (o con «origenes tablas»).")
     if result.added_parameters:
         lines += ["", "Page Items nuevos (créelos en APEX):", *(f"  {item}" for item in result.added_parameters)]
     if result.added_constants:

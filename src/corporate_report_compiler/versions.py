@@ -326,6 +326,21 @@ def save_version(project: Path, reason: str, *, note: str = "", valid: bool | No
         raise VersionError(f"No se pudo guardar una versión del proyecto en {_versions_dir(folder)}: {exc}") from exc
 
 
+# Advertencias con las que una compilación no cuenta como «válida»: el SQL todavía es el esqueleto,
+# una constante conserva su valor provisional o se aceptaron errores del SQL.
+SKELETON_CODES = frozenset({"PROJECT-110", "LAYOUT-PROJECT-110", "LAYOUT-PROJECT-111"})
+ACCEPTED_SQL_CODES = frozenset({"SQL-REV-010", "SQL-REV-011"})
+
+
+def pending_reason(diagnostics) -> str | None:
+    codes = {item.code for item in getattr(diagnostics, "items", ())}
+    if codes & ACCEPTED_SQL_CODES:
+        return "compilada con errores del SQL aceptados"
+    if codes & SKELETON_CODES:
+        return "compilada con el SQL o las constantes provisionales"
+    return None
+
+
 def record_compilation(result) -> tuple[Version | None, str | None]:
     """Tras compilar sin errores un proyecto de proyectos/, guarda su versión válida.
 
@@ -334,7 +349,10 @@ def record_compilation(result) -> tuple[Version | None, str | None]:
 
     if not getattr(result, "valid", False) or not getattr(result, "artifacts", ()):
         return None, None
+    reason = pending_reason(getattr(result, "diagnostics", None))
     try:
+        if reason:                   # compiló, pero no es una versión a la que convenga volver como «válida»
+            return save_version(result.project_path, reason, valid=False), None
         return save_version(result.project_path, "compilación válida", valid=True), None
     except VersionError as exc:
         return None, f"La compilación es correcta, pero no se guardó su versión: {exc}"

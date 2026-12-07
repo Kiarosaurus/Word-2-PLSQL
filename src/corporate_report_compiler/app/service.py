@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+import json
 import os
 from pathlib import Path
 import re
@@ -24,16 +25,19 @@ from ..layout_compiler import is_layout_project
 from ..project import locate_project_inputs
 from ..preview import MODES as PREVIEW_MODES, render as render_preview
 from ..project_names import ProjectNameError, find_folder, page_part, parse_folder, rename_folder
-from ..markers import catalog as marker_catalog, format_marker, spec_for
+from ..markers import catalog as marker_catalog, format_marker, spec_for, zone_text
 from ..source_map import describe_origin
-from ..sql_review import QueryExpectation, available as review_available, expectations, review_text
+from ..review import describe_fix
+from ..sql_review import (
+    BLOCKING as SQL_BLOCKING, QueryExpectation, available as review_available, expectations, review_text,
+)
 from ..versions import (
-    BASE_ID, VersionError, compare_version, list_versions, record_compilation, restore_from_base,
+    BASE_ID, VersionError, compare_version, list_versions, pending_reason, record_compilation, restore_from_base,
     restore_version, save_version, text_diff, user_sql_files,
 )
 from ..workspace import (
     current_page, default_projects_root, ensure_migration_base, existing_page, files_to_replace, format_import,
-    import_docx, name_project_folder, project_folder_name, workspace_outputs,
+    import_docx, name_project_folder, project_folder_name, workspace_outputs, WorkspacePaths,
 )
 
 PROJECT_SUFFIX = ".report.json"
@@ -130,7 +134,7 @@ def diagnostics_payload(result: CompilationResult, project: ProjectRef | None = 
         entry = dict(item, where=describe_origin(origin))
         issue = fixes.get((item.get("code"), item.get("message"), item.get("location")))
         if issue is not None:                       # corrección inequívoca del marcador (como la copia de revisión)
-            entry.update(written=issue["written"], fix=issue["fix"])
+            entry.update(written=issue["written"], fix=issue["fix"], change=describe_fix(issue["written"], issue["fix"]))
         file = (origin or {}).get("file")
         location = str(item.get("location") or "")
         if not file and location.casefold().endswith(".sql"):
@@ -179,9 +183,16 @@ class Workbench:
                 state, text = "changed", f"Cambios desde la versión válida del {_stamp(valid.created)}"
             else:
                 state, text = "valid", f"Compilado sin errores el {_stamp(valid.created)}"
+            naming = project.naming()
+            # La página de la carpeta sale de los Page Items: si se cambiaron y la carpeta no, se avisa.
+            items_page = page_part(current_page(project.report))
+            mismatch = None
+            if naming["standard"] and items_page and naming["page"] and naming["page"] != items_page:
+                mismatch = (f"La carpeta dice P{naming['page']} y los Page Items P{items_page}: abra el proyecto "
+                            "y pulse «Cambiar el nombre».")
             projects.append({
                 "id": project.id, "name": project.name, "group": str(Path(project.id).parent.as_posix()),
-                **project.naming(),
+                **naming, "page_mismatch": mismatch,
                 "mode": "layout" if is_layout_project(project.report) else "simple",
                 "state": state, "state_text": text, "modified": _stamp(modified),
                 "modified_ts": modified or 0, "has_word": project.docx is not None and project.docx.exists(),
@@ -235,7 +246,9 @@ class Workbench:
     def validate(self, project: ProjectRef | None = None) -> dict[str, Any]:
         project = project or self._require()
         started = time.perf_counter()
-        result = validate_project(project.report, strict=True)
+        # La coherencia del SQL con el Word la muestra la revisión del SQL (en segundo plano);
+        # al compilar sí se comprueba y, si falla, la persona decide si compila de todos modos.
+        result = validate_project(project.report, strict=True, check_sql=False)
         self._remember(project, result)
         payload = diagnostics_payload(result, project)
         payload["elapsed"] = round(time.perf_counter() - started, 2)
@@ -245,11 +258,12 @@ class Workbench:
         payload["page"] = _page_of(result.definition)
         return payload
 
-    def compile(self) -> dict[str, Any]:
+    def compile(self, accept_sql: bool = False) -> dict[str, Any]:
         project = self._require()
         output, process_directory = workspace_outputs(project.report)
         started = time.perf_counter()
-        result = compile_project(project.report, output, strict=True, process_directory=process_directory)
+        result = compile_project(project.report, output, strict=True, process_directory=process_directory,
+                                 accept_sql=accept_sql)
         self._remember(project, result)
         version, warning = record_compilation(result)
         payload = diagnostics_payload(result, project)
@@ -259,6 +273,11 @@ class Workbench:
             artifacts=[_relative_to(project.folder, path) for path in result.artifacts],
             version=_version_dict(version) if version is not None else None, version_warning=warning,
             process=bool(process_code(result)), project=project.id, page=_page_of(result.definition),
+            # Solo lo detiene el SQL (columna inexistente o desplazada): se puede compilar de todos modos.
+            sql_blocked=not result.valid and all(item.code in SQL_BLOCKING for item in result.diagnostics.items
+                                                 if item.severity == "ERROR"),
+            accepted_sql=accept_sql and any(item.code in SQL_BLOCKING for item in result.diagnostics.items),
+            pending=pending_reason(result.diagnostics) if result.valid else None,
         )
         return payload
 
@@ -312,7 +331,10 @@ class Workbench:
             if issues:
                 files.append({"path": relative, "issues": issues})
         every = [issue for entry in files for issue in entry["issues"]]
-        return {"project": project.id, "available": review_available(), "files": files,
+        # La coherencia con el Word sale de la última validación correcta: sin ninguna no se revisa,
+        # y con la plantilla con errores se revisa contra la última versión que validó.
+        coherence = "none" if self._definition is None else ("stale" if self._definition_stale else "current")
+        return {"project": project.id, "available": review_available(), "files": files, "coherence": coherence,
                 "errors": sum(issue["severity"] == "error" for issue in every),
                 "warnings": sum(issue["severity"] != "error" for issue in every)}
 
@@ -327,7 +349,7 @@ class Workbench:
         """El bloque PL/SQL del proceso APEX (se genera en memoria, como «Copiar código APEX»)."""
 
         project = self._require()
-        code = process_code(validate_project(project.report, strict=True))
+        code = process_code(validate_project(project.report, strict=True, check_sql=False))
         if not code:
             raise ServiceError("El proyecto tiene errores: corríjalos para obtener el proceso APEX.")
         return code
@@ -483,9 +505,10 @@ class Workbench:
         return [_relative_to(self.root, path) for path in files_to_replace(Path(docx), self.root)]
 
     def new_from_docx(self, docx: str, page: str = "", *, replace: bool = False,
-                      description: str | None = None) -> dict[str, Any]:
+                      description: str | None = None, reports: str | None = None) -> dict[str, Any]:
         page = self._page(page)
-        result = import_docx(Path(docx), projects_root=self.root, page=page, replace=replace)
+        result = import_docx(Path(docx), projects_root=self.root, page=page, replace=replace,
+                             reports=Path(reports) if reports else None)
         data = result.diagnostics.to_dict(origins=True)
         items = [dict(item, where=describe_origin(item.get("origin"))) for item in data["diagnostics"]]
         created = bool(result.written) and result.paths is not None
@@ -526,6 +549,20 @@ class Workbench:
         project = self._require()
         return project_folder_name(project.folder, project.code, None, description)
 
+    def sync_project(self) -> dict[str, Any]:
+        """Agrega al proyecto lo que pide su Word y aún no tiene (consultas, constantes, Page Items)."""
+
+        from ..workspace import format_update, sync_project
+
+        project = self._require()
+        update = sync_project(project.report)
+        errors = [item.message for item in update.diagnostics.items if item.severity == "ERROR"]
+        if update.docx is None:
+            raise ServiceError("No se cambió el proyecto: " + (errors[0] if errors else "corrija primero el Word."))
+        changed = bool(update.added_queries or update.added_constants or update.added_parameters or update.code_files)
+        return {"changed": changed, "lines": format_update(update) if changed else [],
+                "constants": list(update.added_constants), "queries": list(update.added_queries)}
+
     def rename_project(self, description: str = "", *, close_word: bool = False,
                        save_word: bool = False) -> dict[str, Any]:
         """Renombra la carpeta a «P<página> - <código> - <descripción>» (la página, la de los Page Items).
@@ -550,6 +587,171 @@ class Workbench:
             raise ServiceError(str(exc)) from exc
         details = self.open(folder.relative_to(self.root).as_posix())
         return {"renamed": True, "reopen": reopen, "details": details}
+
+    # ------------------------------------------------------------ administrar (lo que antes era de la ventana clásica)
+    def page_items(self) -> dict[str, Any]:
+        from ..workspace import page_items
+
+        project = self._require()
+        return {"page": page_part(current_page(project.report)) or current_page(project.report),
+                "items": [{"item": item.item, "use": item.use, "note": item.note}
+                          for item in page_items(project.report)]}
+
+    def change_items(self, page: str = "", renames: dict[str, str] | None = None, *,
+                     close_word: bool = False, save_word: bool = False) -> dict[str, Any]:
+        """Cambia la página de los Page Items (y el nombre de la carpeta) o renombra algunos."""
+
+        from ..workspace import change_page, rename_items
+
+        project = self._require()
+        page = str(page or "").strip().upper().removeprefix("P")
+        if page:
+            if not PAGE_NUMBER.fullmatch(page):
+                raise ServiceError(f"La página debe ser un número (por ejemplo 40). Recibido: «{page}».")
+            change = change_page(project.report, page)
+        else:
+            renames = {str(old): str(new) for old, new in (renames or {}).items() if str(new).strip()
+                       and str(new).strip().upper() != str(old).strip().upper()}
+            if not renames:
+                raise ServiceError("No hay Page Items con un nombre nuevo.")
+            change = rename_items(project.report, renames)
+        if change.error:
+            raise ServiceError(change.error)
+        payload: dict[str, Any] = {"renamed": change.renamed,
+                                   "version": change.version.id if change.version else None,
+                                   "files": [Path(path).name for path, _ in change.files], "folder": None,
+                                   "reopen": False}
+        name = self.project_name(None)
+        if change.renamed and name != project.name:
+            # La carpeta toma la página nueva; con el Word abierto no se puede renombrar.
+            try:
+                renamed = self.rename_project(project.naming().get("description") or "",
+                                              close_word=close_word, save_word=save_word)
+                payload.update(folder=renamed["details"]["name"], reopen=renamed["reopen"])
+            except ServiceError as exc:
+                payload["folder_error"] = str(exc)
+        payload["details"] = self.details()
+        return payload
+
+    def sources(self) -> dict[str, Any]:
+        """Tablas y funciones del SQL y de las fórmulas, con su forma actual, y los objetos locales."""
+
+        from ..sources import common_source, project_functions, project_tables
+
+        project = self._require()
+        tables = project_tables(project.report)
+        schema, link = common_source(project.report, tables)
+
+        def entries(found: list[Any], attribute: str) -> list[dict[str, Any]]:
+            return [{"name": getattr(entry, attribute).upper(), "forms": entry.forms, "places": entry.places}
+                    for entry in found]
+
+        return {"tables": entries(tables, "table"),
+                "functions": entries(project_functions(project.report), "function"),
+                "local": _local_objects(project.report), "schema": schema, "link": link}
+
+    def set_sources(self, kind: str, names: list[str] | None = None, schema: str = "", link: str = "",
+                    action: str = "set", prefix: str = "auto") -> dict[str, Any]:
+        """Esquema y DB link de tablas («tables») o funciones («functions»); action: set, remove o restore."""
+
+        from ..sources import restore_function_sources, set_function_source, set_table_source
+
+        project = self._require()
+        chosen = [str(name).upper() for name in names or []] or None
+        if action == "remove":
+            schema = link = ""
+        if kind == "tables":
+            if action == "restore":
+                raise ServiceError("Solo las funciones se restauran desde el RDF.")
+            change = set_table_source(project.report, chosen, schema, link)
+        elif kind == "functions":
+            change = (restore_function_sources(project.report, chosen) if action == "restore" else
+                      set_function_source(project.report, chosen, schema, link, prefix_role=prefix))
+        else:
+            raise ServiceError(f"Tipo desconocido: {kind}")
+        if change.error:
+            raise ServiceError(change.error)
+        return {"files": [{"name": Path(path).name, "changes": count} for path, count in change.files],
+                "version": change.version.id if change.version else None}
+
+    def set_local_objects(self, add: list[str] | None = None, remove: list[str] | None = None) -> dict[str, Any]:
+        """Agrega o quita objetos de local_objects (tablas o funciones locales a propósito: sin DB link)."""
+
+        project = self._require()
+        try:
+            raw = json.loads(project.report.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            from ..messages import explain_error
+
+            raise ServiceError(f"No se pudo leer el proyecto. {explain_error(exc, project.report)}") from exc
+        current = [str(name).upper() for name in raw.get("local_objects") or []]
+        add = [str(name).strip().upper() for name in add or [] if str(name).strip()]
+        drop = {str(name).strip().upper() for name in remove or []}
+        wrong = [name for name in add if not re.fullmatch(r"[A-Z][A-Z0-9_$#]{0,127}", name)]
+        if wrong:
+            raise ServiceError(f"«{wrong[0]}» no es un nombre de tabla o función válido.")
+        updated = [name for name in dict.fromkeys(current + add) if name not in drop]
+        if updated == current:
+            return {"local": current, "version": None}
+        version = save_version(project.folder, "antes de cambiar local_objects")
+        if updated:
+            raw["local_objects"] = updated
+        else:
+            raw.pop("local_objects", None)
+        project.report.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
+                                  newline="\n")
+        return {"local": updated, "version": version.id if version else None}
+
+    def apex_guide(self) -> str:
+        """Las instrucciones detalladas para llevar el reporte a APEX (las de la ventana clásica)."""
+
+        from ..apex_guide import build_apex_guide
+
+        project = self._require()
+        result = validate_project(project.report, strict=True, check_sql=False)
+        if not result.valid:
+            raise ServiceError("El proyecto tiene errores: corríjalos para ver las instrucciones de APEX.")
+        return build_apex_guide(result)
+
+    def fixes(self) -> list[dict[str, str]]:
+        """Las correcciones inequívocas de los marcadores del Word (las «verdes» de la copia de revisión)."""
+
+        project = self._require()
+        result = validate_project(project.report, strict=True, check_sql=False)
+        return [{"written": str(issue.get("written") or ""), "fix": str(issue["fix"])}
+                for issue in result.diagnostics.marker_issues if issue.get("fix")]
+
+    def apply_fixes(self, *, close_word: bool = False, save_word: bool = False) -> dict[str, Any]:
+        """Aplica al Word del proyecto todas las correcciones inequívocas (antes guarda una versión)."""
+
+        from ..review import make_revision
+        from ..workspace import update_docx
+
+        project = self._require()
+        result = validate_project(project.report, strict=True, check_sql=False)
+        issues = [issue for issue in result.diagnostics.marker_issues if issue.get("docx")]
+        if not any(issue.get("fix") for issue in issues):
+            return {"fixed": [], "reopen": False}
+        reopen = False
+        if close_word and project.docx is not None and self.word_state().get("open"):
+            self._in_word(lambda: self._word().close(project.docx, save=save_word))
+            reopen = True
+            result = validate_project(project.report, strict=True, check_sql=False)   # el Word recién guardado
+            issues = [issue for issue in result.diagnostics.marker_issues if issue.get("docx")]
+        made = make_revision(Path(issues[0]["docx"]), issues)
+        if not made.fixed:
+            return {"fixed": [], "reopen": reopen}
+        try:
+            update = update_docx(project.report, made.path)
+        finally:
+            if made.path != project.docx:
+                Path(made.path).unlink(missing_ok=True)
+        if update.docx is None:
+            errors = [item.message for item in update.diagnostics.items if item.severity == "ERROR"]
+            raise ServiceError("No se aplicaron las correcciones: " + (errors[0] if errors else "el Word tiene errores."))
+        return {"fixed": [{"written": issue.get("written"), "fix": issue.get("fix"),
+                           "change": describe_fix(issue.get("written"), issue.get("fix"))} for issue in made.fixed],
+                "version": update.version.id if update.version else None, "reopen": reopen}
 
     # ------------------------------------------------------------ Word: ir al error, marcadores y bloques
     def _word(self) -> Any:
@@ -592,6 +794,27 @@ class Workbench:
             state = {"open": None, "unsaved": None}
         return dict(state, name=project.docx.name)
 
+    def _target_docx(self, docx: str) -> Path:
+        """El Word que reemplazaría una carga de ``docx`` (el del proyecto con ese código)."""
+
+        return WorkspacePaths.for_name(self.root, Path(docx).stem).docx
+
+    def target_word_state(self, docx: str, timeout: float = 4) -> dict[str, Any]:
+        """Antes de volver a cargar un Word: si el del proyecto que se reemplaza está abierto en Word."""
+
+        target = self._target_docx(docx)
+        if not target.exists():
+            return {"open": False, "unsaved": False, "name": target.name}
+        try:
+            state = self._word().state(target, timeout=timeout)
+        except Exception:                           # sin Word o sin respuesta: la carga avisará si falla
+            state = {"open": None, "unsaved": None}
+        return dict(state, name=target.name)
+
+    def close_target_word(self, docx: str, save: bool = False) -> dict[str, Any]:
+        target = self._target_docx(docx)
+        return self._in_word(lambda: self._word().close(target, save=save))
+
     def word_save(self) -> dict[str, Any]:
         return self._in_word(lambda: self._word().save(self._docx()))
 
@@ -609,6 +832,12 @@ class Workbench:
         text, skip = search_target(docx, origin)
         return self._in_word(lambda: self._word().go_to(docx, origin, text, skip))
 
+    def word_dock(self, panel_hwnd: int, wait: float = 0) -> dict[str, Any]:
+        """Word a la izquierda de la ventana del compilador (si el Word del proyecto está abierto)."""
+
+        docx = self._docx()
+        return self._in_word(lambda: self._word().dock(docx, panel_hwnd, wait))
+
     def marker_palette(self) -> dict[str, Any]:
         """Los marcadores del modo del proyecto y las columnas de cada consulta (de la última validación)."""
 
@@ -616,7 +845,13 @@ class Workbench:
         mode = "layout" if is_layout_project(project.report) else "simple"
         if self._definition is None:
             self.validate(project)
-        return {"project": project.id, "mode": mode, "catalog": marker_catalog(mode),
+        # Los sinónimos viejos (KEEP_BOTTOM) se aceptan pero no se ofrecen; AUTO solo sirve con el modelo de Reports.
+        model = _has_reports_model(project.report)
+        catalog = [spec for spec in marker_catalog(mode)
+                   if not spec.get("hidden") and (spec["kind"] != "AUTO" or model)]
+        for spec in catalog:
+            spec["insert_pair"] = _pairable(spec)
+        return {"project": project.id, "mode": mode, "catalog": catalog,
                 "queries": self._query_columns(), "stale": self._definition is None}
 
     def _query_columns(self) -> dict[str, list[str]]:
@@ -654,10 +889,30 @@ class Workbench:
         except ValueError as exc:
             raise ServiceError(str(exc)) from exc
 
-    def word_insert_marker(self, kind: str, query: str = "", column: str = "", mask: str = "") -> dict[str, Any]:
+    def word_insert_marker(self, kind: str, query: str = "", column: str = "", mask: str = "",
+                           force: bool = False) -> dict[str, Any]:
+        """Inserta el marcador en el cursor de Word; si el cursor está donde el marcador no vale, primero avisa."""
+
         text = self.marker_text(kind, query, column, mask)
         docx = self._docx()
+        spec = spec_for(str(kind).upper())
+        if not force and spec is not None and spec.zones is not None:
+            zone = self._in_word(lambda: self._word().cursor_zone(docx))["zone"]
+            if not _zone_fits(zone, spec.zones):
+                return {"inserted": None, "zone": zone, "warning": (
+                    f"El cursor está en {_CURSOR_TEXT[zone]}, y {{{{{spec.kind}}}}} va en otro lugar. "
+                    + (zone_text(spec) or ""))}
         return self._in_word(lambda: self._word().insert_text(docx, text))
+
+    def word_insert_pair(self, kind: str) -> dict[str, Any]:
+        """Apertura y cierre de una región de párrafos ({{KEEP}} … {{KEEP_END}}), con el cursor en el medio."""
+
+        spec = spec_for(str(kind or "").upper())
+        if spec is None or not _pairable(spec.to_dict()):
+            raise ServiceError(f"{kind} no tiene un par que se inserte en párrafos.")
+        closing = spec_for(spec.pair)
+        docx = self._docx()
+        return self._in_word(lambda: self._word().insert_pair(docx, spec.example, closing.example))
 
     def block_document(self, query: str, group: str = "", totals: bool = False) -> Path:
         """Arma con studio el Word de una tabla de datos (títulos, grupo, detalle y totales) en un temporal."""
@@ -704,6 +959,37 @@ class Workbench:
 
     def open_folder(self, opener: Callable[[str], Any] | None = None) -> None:
         (opener or os.startfile)(str(self._require().folder))
+
+
+# Zonas del catálogo según dónde puede estar el cursor de Word.
+_CURSOR_ZONES = {"page": {"page"}, "body": {"body"},
+                 "table": {"cell", "data-header", "data-body", "data-group", "data-footer", "group-bottom"}}
+_CURSOR_TEXT = {"page": "el encabezado o el pie de Word", "body": "un párrafo del cuerpo", "table": "una tabla"}
+
+
+def _zone_fits(zone: str, zones: frozenset[str]) -> bool:
+    return bool(_CURSOR_ZONES.get(zone, set()) & set(zones))
+
+
+def _pairable(spec: dict[str, Any]) -> bool:
+    """Pares que se insertan como párrafos (KEEP, COLUMNS); GROUP/GROUP_END van en filas distintas de una tabla."""
+
+    return bool(spec.get("pair")) and not spec.get("row_directive")
+
+
+def _local_objects(report: Path) -> list[str]:
+    try:
+        raw = json.loads(Path(report).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return []
+    return [str(name).upper() for name in raw.get("local_objects") or []] if isinstance(raw, dict) else []
+
+
+def _has_reports_model(report: Path) -> bool:
+    try:
+        return bool(json.loads(Path(report).read_text(encoding="utf-8")).get("reports_model"))
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 def _relative_to(base: Path, path: Path) -> str:

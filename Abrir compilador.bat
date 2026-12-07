@@ -44,7 +44,17 @@ exit /b 1
 
 :failed
 echo.
-echo No se pudo preparar el entorno (.venv). Revise la conexion a Internet
-echo o instale manualmente: python -m pip install -r requirements.txt
+if exist "vendor\wheels\" (
+    echo No se pudieron instalar las dependencias desde vendor\wheels.
+    echo Prepare vendor\wheels con la misma version de Python que este equipo:
+    "%VENV_PY%" -c "import sys; print('  Python de este equipo:', sys.version.split()[0])"
+    if exist "vendor\wheels\PYTHON_VERSION.txt" (
+        <nul set /p "=  Python con que se prepararon: "
+        type "vendor\wheels\PYTHON_VERSION.txt"
+    )
+) else (
+    echo No se pudieron descargar las dependencias. Sin Internet, prepare vendor\wheels
+    echo con tools\preparar_dependencias.bat en un equipo con conexion y copie esa carpeta.
+)
 pause
 exit /b 1

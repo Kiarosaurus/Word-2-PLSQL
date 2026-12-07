@@ -139,7 +139,7 @@ def test_style_survives_compilation_and_preview(tmp_path):
     viewed = preview_project(project, tmp_path / "border.html")
     assert viewed["valid"], viewed
     html = (tmp_path / "border.html").read_text(encoding="utf-8")
-    assert 'border-bottom:1.5pt dotted #123ABC' in html
+    assert 'border-top:1.5pt dotted #123ABC' in html       # el borde inferior es una línea horizontal
     assert 'border-left:1.5pt double #123ABC' in html
 
 

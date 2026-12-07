@@ -1,6 +1,8 @@
 @echo off
 rem Descarga y prepara en vendor\wheels las dependencias del compilador
-rem (python-docx, pywebview y las suyas) para instalarlo en equipos sin conexion.
+rem (las de requirements.txt: python-docx, pywebview, sqlfluff, pywin32 y las suyas)
+rem para instalarlo en equipos sin conexion. Anota en vendor\wheels\PYTHON_VERSION.txt
+rem la version de Python usada: las ruedas solo sirven para esa version.
 rem Ejecutelo una vez en un equipo con Internet y con la misma version de Python
 rem (3.12 o superior, 64 bits) que tendran los demas; luego copie la carpeta del
 rem compilador completa, con vendor\wheels. «Abrir compilador.bat» la usa sola.
@@ -27,6 +29,8 @@ if errorlevel 1 (
     pause
     exit /b 1
 )
+%BASE_PY% -c "import platform, struct; print(platform.python_version(), str(struct.calcsize('P') * 8) + ' bits')" > vendor\wheels\PYTHON_VERSION.txt
 echo.
-echo Listo: dependencias en vendor\wheels.
+echo Listo: dependencias en vendor\wheels para Python
+type vendor\wheels\PYTHON_VERSION.txt
 pause

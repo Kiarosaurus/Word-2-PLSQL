@@ -87,6 +87,8 @@ El papel de salida es A4. La orientación pública puede ser `AUTO`, `PORTRAIT` 
 
 ### 4.2 Excluido
 
+Lo siguiente aplica al **modo simple**. El modo layout (sección 15 y Manual de uso, sección 13) admite varias tablas, celdas combinadas, grupos y varias consultas enlazadas.
+
 - Conversión fiel de DOCX a PDF.
 - Word o LibreOffice automatizado en servidor.
 - Imágenes, logotipos, gráficos, formas y WordArt. En el modo layout se admiten imágenes, pero solo como lugar de un archivo de Static Application Files de APEX (Manual de uso, sección 13.9).
@@ -225,7 +227,7 @@ PDF es el formato visual principal. Algunos atributos de página o estilo no tie
 - Conservar el último resultado válido; la compilación fallida no lo sustituye.
 - Distribuir juntos el compilador y el package de una misma entrega.
 
-Generar un package distinto por plantilla no se recomienda: duplicaría seguridad, validaciones y correcciones, y elevaría el costo operativo.
+En el modo simple se instala un solo package común: un package distinto por plantilla duplicaría seguridad, validaciones y correcciones. En el modo layout, cada reporte tiene su package `RPT_<CÓDIGO>`, que usa los motores comunes `RPT_PDF` y `RPT_LAYOUT`.
 
 ## 12. Verificación realizada y pendiente
 

@@ -101,6 +101,8 @@ class Api:
     def _reviewed(self, outcome: object) -> None:
         if isinstance(outcome, BaseException):
             log.error("Fallo al revisar el SQL: %r", outcome)
+            self._send({"type": "review-failed", "project": self._project_id(),
+                        "message": f"No se pudo revisar el SQL ({outcome}). Detalle en {LOG_PATH}."})
             return
         self._send({"type": "reviewed", "result": outcome, "project": outcome.get("project")})
 
@@ -196,9 +198,68 @@ class Api:
         return {"queued": True}
 
     @_guard
-    def compile(self) -> dict[str, Any]:
+    def sync_project(self) -> dict[str, Any]:
         with self._busy:
-            compiled = self._workbench.compile()
+            result = self._workbench.sync_project()
+        self._validation.request()
+        return result
+
+    # ------------------------------------------------------------ administrar
+    @_guard
+    def page_items(self) -> dict[str, Any]:
+        return self._workbench.page_items()
+
+    @_guard
+    def change_items(self, page: str = "", renames: dict[str, str] | None = None, close_word: bool = False,
+                     save_word: bool = False) -> dict[str, Any]:
+        self._unwatch()                                     # la carpeta puede cambiar de nombre
+        try:
+            with self._busy:
+                result = self._workbench.change_items(page, renames, close_word=bool(close_word),
+                                                      save_word=bool(save_word))
+        finally:
+            self._watch()
+        self._validation.request()
+        return result
+
+    @_guard
+    def sources(self) -> dict[str, Any]:
+        return self._workbench.sources()
+
+    @_guard
+    def set_sources(self, kind: str, names: list[str] | None = None, schema: str = "", link: str = "",
+                    action: str = "set", prefix: str = "auto") -> dict[str, Any]:
+        with self._busy:
+            result = self._workbench.set_sources(kind, names, schema, link, action, prefix)
+        self._validation.request()
+        return result
+
+    @_guard
+    def set_local_objects(self, add: list[str] | None = None, remove: list[str] | None = None) -> dict[str, Any]:
+        with self._busy:
+            result = self._workbench.set_local_objects(add, remove)
+        self._validation.request()
+        return result
+
+    @_guard
+    def apex_guide(self) -> dict[str, Any]:
+        return {"text": self._workbench.apex_guide()}
+
+    @_guard
+    def fixes(self) -> dict[str, Any]:
+        return {"fixes": self._workbench.fixes()}
+
+    @_guard
+    def apply_fixes(self, close_word: bool = False, save_word: bool = False) -> dict[str, Any]:
+        with self._busy:
+            result = self._workbench.apply_fixes(close_word=bool(close_word), save_word=bool(save_word))
+        self._validation.request()
+        return result
+
+    @_guard
+    def compile(self, accept_sql: bool = False) -> dict[str, Any]:
+        with self._busy:
+            compiled = self._workbench.compile(bool(accept_sql))
         self._review.request()
         return compiled
 
@@ -212,6 +273,15 @@ class Api:
     @_guard
     def word_go(self, origin: dict[str, Any]) -> dict[str, Any]:
         return self._workbench.word_go(origin)
+
+    @_guard
+    def word_dock(self, wait: float = 0) -> dict[str, Any]:
+        """Pone el Word a la izquierda de esta ventana; ``wait``: segundos para que Word termine de abrir."""
+
+        hwnd = _panel_hwnd()
+        if hwnd is None:
+            return {"docked": False}
+        return self._workbench.word_dock(hwnd, min(max(float(wait or 0), 0), 30))
 
     @_guard
     def word_state(self) -> dict[str, Any]:
@@ -248,8 +318,13 @@ class Api:
         return self._workbench.marker_palette()
 
     @_guard
-    def word_marker(self, kind: str, query: str = "", column: str = "", mask: str = "") -> dict[str, Any]:
-        return self._workbench.word_insert_marker(kind, query, column, mask)
+    def word_marker(self, kind: str, query: str = "", column: str = "", mask: str = "",
+                    force: bool = False) -> dict[str, Any]:
+        return self._workbench.word_insert_marker(kind, query, column, mask, force=bool(force))
+
+    @_guard
+    def word_pair(self, kind: str) -> dict[str, Any]:
+        return self._workbench.word_insert_pair(kind)
 
     @_guard
     def marker_text(self, kind: str, query: str = "", column: str = "", mask: str = "") -> dict[str, Any]:
@@ -294,8 +369,10 @@ class Api:
             return
         try:
             window.load_html(self._workbench.preview(self._preview_mode)["html"])
-        except Exception:  # pragma: no cover - ventana cerrándose o proyecto con errores
+        except ServiceError:  # pragma: no cover - proyecto con errores: queda la vista anterior
             log.debug("No se pudo actualizar la vista previa", exc_info=True)
+        except Exception:  # pragma: no cover - ventana cerrándose u error inesperado
+            log.warning("No se pudo actualizar la vista previa", exc_info=True)
 
     def _close_preview(self) -> None:
         window, self._preview_window = self._preview_window, None
@@ -390,11 +467,20 @@ class Api:
         return {"path": path, "name": Path(path).name if path else None}
 
     @_guard
+    def target_word_state(self, path: str) -> dict[str, Any]:
+        return self._workbench.target_word_state(path)
+
+    @_guard
+    def close_target_word(self, path: str, save: bool = False) -> dict[str, Any]:
+        return self._workbench.close_target_word(path, bool(save))
+
+    @_guard
     def new_from_docx(self, path: str, page: str = "", replace: bool = False,
-                      description: str | None = None) -> dict[str, Any]:
+                      description: str | None = None, reports: str | None = None) -> dict[str, Any]:
         self._unwatch()                                     # la carpeta puede cambiar de nombre
         with self._busy:
-            created = self._workbench.new_from_docx(path, page, replace=replace, description=description)
+            created = self._workbench.new_from_docx(path, page, replace=replace, description=description,
+                                                    reports=reports or None)
         if created.get("created") or self._workbench.current is not None:
             self._watch()
         return created
@@ -430,6 +516,28 @@ class Api:
                           "from corporate_report_compiler.gui import main; raise SystemExit(main())"],
                          env=environment, cwd=str(source.parent))
         return {}
+
+
+def _panel_hwnd() -> int | None:
+    """La ventana principal del compilador (de este proceso, con su título)."""
+
+    if sys.platform != "win32":
+        return None
+    try:
+        import win32gui
+        import win32process
+    except ImportError:  # pragma: no cover - sin pywin32
+        return None
+    found: list[int] = []
+
+    def visit(hwnd: int, _extra: Any) -> bool:
+        if win32gui.IsWindowVisible(hwnd) and win32gui.GetWindowText(hwnd) == TITLE \
+                and win32process.GetWindowThreadProcessId(hwnd)[1] == os.getpid():
+            found.append(hwnd)
+        return True
+
+    win32gui.EnumWindows(visit, None)
+    return found[0] if found else None
 
 
 def _work_area() -> tuple[int, int, int, int] | None:
@@ -474,6 +582,23 @@ def main(argv: list[str] | None = None) -> int:
     window.events.closing += api._closing
     window.events.closed += api._unwatch
     window.events.closed += api._close_preview          # sin la ventana principal, la vista previa se cierra
-    webview.start(gui="edgechromium", debug="--debug" in (argv if argv is not None else sys.argv[1:]),
-                  private_mode=False, storage_path=str(Path(tempfile.gettempdir()) / "compilador-reportes-webview"))
+    try:
+        webview.start(gui="edgechromium", debug="--debug" in (argv if argv is not None else sys.argv[1:]),
+                      private_mode=False, storage_path=str(Path(tempfile.gettempdir()) / "compilador-reportes-webview"))
+    except Exception as exc:  # pragma: no cover - depende del equipo (WebView2 ausente o dañado)
+        # Con pythonw no hay consola: sin este aviso la ventana simplemente no aparece.
+        log.exception("No se pudo abrir la ventana")
+        _show_error(f"No se pudo abrir la ventana ({exc}).\n\n¿Está instalado Microsoft Edge WebView2 Runtime? "
+                    f"Mientras tanto puede usar la ventana clásica.\n\nDetalle en {LOG_PATH}.")
+        return 1
     return 0
+
+
+def _show_error(message: str) -> None:
+    """Cuadro de mensaje de Windows (funciona sin consola y sin la ventana web)."""
+
+    try:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, message, TITLE, 0x10)
+    except Exception:  # pragma: no cover - fuera de Windows
+        print(message, file=sys.stderr)

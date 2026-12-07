@@ -1,7 +1,7 @@
 """Abre la interfaz gráfica del compilador sin instalar el paquete.
 
-Lo usa «Abrir compilador.bat» (y el acceso directo de la carpeta raíz). Solo
-requiere Python 3.12+ con python-docx, que el .bat prepara en .venv.
+Es la ventana clásica (Tkinter). «Abrir compilador.bat» abre la ventana de trabajo
+(launch_app.pyw); esta se abre a mano con el Python de .venv, que el .bat prepara.
 """
 
 from pathlib import Path

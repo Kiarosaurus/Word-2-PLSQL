@@ -4,6 +4,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Iterator, Literal
 
+from .diagnostic_codes import default_action
+
 
 Severity = Literal["ERROR", "WARNING"]
 
@@ -27,10 +29,42 @@ class Diagnostic:
         return {key: value for key, value in values.items() if value is not None}
 
 
+def _suggestion(code: str, own: str | None) -> str | None:
+    """La sugerencia propia del emisor; si no trae, la acción por defecto del registro de códigos."""
+
+    return own if own is not None else default_action(code)
+
+
+_PARTS = {"header": 0, "body": 1, "footer": 2}
+
+
+def _reading_order(item: Diagnostic) -> tuple:
+    """Errores antes que advertencias; dentro de cada grupo, en el orden en que se leen en el Word.
+
+    Los diagnósticos sin lugar en el Word (proyecto, SQL) van después, ordenados por código.
+    """
+
+    origin = item.origin or {}
+    placed = origin.get("part") in _PARTS
+    # Una fila o tabla sin párrafo propio queda después de los párrafos de su parte.
+    position = tuple(origin.get(key) if isinstance(origin.get(key), int) else 10**9
+                     for key in ("paragraph", "table", "row", "column")) if placed else (0, 0, 0, 0)
+    return (
+        0 if item.severity == "ERROR" else 1,
+        0 if placed else 1,
+        _PARTS.get(origin.get("part"), 3),
+        *position,
+        item.code,
+        item.location or "",
+        item.message,
+    )
+
+
 class Diagnostics:
     def __init__(self, *, strict: bool = True) -> None:
         self.strict = strict
         self._items: list[Diagnostic] = []
+        self._seen: set[Diagnostic] = set()
         # Problemas de marcadores del Word con su párrafo exacto (copia de revisión).
         self.marker_issues: list[dict] = []
         # Lugar del Word que se está leyendo: lo recibe cada diagnóstico que no indique el suyo.
@@ -72,7 +106,8 @@ class Diagnostics:
         suggestion: str | None = None,
         origin: dict[str, Any] | None = None,
     ) -> None:
-        self._items.append(Diagnostic(code, "ERROR", message, location, suggestion, origin or self.origin))
+        self._add(Diagnostic(code, "ERROR", message, location, _suggestion(code, suggestion),
+                             origin or self.origin))
 
     def warning(
         self,
@@ -85,23 +120,24 @@ class Diagnostics:
         origin: dict[str, Any] | None = None,
     ) -> None:
         severity: Severity = "ERROR" if strict_error and self.strict else "WARNING"
-        self._items.append(Diagnostic(code, severity, message, location, suggestion, origin or self.origin))
+        self._add(Diagnostic(code, severity, message, location, _suggestion(code, suggestion),
+                             origin or self.origin))
+
+    def _add(self, item: Diagnostic) -> None:
+        # El mismo problema en el mismo lugar se informa una vez (un marcador partido en varios
+        # fragmentos del Word, una fila leída dos veces).
+        if item not in self._seen:
+            self._seen.add(item)
+            self._items.append(item)
 
     def extend(self, values: Iterable[Diagnostic]) -> None:
-        self._items.extend(values)
+        for value in values:
+            self._add(value)
 
     def to_dict(self, *, origins: bool = False) -> dict[str, object]:
         """``origins``: incluye el lugar exacto en el Word de cada diagnóstico (para la interfaz)."""
 
-        ordered = sorted(
-            self._items,
-            key=lambda item: (
-                0 if item.severity == "ERROR" else 1,
-                item.code,
-                item.location or "",
-                item.message,
-            ),
-        )
+        ordered = sorted(self._items, key=_reading_order)
         return {
             "valid": not self.has_errors,
             "errors": self.error_count,

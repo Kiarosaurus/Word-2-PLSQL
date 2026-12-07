@@ -44,7 +44,7 @@ Usuario: {{APP_USER}} | Fecha: {{GENERATED_AT}}   <- pie de página de Word
 ```flujo
 # Figura 1. Del Word a la descarga en APEX
 Informática | Diseñar la plantilla Word | título, tabla de dos filas y pie con marcadores {{...}}
-Compilador | Nuevo proyecto desde DOCX | copia el Word a proyectos\<nombre>\ y crea automáticamente generado\<nombre>.sql y .report.json
+Compilador | Nuevo desde Word | copia el Word a proyectos\<nombre>\ y crea automáticamente generado\<nombre>.sql y .report.json
 Informática | Ajustar SQL y proyecto | tablas reales, filtros y anchos; editables a mano en cualquier momento
 Compilador | Validar | revisa DOCX, SQL y proyecto sin escribir archivos
 ? Compilador | ¿Sin errores? | No: corregir según el código de diagnóstico y validar otra vez
@@ -72,7 +72,7 @@ Validar el ejemplo sin escribir artefactos:
 
 ```
 # Revisa DOCX + SQL + proyecto; no escribe nada en disco
-apex-report-compiler validate `
+apex-report-compiler validar `
   --project .\proyectos\demo\entidades\generado\entidades.report.json
 ```
 
@@ -80,22 +80,22 @@ Compilarlo:
 
 ```
 # apex_process.sql -> proyectos\demo\entidades\ ; template.json y validation.json -> generado\
-apex-report-compiler compile `
+apex-report-compiler compilar `
   --project .\proyectos\demo\entidades\generado\entidades.report.json
 ```
 
-Cargar un Word propio (se copia a `proyectos\<nombre>\`):
+Cargar un Word propio (se copia a `proyectos\P<página> - <código> - <descripción>\`):
 
 ```
-# Crea proyectos\ventas\ventas.docx y proyectos\ventas\generado\ventas.sql/.report.json
-apex-report-compiler new --docx C:\Descargas\ventas.docx --page 42
+# Crea proyectos\P42 - ventas\ventas.docx y generado\ (con --descripcion "…" la carpeta suma la descripción)
+apex-report-compiler proyecto crear --word C:\Descargas\ventas.docx --pagina 42
 ```
 
 Interfaz gráfica:
 
 ```
-# Abre la ventana «Compilador de reportes APEX»
-apex-report-compiler-gui
+apex-report-compiler-app   # ventana de trabajo, junto a Word (la habitual)
+apex-report-compiler-gui   # ventana clásica
 ```
 
 La interfaz puede crear un proyecto inicial desde un DOCX en `proyectos\<nombre>\` (Page Items `PXX_` mapeados a los marcadores del Word) y, al compilar, muestra exactamente qué archivo subir a APEX, dónde pegarlo y qué Page Items crear.
@@ -144,7 +144,7 @@ El proceso generado llama a la operación pública `PKG_CORPORATE_REPORTS.DOWNLO
 - `docs/TEMPLATE_QA.docx`: control de calidad de las plantillas de referencia.
 - `docs/RELEASE_REVIEW.docx`: evidencia y veredicto de la revisión de liberación.
 - `sql/README.docx`: qué contiene `sql/` (los motores comunes de cada modo), instalación y seguridad.
-- `proyectos/`: una carpeta por reporte, con el mismo nombre que su DOCX. Junto al DOCX queda `apex_process.sql` (lo que se pega en APEX); el material de trabajo va en `generado/`. Volver a cargar un DOCX con el mismo nombre reemplaza solo esos archivos y antes guarda una versión del proyecto en `.versiones/` (hasta 3, locales; `apex-report-compiler versiones`); nada más se borra.
+- `proyectos/`: una carpeta por reporte, llamada `P<página> - <código> - <descripción>` (el código es el nombre del Word). Junto al DOCX queda `apex_process.sql` (lo que se pega en APEX); el material de trabajo va en `generado/`. Volver a cargar un DOCX con el mismo nombre reemplaza solo esos archivos y antes guarda una versión del proyecto en `.versiones/` (hasta 3, locales; `apex-report-compiler versiones`); nada más se borra.
 - `proyectos/demo/`: proyectos de demostración ejecutables, uno por modo: `entidades` (modo simple, página 70) y `estado_cuenta` (modo layout, página 71). Su guía es `proyectos/demo/README.docx`.
 - `templates/`: plantillas Word de referencia, vertical y horizontal.
 - `tools/doc_sources/`: fuentes de esta documentación; `python tools\build_documentation.py` regenera todos los Word.

@@ -61,7 +61,7 @@ class ApexGuideTests(unittest.TestCase):
         lines = text.splitlines()
         self.assertTrue(lines[0].startswith("ERROR "))
         self.assertNotIn("No válido", text)
-        self.assertNotIn("Copiar código APEX", text)
+        self.assertNotIn("Copiar el proceso APEX", text)
         self.assertNotIn("WARNING", text)
         # Todo lo que no es separador entre errores va en negrita.
         self.assertEqual(set(bold_lines(text)), {n for n, line in enumerate(lines, 1) if line.strip()})

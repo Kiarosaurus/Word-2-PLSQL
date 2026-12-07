@@ -35,6 +35,7 @@ from typing import Any
 
 from . import __version__
 from .diagnostics import Diagnostics
+from .messages import explain_oserror
 from .emitter import COMPILER_NAME, canonical_json, oracle_expression, write_text
 from .layout_reader import LayoutTemplate, read_layout_template
 from .reports_convert import ReportsPlan, plan_conversion, with_break_order
@@ -42,19 +43,25 @@ from .reports_model import load_reports_model, reports_xml
 from .project import (
     ITEM_PATTERN,
     RESERVED_BIND_NAMES,
+    SKELETON_HINT,
     _load_json,
     _safe_relative_file,
     project_root,
     read_sql,
+    skeleton_sql,
 )
 
 
 LAYOUT_SCHEMA = "corporate-layout-project/1.0"
+# Lo que el Word pide y el proyecto no tiene: lo agrega update_docx con el mismo Word.
+SYNC_HINT = ("Agréguelo con «Agregar al proyecto lo que pide el Word» en la ventana, o con "
+             "apex-report-compiler sincronizar --project …: crea {what} y antes guarda una versión.")
 IDENT = re.compile(r"^[A-Z][A-Z0-9_$#]{0,29}$")
 PARAMETER_TYPES = {"VARCHAR2", "NUMBER", "DATE"}
 _MISSING = object()
 ALLOWED_KEYS = {"schema", "report_id", "template", "title", "file_name", "package", "parameters", "queries", "constants", "visibility", "show_empty_tables",
-                "reports_model", "reports_code", "disposition", "bottom_anchor", "local_objects"}
+                "reports_model", "reports_code", "disposition", "bottom_anchor", "local_objects",
+                "explicit"}
 # Cómo entrega APEX el PDF: attachment = se descarga con su nombre; inline = se abre en el navegador
 # (Chrome guarda entonces «wwv_flow.accept» en vez del nombre, porque la página vino de un submit);
 # viewer = se abre en una pestaña desde RPT_VISOR (ORDS), con su nombre, y se borra al cerrarla.
@@ -106,6 +113,9 @@ def load_layout_project(path: Path, diagnostics: Diagnostics) -> tuple[LayoutPro
         return None, None
     for key in sorted(set(raw) - ALLOWED_KEYS):
         diagnostics.error("LAYOUT-PROJECT-002", f"Propiedad desconocida: {key}.")
+    if "explicit" in raw and not isinstance(raw["explicit"], bool):
+        diagnostics.error("LAYOUT-PROJECT-071", "'explicit' debe ser true o false.",
+                          suggestion='Con "explicit": true, las filas de tabla deducidas sin marca son errores.')
     root = project_root(path)
     report_id = _ident(raw.get("report_id"), "report_id", diagnostics, "LAYOUT-PROJECT-003")
     template_path = _safe_relative_file(path.parent, raw.get("template"), label="la plantilla",
@@ -241,6 +251,12 @@ def load_layout_project(path: Path, diagnostics: Diagnostics) -> tuple[LayoutPro
             positions = [(columns.index(column) + 1, desc) for column, desc in model.break_order[name]
                          if column in columns]
             sql = with_break_order(sql, positions)
+        if skeleton_sql(sql):
+            diagnostics.warning(
+                "LAYOUT-PROJECT-110",
+                f"{file} todavía es el esqueleto que crea la carga del Word (from tabla_origen): el package "
+                "consultaría una tabla que no existe.",
+                location=str(file), suggestion=SKELETON_HINT, origin={"file": str(file)})
         queries[name] = {"file": str(file), "path": query_path, "sql": sql, "binds": list(binds)}
         if model is not None and name in model.queries:
             # Reports nombra columnas que el SQL no nombra igual (NRO_SOL1, expresiones sin alias):
@@ -261,13 +277,20 @@ def load_layout_project(path: Path, diagnostics: Diagnostics) -> tuple[LayoutPro
             diagnostics.error("LAYOUT-PROJECT-032", f"La constante {name} usa un nombre reservado o de parámetro.")
         elif name:
             constants[name] = str(value)
+            if str(value).strip().upper() == name:
+                diagnostics.warning(
+                    "LAYOUT-PROJECT-111",
+                    f"La constante {name} vale «{value}», su propio nombre: es el valor provisional que pone la "
+                    "carga del Word y se imprimiría tal cual.",
+                    suggestion=f'Escriba el texto real en "constants" del .report.json: "{name}": "…".')
 
     template = None
     reports_plan = None
     if template_path is not None:
         # Diagnóstico propio: los errores del proyecto no deben ocultar los de la plantilla.
         template_diagnostics = Diagnostics(strict=diagnostics.strict)
-        template = read_layout_template(template_path, template_diagnostics, model)
+        template = read_layout_template(template_path, template_diagnostics, model,
+                                        explicit=raw.get("explicit") is True)
         for item in template_diagnostics.items:
             (diagnostics.error if item.severity == "ERROR" else diagnostics.warning)(
                 item.code, item.message, location=item.location, suggestion=item.suggestion, origin=item.origin)
@@ -388,13 +411,19 @@ def load_layout_project(path: Path, diagnostics: Diagnostics) -> tuple[LayoutPro
         needed = reports_plan.queries if reports_plan is not None else set()
         for query in sorted(template.queries):
             if query not in queries:
-                diagnostics.error("LAYOUT-PROJECT-040", f"La plantilla usa la consulta {query}, que no está en 'queries'.")
+                origin, location = template.places.get(f"QUERY:{query}", (None, None))
+                diagnostics.error("LAYOUT-PROJECT-040", f"La plantilla usa la consulta {query}, que no está en 'queries'.",
+                                  location=location, origin=origin,
+                                  suggestion=SYNC_HINT.format(what=f"q_{query.lower()}.sql"))
         for query in sorted(set(queries) - set(template.queries) - needed):
             diagnostics.warning("LAYOUT-PROJECT-041", f"La consulta {query} no se usa en la plantilla.")
         for name in sorted(template.fields - parameter_names - set(constants)):
+            origin, location = template.places.get(f"FIELD:{name}", (None, None))
             diagnostics.error(
                 "LAYOUT-PROJECT-042",
                 f"{{{{FIELD:{name}}}}} no es un parámetro ni una constante; use FIELD:CONSULTA.COLUMNA para datos.",
+                location=location, origin=origin,
+                suggestion=SYNC_HINT.format(what=f"la constante {name}") + " Después escriba su texto en \"constants\".",
             )
         text_parameters = {p["name"] for p in parameters if p["type"] == "VARCHAR2"}
         for _section, _index, conditions in _conditional_rows(template.layout):
@@ -546,8 +575,10 @@ def _check_db_links(raw: dict[str, Any], queries: dict[str, Any], model: Any, pl
             f"{what} {problem.name} se usa sin DB link («{problem.text}»), pero el reporte usa {shown}. "
             "En APEX se buscaría en el esquema local.",
             location=problem.label,
-            suggestion=(f"En «Administrar items y tablas» asígnele {shown}. Si es un objeto local a propósito, "
-                        f"agregue \"{problem.name}\" a 'local_objects' en el .report.json."),
+            suggestion=(f"Asígnele {shown} en la pestaña Proyecto de la ventana (Tablas y funciones) o con "
+                        f"«origenes {'tablas' if problem.kind == 'table' else 'funciones'}». Si es un objeto local "
+                        f"a propósito, agréguelo a los objetos locales (botón de esta tarjeta, o «origenes locales "
+                        f"--agregar {problem.name}»)."),
         )
 
 
@@ -952,22 +983,31 @@ def _viewer_process(definition: dict[str, Any], arguments: list[str]) -> str:
 
 
 # ------------------------------------------------------------------ compilación
-def validate_layout_project(project_path: Path, *, strict: bool = True):
+def validate_layout_project(project_path: Path, *, strict: bool = True, check_sql: bool = True,
+                            accept_sql: bool = False):
+    """``check_sql``: revisa además la coherencia del SQL con el Word (SQL-REV-010/011 bloquean,
+    salvo ``accept_sql``: la persona decidió compilar de todos modos)."""
+
     from .compiler import CompilationResult
 
     path = Path(project_path).expanduser().resolve()
     diagnostics = Diagnostics(strict=strict)
     project, template = load_layout_project(path, diagnostics)
     definition = build_layout_definition(project, template) if project and template and not diagnostics.has_errors else None
+    if definition is not None and check_sql:
+        from .sql_review import report_coherence
+        report_coherence(path, definition, diagnostics, accept=accept_sql)
+        if diagnostics.has_errors:
+            definition = None
     return CompilationResult(project_path=path, diagnostics=diagnostics, definition=definition, kind="layout",
                              source_map=template.source_map if definition is not None else None)
 
 
 def compile_layout_project(project_path: Path, output_directory: Path, *, strict: bool = True,
-                           process_directory: Path | None = None):
+                           process_directory: Path | None = None, accept_sql: bool = False):
     from .compiler import _commit_artifacts
 
-    result = validate_layout_project(project_path, strict=strict)
+    result = validate_layout_project(project_path, strict=strict, accept_sql=accept_sql)
     if not result.valid:
         return result
     definition = result.definition
@@ -993,7 +1033,7 @@ def compile_layout_project(project_path: Path, output_directory: Path, *, strict
         artifacts = _commit_artifacts(staged, output, destinations)
         return replace(result, artifacts=artifacts)
     except OSError as exc:
-        result.diagnostics.error("IO-002", f"No se pudieron escribir los artefactos: {exc}", location=str(output))
+        result.diagnostics.error("IO-002", f"No se pudieron escribir los artefactos. {explain_oserror(exc)}", location=str(output))
         return replace(result, definition=None, artifacts=())
     finally:
         shutil.rmtree(staging, ignore_errors=True)

@@ -649,6 +649,6 @@ def format_skeleton(skeleton: ProjectSkeleton, files: tuple[Path, ...], page: st
         "   para LOV, haga JOIN y devuelva el display value con el alias del DOCX.",
         "2. Elimine los filtros y bindings que no necesite (deben coincidir 1 a 1).",
         "3. Ajuste título, file_name y column_widths en el .report.json.",
-        "4. Pulse Validar y luego Compilar.",
+        "4. Valide y luego compile.",
     ]
     return "\n".join(lines)

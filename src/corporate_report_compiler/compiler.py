@@ -9,10 +9,11 @@ import tempfile
 from typing import Any
 
 from .diagnostics import Diagnostics
+from .messages import explain_oserror
 from .docx_reader import read_template
 from .emitter import build_definition, emit_artifacts
 from .model import ProjectModel, TemplateModel
-from .project import load_project, locate_project_inputs, read_sql
+from .project import SKELETON_HINT, load_project, locate_project_inputs, read_sql, skeleton_sql
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,13 +57,20 @@ def validate_project(
     project_path: str | Path,
     *,
     strict: bool = True,
+    check_sql: bool = True,
+    accept_sql: bool = False,
 ) -> CompilationResult:
-    """Valida un proyecto completo sin crear ni modificar archivos de salida."""
+    """Valida un proyecto completo sin crear ni modificar archivos de salida.
+
+    ``check_sql``: en el modo layout revisa además la coherencia del SQL con el Word; sus errores
+    (columna inexistente o desplazada) bloquean salvo ``accept_sql`` (compilar de todos modos).
+    """
 
     from .layout_compiler import is_layout_project, validate_layout_project
 
     if is_layout_project(Path(project_path).expanduser()):
-        return validate_layout_project(Path(project_path), strict=strict)
+        return validate_layout_project(Path(project_path), strict=strict, check_sql=check_sql,
+                                       accept_sql=accept_sql)
     path = Path(project_path).expanduser().resolve()
     diagnostics = Diagnostics(strict=strict)
     _raw, template_path, query_path = locate_project_inputs(path, diagnostics)
@@ -77,6 +85,12 @@ def validate_project(
         template = read_template(template_path, diagnostics)
     if query_path is not None:
         sql, sql_binds = read_sql(query_path, diagnostics)
+        if skeleton_sql(sql):
+            diagnostics.warning(
+                "PROJECT-110",
+                f"{query_path.name} todavía es el esqueleto que crea la carga del Word (from tabla_origen): "
+                "el package consultaría una tabla que no existe.",
+                location=str(query_path), suggestion=SKELETON_HINT)
 
     project: ProjectModel | None = None
     definition: dict[str, Any] | None = None
@@ -198,6 +212,7 @@ def compile_project(
     *,
     strict: bool = True,
     process_directory: str | Path | None = None,
+    accept_sql: bool = False,
 ) -> CompilationResult:
     """Valida y compila atómicamente un proyecto.
 
@@ -218,6 +233,7 @@ def compile_project(
             Path(output_directory),
             strict=strict,
             process_directory=Path(process_directory) if process_directory is not None else None,
+            accept_sql=accept_sql,
         )
     result = validate_project(project_path, strict=strict)
     if not result.valid:
@@ -278,7 +294,7 @@ def compile_project(
     except OSError as exc:
         result.diagnostics.error(
             "IO-002",
-            f"No se pudieron escribir los artefactos: {exc}",
+            f"No se pudieron escribir los artefactos. {explain_oserror(exc)}",
             location=str(output),
         )
         return replace(result, definition=None, artifacts=())

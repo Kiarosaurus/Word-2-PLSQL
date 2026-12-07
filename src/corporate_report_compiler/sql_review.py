@@ -559,11 +559,22 @@ def review_text(text: str, relative: str, expected: QueryExpectation | None = No
 def review_project(report: Path) -> list[tuple[str, list[SqlIssue]]]:
     """Revisión de todos los SQL editables de un proyecto: (ruta en generado/, observaciones)."""
 
+    return review_project_coherence(report)[0]
+
+
+def review_project_coherence(report: Path) -> tuple[list[tuple[str, list[SqlIssue]]], bool]:
+    """Como ``review_project``, y además si se pudo revisar la coherencia con el Word.
+
+    La coherencia sale de la validación del proyecto: si la plantilla tiene errores no hay
+    definición y solo se revisa la sintaxis (el segundo valor es False).
+    """
+
     from .compiler import validate_project
     from .versions import user_sql_files
 
     report = Path(report)
-    expected = expectations(validate_project(report, strict=True).definition)
+    definition = validate_project(report, strict=True, check_sql=False).definition
+    expected = expectations(definition)
     found = []
     for sql in user_sql_files(report.parent.parent):
         relative = sql.relative_to(report.parent).as_posix()
@@ -574,4 +585,47 @@ def review_project(report: Path) -> list[tuple[str, list[SqlIssue]]]:
         issues = review_text(content, relative, expected.get(relative))
         if issues:
             found.append((relative, issues))
-    return found
+    return found, definition is not None
+
+
+# ---------------------------------------------------------------- dentro de validate / compile
+# Columna inexistente o desplazada: el reporte falla en APEX con seguridad. Bloquean la compilación
+# salvo que la persona acepte el SQL tal como está (--aceptar-sql, «Compilar de todos modos»).
+BLOCKING = frozenset({"SQL-REV-010", "SQL-REV-011"})
+ACCEPT_HINT = ("Si el SQL es correcto (la revisión no ejecuta la consulta y puede equivocarse), compile de todos "
+               "modos: en la ventana, «Compilar de todos modos»; en la línea de comandos, --aceptar-sql.")
+
+
+def report_coherence(project_path: Path, definition: dict[str, Any] | None, diagnostics: Diagnostics,
+                     *, accept: bool = False) -> None:
+    """Coherencia del SQL con el Word (SQL-REV-010/011/012/020/021) como diagnósticos de la compilación.
+
+    Solo lee el texto de cada consulta: no hay conexión ni base de datos. Sin sqlfluff, o con un SQL
+    que no se puede analizar, no se opina (la revisión de sintaxis lo informa aparte).
+    ``accept``: los errores pasan a advertencias que dicen que se aceptaron.
+    """
+
+    expected = expectations(definition)
+    if not expected:
+        return
+    base = Path(project_path).parent
+    for relative, expectation in expected.items():
+        try:
+            text = (base / relative).read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError):
+            continue
+        info = analyze_select(text)
+        if info is None:
+            continue
+        for issue in check_against_report(info, expectation):
+            location = f"{relative}, línea {issue.line}"
+            origin = {"file": relative, "line": issue.line, "column": issue.column}
+            if issue.severity == ERROR and issue.code in BLOCKING and not accept:
+                suggestion = " ".join(part for part in (issue.suggestion, ACCEPT_HINT) if part)
+                diagnostics.error(issue.code, issue.message, location=location, suggestion=suggestion, origin=origin)
+            elif issue.severity == ERROR:
+                diagnostics.warning(issue.code, issue.message + " Se compiló de todos modos: el error se aceptó.",
+                                    location=location, suggestion=issue.suggestion, origin=origin)
+            else:
+                diagnostics.warning(issue.code, issue.message, location=location, suggestion=issue.suggestion,
+                                    origin=origin)
