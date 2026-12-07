@@ -104,6 +104,17 @@ class ProvisionalValueTests(DemoCopy):
         self.assertEqual(run(["compile", "--project", str(self.folder)])[0], EXIT_OK)
         self.assertFalse(list_versions(self.folder)[0].valid)
 
+    def test_a_constant_no_longer_in_the_word_is_reported_as_leftover_not_as_provisional(self) -> None:
+        # Recargar el Word solo agrega constantes: una que se quitó del Word queda en el proyecto.
+        self.edit(lambda raw: raw["constants"].update(F_3="F_3", F_4="Hora"))
+        code, out, _ = run(["validate", "--json", "--project", str(self.folder)])
+        self.assertEqual(code, EXIT_OK)
+        found = [item for item in json.loads(out)["diagnostics"] if item["code"] == "LAYOUT-PROJECT-112"]
+        self.assertEqual(sorted(item["message"].split()[2] for item in found), ["F_3", "F_4"])
+        self.assertNotIn("LAYOUT-PROJECT-111", codes(out))     # F_3 vale su nombre, pero no se imprime
+        self.assertEqual(run(["compile", "--project", str(self.folder)])[0], EXIT_OK)
+        self.assertTrue(list_versions(self.folder)[0].valid)    # una constante sobrante no invalida la versión
+
     def test_skeleton_query_is_a_warning(self) -> None:
         sql = self.folder / "generado" / "q_caja.sql"
         sql.write_text(sql.read_text(encoding="utf-8").replace("from pruebap_alumno_cuota c", "from tabla_origen c"),

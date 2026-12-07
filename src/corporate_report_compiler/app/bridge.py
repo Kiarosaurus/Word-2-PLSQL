@@ -242,8 +242,24 @@ class Api:
         return result
 
     @_guard
+    def set_disposition(self, value: str) -> dict[str, Any]:
+        with self._busy:
+            result = self._workbench.set_disposition(value)
+        self._validation.request()
+        return result
+
+    @_guard
     def apex_guide(self) -> dict[str, Any]:
         return {"text": self._workbench.apex_guide()}
+
+    @_guard
+    def apex_steps(self) -> dict[str, Any]:
+        return self._workbench.apex_steps()
+
+    @_guard
+    def open_sql_folder(self, which: str) -> dict[str, Any]:
+        self._workbench.open_sql_folder(which)
+        return {}
 
     @_guard
     def fixes(self) -> dict[str, Any]:

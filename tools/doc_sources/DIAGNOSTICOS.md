@@ -67,6 +67,7 @@ Si el código no indica otra cosa: Corrija esa propiedad en el .report.json (el 
 | LAYOUT-PROJECT-071 | 'explicit' no es true o false. | Lo que indica el mensaje. | 13.5.3 |
 | LAYOUT-PROJECT-110 | La consulta sigue siendo el esqueleto que crea la carga del Word. | Pegue el SELECT real y conserve como alias las columnas que usa el Word. | 7 |
 | LAYOUT-PROJECT-111 | Una constante vale su propio nombre (el valor provisional). | Escriba el texto real en 'constants'. | 7 |
+| LAYOUT-PROJECT-112 | Una constante ya no se usa en el Word ni en el código de Reports. | Bórrela de 'constants' en el .report.json. | 7 |
 
 ## LAYOUT-REPORTS: Código y modelo de Oracle Reports
 

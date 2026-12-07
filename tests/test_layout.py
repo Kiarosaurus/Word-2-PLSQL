@@ -1317,6 +1317,9 @@ class LayoutProjectTests(unittest.TestCase):
         self.assertLess(script.index('window.open("", "_blank")'), script.index("apex.server.process("))
         self.assertIn(f'apex.server.process("{name}", {{pageItems: "{items}"}}, {{dataType: "json"}})', script)
         self.assertEqual(code.count("*/"), 1)
+        # Nada después de end;: con un comentario al final APEX agrega un «;» y responde PLS-00103.
+        self.assertTrue(code.rstrip().endswith("end;"))
+        self.assertLess(code.index("*/"), code.index("declare"))
         for guide in (build_paste_instructions(result, code), build_detailed_instructions(result)):
             self.assertIn("Ajax Callback", guide)
             self.assertIn(f"Name: {name}", guide)
@@ -1361,6 +1364,7 @@ class LayoutProjectTests(unittest.TestCase):
         project = imported.paths.project
         raw = json.loads(project.read_text(encoding="utf-8"))
         self.assertEqual(raw["queries"], {})
+        self.assertEqual(raw["disposition"], "viewer")      # el PDF se ve en una pestaña (RPT_VISOR)
         self.assertEqual(raw["parameters"][0]["item"], "P5_TICKET")
 
         generated, process_directory = workspace_outputs(project)

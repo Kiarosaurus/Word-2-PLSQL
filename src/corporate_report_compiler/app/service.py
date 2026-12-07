@@ -702,6 +702,30 @@ class Workbench:
                                   newline="\n")
         return {"local": updated, "version": version.id if version else None}
 
+    def set_disposition(self, value: str) -> dict[str, Any]:
+        """Qué hace el botón en APEX: ver el PDF en una pestaña (viewer), descargarlo o abrirlo en el navegador."""
+
+        from ..layout_compiler import DISPOSITIONS
+
+        if value not in DISPOSITIONS:
+            raise ServiceError(f"«{value}» no es una forma de entregar el PDF.")
+        project = self._require()
+        try:
+            raw = json.loads(project.report.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            from ..messages import explain_error
+
+            raise ServiceError(f"No se pudo leer el proyecto. {explain_error(exc, project.report)}") from exc
+        if not str(raw.get("schema", "")).startswith("corporate-layout-project"):
+            raise ServiceError("Solo los reportes en modo layout (PDF) eligen cómo se entrega el PDF.")
+        if (raw.get("disposition") or "attachment") == value:
+            return {"disposition": value, "version": None}
+        version = save_version(project.folder, "antes de cambiar cómo se entrega el PDF")
+        raw["disposition"] = value
+        project.report.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
+                                  newline="\n")
+        return {"disposition": value, "version": version.id if version else None}
+
     def apex_guide(self) -> str:
         """Las instrucciones detalladas para llevar el reporte a APEX (las de la ventana clásica)."""
 
@@ -712,6 +736,36 @@ class Workbench:
         if not result.valid:
             raise ServiceError("El proyecto tiene errores: corríjalos para ver las instrucciones de APEX.")
         return build_apex_guide(result)
+
+    def apex_steps(self) -> dict[str, Any]:
+        """Los pasos para llevar el reporte a APEX, con lo que se copia en cada uno (ventana «Paso a paso»)."""
+
+        from ..apex_guide import build_apex_steps
+
+        project = self._require()
+        result = validate_project(project.report, strict=True, check_sql=False)
+        if not result.valid:
+            raise ServiceError("El proyecto tiene errores: corríjalos para ver los pasos de APEX.")
+        steps = build_apex_steps(result)
+        steps["project"] = project.id
+        return steps
+
+    def open_sql_folder(self, which: str, opener: Callable[[str], Any] | None = None) -> None:
+        """Abre la carpeta del motor (sql/modo_layout o sql/modo_simple) o la del proyecto."""
+
+        from ..apex_guide import SQL_ROOT
+
+        project = self._require()
+        if which == "project":
+            folder = project.folder
+        elif which == "engine":
+            result = validate_project(project.report, strict=True, check_sql=False)
+            folder = SQL_ROOT / ("modo_layout" if result.kind == "layout" else "modo_simple")
+        else:
+            raise ServiceError(f"Carpeta desconocida: {which}.")
+        if not folder.is_dir():
+            raise ServiceError(f"No existe la carpeta {folder}.")
+        (opener or os.startfile)(str(folder))
 
     def fixes(self) -> list[dict[str, str]]:
         """Las correcciones inequívocas de los marcadores del Word (las «verdes» de la copia de revisión)."""

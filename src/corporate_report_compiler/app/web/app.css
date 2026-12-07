@@ -467,3 +467,44 @@ code, .code { font-family: var(--mono); font-size: 12px; }
 pre.guide { max-height: 60vh; overflow: auto; white-space: pre-wrap; font-size: 12px; }
 .fix-all { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 16px;
   border-bottom: 1px solid var(--rule); background: var(--accent-wash); font-size: 13px; }
+
+/* ------------------------------------------------------------------ paso a paso para APEX */
+.dialog:has(.apx-list) { max-width: 760px; }
+.apx-head p { margin: 6px 0 0; }
+.apx-progress { height: 6px; background: var(--rule); border-radius: 3px; overflow: hidden; }
+.apx-progress span { display: block; height: 100%; background: var(--ok); transition: width .2s; }
+.apx-warn { color: var(--warning); }
+.apx-list { margin: 10px 0; display: flex; flex-direction: column; gap: 6px; }
+.apx-step { border: 1px solid var(--rule); border-left: 3px solid var(--rule-strong); border-radius: 4px; background: var(--sheet); }
+.apx-step.done { border-left-color: var(--ok); }
+.apx-step.changed { border-left-color: var(--warning-mark); }
+.apx-step > summary { display: flex; align-items: center; gap: 8px; padding: 7px 10px; cursor: pointer; list-style: none; }
+.apx-step > summary::-webkit-details-marker { display: none; }
+.apx-step[open] > summary { border-bottom: 1px solid var(--rule); }
+.apx-num { font: 600 13px var(--display); color: var(--muted); min-width: 1.2em; }
+.apx-title { font-weight: 600; flex: 1; }
+.apx-step.done .apx-title { color: var(--muted); }
+.apx-scope { font-size: 12px; color: var(--faint); }
+.apx-badge { font-size: 12px; padding: 1px 7px; border-radius: 9px; }
+.apx-badge.done { background: var(--ok-wash); color: var(--ok); }
+.apx-badge.changed { background: var(--warning-wash); color: var(--warning); }
+.apx-body { padding: 8px 12px 10px 34px; }
+.apx-why { margin: 0 0 6px; color: var(--muted); }
+.apx-body ol { margin: 0; padding-left: 18px; }
+.apx-body li { margin: 2px 0; }
+.apx-body li code.sub { display: table; margin: 2px 0; }
+.apx-body li code { font: 12px var(--mono); background: var(--canvas); padding: 1px 5px; border-radius: 3px; }
+.apx-check { margin-top: 8px; }
+.apx-check-head { display: flex; gap: 8px; align-items: baseline; font-size: 12px; color: var(--muted); }
+.apx-check pre { margin: 4px 0 0; padding: 6px 8px; background: var(--canvas); font: 12px var(--mono); white-space: pre-wrap; }
+.apx-body .buttons { margin-top: 8px; }
+.apx-help > summary { cursor: pointer; color: var(--accent); margin-top: 4px; }
+.apx-summary { margin-top: 4px; }
+.apx-mode { margin: 8px 0 10px; padding: 8px 10px; background: var(--accent-wash); border-radius: 4px; }
+.apx-mode label { display: block; font-weight: 600; margin-bottom: 4px; }
+.apx-mode select { width: 100%; }
+.apx-mode .hint { margin: 4px 0 0; }
+.apx-zero { margin-top: 10px; border: 1px dashed var(--rule-strong); border-radius: 4px; }
+.apx-zero > summary { display: flex; align-items: center; gap: 8px; padding: 7px 10px; cursor: pointer; color: var(--muted); }
+.apx-zero[open] > summary { border-bottom: 1px dashed var(--rule-strong); }
+.apx-zero-body { padding: 6px; display: flex; flex-direction: column; gap: 6px; }

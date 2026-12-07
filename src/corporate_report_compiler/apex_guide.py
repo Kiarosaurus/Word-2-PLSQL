@@ -199,7 +199,7 @@ def _viewer_steps(name: str, process: Path | None) -> list[str]:
         "    Behavior > Action: Defined by Dynamic Action.",
         "  Dynamic Action: clic derecho en el botón > Create Dynamic Action (Event: Click).",
         "    En su acción (True): Action: Execute JavaScript Code; Settings > Code: pegue el JavaScript",
-        f"    del final de {source}: lo que está entre /* y */, sin esas marcas.",
+        f"    del inicio de {source}: lo que está entre /* y */, sin esas marcas.",
         "  Proceso: pestaña Processing > Ajax Callback > clic derecho > Create Process.",
         f"    Name: {name} (exactamente: el JavaScript lo llama por ese nombre).",
         "    Identification > Type: Execute Code; Source > Language: PL/SQL; PL/SQL Code: pegue el",
@@ -239,6 +239,9 @@ def _troubleshooting(layout: bool) -> list[str]:
             "    sql\\modo_layout (rpt_pdf.pks, rpt_pdf.pkb, rpt_layout.pks, rpt_layout.pkb) y luego el package.",
             "  «PLS-00201: identifier ... must be declared» al pulsar el botón o al instalar el package:",
             "    falta el package del reporte o una función de la base de datos que usan las fórmulas.",
+            "  «No se pudo generar el reporte: sqlerrm:ORA-06550 ... PLS-...» (botón VER):",
+            "    el código del proceso Ajax Callback no compila. Vuelva a copiarlo completo desde la ventana",
+            "    (debe terminar en end;, sin nada después) y revise que el package esté VALID.",
         ]
     return lines
 
@@ -652,3 +655,218 @@ def format_skeleton(skeleton: ProjectSkeleton, files: tuple[Path, ...], page: st
         "4. Valide y luego compile.",
     ]
     return "\n".join(lines)
+
+
+# ------------------------------------------------------------------ paso a paso (ventana)
+SQL_ROOT = Path(__file__).resolve().parents[2] / "sql"
+SCOPES = {
+    "schema": "Una vez por esquema",
+    "page": "Una vez por página",
+    "compile": "Se repite si cambia al compilar",
+    "change": "Si cambian los filtros",
+}
+
+
+def _fingerprint(*parts: object) -> str:
+    """Huella corta de lo que el paso instala o pega: si cambia, el paso marcado vuelve a quedar pendiente."""
+
+    import hashlib
+
+    digest = hashlib.sha256()
+    for part in parts:
+        if isinstance(part, Path):
+            try:
+                digest.update(part.read_bytes())
+            except OSError:
+                digest.update(b"<sin archivo>")
+        else:
+            digest.update(json.dumps(part, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8"))
+        digest.update(b"\x00")
+    return digest.hexdigest()[:16]
+
+
+def _verify_sql(names: list[str]) -> str:
+    listed = ", ".join(f"'{name}'" for name in names)
+    return (f"select object_name, object_type, status\n  from user_objects\n where object_name in ({listed})\n"
+            " order by object_name, object_type;")
+
+
+def _step(identifier: str, title: str, scope: str, why: str, do: list[str], key: str, *,
+          check: str | None = None, copy: list[tuple[str, str]] | None = None,
+          open_folder: str | None = None) -> dict:
+    return {"id": identifier, "title": title, "scope": scope, "scope_text": SCOPES[scope], "why": why, "do": do,
+            "check": check, "copy": [{"label": label, "text": text} for label, text in (copy or []) if text],
+            "open": open_folder, "key": key}
+
+
+def build_apex_steps(result: CompilationResult) -> dict:
+    """Los pasos para llevar el reporte a APEX 24.2, con lo que se copia en cada uno.
+
+    Cada paso tiene una huella (``key``) de lo que instala o pega: la ventana guarda qué pasos se
+    marcaron con qué huella, y un paso marcado vuelve a pendiente cuando su contenido cambia
+    (por ejemplo, el package después de recompilar)."""
+
+    code = process_code(result)
+    if code is None:
+        return {"steps": []}
+    layout = result.kind == "layout"
+    definition = result.definition or {}
+    report = definition.get("report", {})
+    viewer = _viewer_name(result)
+    items = _project_items(result)
+    page_items = [item for item in items if not item["item"].startswith("P0_")]
+    global_items = [item for item in items if item["item"].startswith("P0_")]
+    pages = sorted({_page_of(item["item"]) for item in page_items} - {"?"})
+    page = pages[0] if pages else None
+    page_text = f"la página {page}" if page else "la página del reporte"
+    steps: list[dict] = []
+
+    # 1. Motor común (una vez por esquema).
+    if layout:
+        engine = SQL_ROOT / "modo_layout"
+        files = ["rpt_zlib.sql", "rpt_pdf.pks", "rpt_pdf.pkb", "rpt_layout.pks", "rpt_layout.pkb"]
+        steps.append(_step(
+            "engine", "Instalar el motor PDF", "schema",
+            "Los reportes en modo layout dibujan el PDF con los packages RPT_PDF y RPT_LAYOUT. "
+            "Se instalan una sola vez en el parsing schema de la aplicación (el esquema dueño de las tablas; "
+            "en APEX: Shared Components > Security Attributes > Parsing Schema).",
+            ["En APEX: SQL Workshop > SQL Scripts > Upload. Suba y ejecute (Run), en este orden:",
+             *[f"   {name}" for name in files],
+             "rpt_zlib.sql es Java (comprime el PDF): si la base no tiene Java, omítalo.",
+             "Alternativa: en SQL Developer abra install.sql y ejecútelo con F5 (Run Script).",
+             "Si ya lo instaló para otro reporte, márquelo hecho: solo se repite al actualizar la herramienta."],
+            _fingerprint(*(engine / name for name in files)),
+            check=_verify_sql(["RPT_PDF", "RPT_LAYOUT"]),
+            copy=[("Copiar la ruta de la carpeta", str(engine))], open_folder="engine"))
+        if viewer:
+            steps.append(_step(
+                "visor", "Instalar el visor de PDF", "schema",
+                "Para ver el PDF en una pestaña, el servidor lo guarda unos minutos y lo entrega por ORDS. "
+                "Requiere ORDS habilitado en el esquema (SQL Workshop > RESTful Services).",
+                ["SQL Workshop > SQL Scripts > Upload: suba rpt_visor.sql y ejecútelo (Run).",
+                 "Crea la tabla, el package RPT_VISOR, el servicio ORDS y un job que borra los PDF a los 10 minutos."],
+                _fingerprint(engine / "rpt_visor.sql"),
+                check=_verify_sql(["RPT_VISOR"]),
+                copy=[("Copiar la ruta de rpt_visor.sql", str(engine / "rpt_visor.sql"))], open_folder="engine"))
+    else:
+        engine_file = SQL_ROOT / "modo_simple" / "pkg_corporate_reports.sql"
+        steps.append(_step(
+            "engine", "Instalar el package común", "schema",
+            "Los reportes en modo tabla usan PKG_CORPORATE_REPORTS (APEX_DATA_EXPORT). "
+            "Se instala una sola vez en el parsing schema de la aplicación.",
+            ["SQL Workshop > SQL Scripts > Upload: suba pkg_corporate_reports.sql y ejecútelo (Run).",
+             "Si ya lo instaló para otro reporte, márquelo hecho."],
+            _fingerprint(engine_file), check=_verify_sql(["PKG_CORPORATE_REPORTS"]),
+            copy=[("Copiar la ruta del archivo", str(engine_file))], open_folder="engine"))
+
+    # 2. Package del reporte (cada compilación).
+    if layout:
+        package = (report.get("package") or "rpt_reporte").lower()
+        package_file = expected_artifact(result, f"{package}.sql")
+        exists = package_file is not None and package_file.exists()
+        steps.append(_step(
+            "package", f"Instalar el package {package.upper()}", "compile",
+            "Contiene las consultas y el diseño de este reporte. Cada vez que compile cambia: vuelva a "
+            "ejecutarlo para que APEX use la versión nueva.",
+            ["SQL Workshop > SQL Scripts > Upload: suba este archivo y ejecútelo (Run):",
+             f"   {package_file or package + '.sql'}",
+             "En el resultado debe decir «Statements Processed» sin errores."
+             + ("" if exists else " (Aún no existe: se genera al pulsar Compilar.)")],
+            _fingerprint(package_file) if package_file else "pendiente",
+            check=_verify_sql([package.upper()]) + "\n-- Si sale INVALID: select * from user_errors order by name, sequence;",
+            copy=[("Copiar la ruta del archivo", str(package_file) if package_file else "")], open_folder="project"))
+
+    # 3. La página.
+    steps.append(_step(
+        "page", f"Tener {page_text}", "page",
+        "Los nombres de los Page Items llevan el número de la página (P" + (page or "N") + "_…): el reporte "
+        "lee los filtros de esa página.",
+        ["Si la página no existe: App Builder > su aplicación > Create Page > Blank Page; "
+         + (f"Page Number: {page}." if page else "use el número que llevan los Page Items."),
+         "Si ya existe, ábrala en Page Designer.",
+         "Si usa otro número de página, cambie los nombres en Proyecto > Page Items (en esta ventana) "
+         "de esta ventana y vuelva a compilar."],
+        _fingerprint(page)))
+
+    # 4. Page Items.
+    if page_items or global_items:
+        lines = [f"En Page Designer de {page_text}: Rendering > Body > clic derecho > Create Region "
+                 "(Type: Static Content, por ejemplo «Filtros»).",
+                 "Dentro de la región, clic derecho > Create Page Item, uno por fila (el nombre debe ser exacto):"]
+        for item in page_items:
+            detail = ITEM_TYPES.get(item["type"], item["type"])
+            extras = []
+            if item["required"]:
+                extras.append("Value Required: On")
+            if item["mask"]:
+                extras.append(f"Format Mask: {item['mask']}")
+            lines.append(f"   {item['item']} — {detail}" + (f" ({'; '.join(extras)})" if extras else ""))
+        for item in global_items:
+            lines.append(f"   {item['item']} — en la Global Page (página 0): Select List con valores {item['mask']}")
+        steps.append(_step(
+            "items", "Crear los filtros (Page Items)", "change",
+            "El reporte toma el valor de cada filtro desde estos campos de la página.",
+            lines, _fingerprint(items),
+            copy=[("Copiar los nombres", "\n".join(item["item"] for item in items))]))
+
+    # 5. Botón (y Dynamic Action en el modo viewer).
+    if viewer:
+        from .layout_compiler import viewer_button_js
+
+        steps.append(_step(
+            "button", "Crear el botón VER y su acción", "page",
+            "El botón abre una pestaña y le pide el PDF al servidor sin recargar la página.",
+            ["En la región de filtros: clic derecho > Create Button. Button Name: VER.",
+             "Behavior > Action: Defined by Dynamic Action.",
+             "Clic derecho en el botón > Create Dynamic Action (Event: Click).",
+             "En la acción True: Action: Execute JavaScript Code; Settings > Code: pegue el JavaScript "
+             "(botón «Copiar el JavaScript»)."],
+            _fingerprint(viewer_button_js(definition)),
+            copy=[("Copiar el JavaScript", viewer_button_js(definition)), ("Copiar «VER»", "VER")]))
+    else:
+        button = _download_button(result)
+        steps.append(_step(
+            "button", f"Crear el botón {button}", "page",
+            "El botón envía la página; el proceso del paso siguiente responde con el archivo.",
+            [f"En la región de filtros: clic derecho > Create Button. Button Name: {button}.",
+             "Behavior > Action: Submit Page (no use Dynamic Action).",
+             "Clic en el nombre de la página (raíz del árbol) > Advanced > Reload on Submit: Always.",
+             "Con «Only for Success» la descarga falla: el navegador espera JSON."],
+            _fingerprint(button), copy=[("Copiar el nombre", button)]))
+
+    # 6. Proceso.
+    if viewer:
+        steps.append(_step(
+            "process", f"Crear el proceso {viewer}", "compile",
+            "Genera el PDF en el servidor. El JavaScript del botón lo llama por su nombre: debe ser exacto.",
+            ["Pestaña Processing (segundo ícono del panel izquierdo) > Ajax Callback > clic derecho > Create Process.",
+             f"Name: {viewer}. Type: Execute Code; Language: PL/SQL.",
+             "PL/SQL Code: pegue el proceso completo (botón «Copiar el proceso»).",
+             "Security > Authorization Scheme: el mismo de la página.",
+             "Si ya existe, reemplace todo el código: cambia al compilar."],
+            _fingerprint(code), copy=[("Copiar el proceso", code), ("Copiar el nombre", viewer)]))
+    else:
+        button = _download_button(result)
+        steps.append(_step(
+            "process", "Crear el proceso de descarga", "compile",
+            "Genera el archivo en el servidor y lo envía al navegador cuando se pulsa el botón.",
+            ["Pestaña Processing > Processes > clic derecho > Create Process.",
+             "Type: Execute Code; Language: PL/SQL. PL/SQL Code: pegue el proceso (botón «Copiar el proceso»).",
+             f"Server-side Condition > When Button Pressed: {button}.",
+             "Security > Authorization Scheme: el mismo de la página.",
+             "No agregue Branches después del proceso. Si ya existe, reemplace todo el código: cambia al compilar."],
+            _fingerprint(code), copy=[("Copiar el proceso", code)]))
+
+    # 7. Probar.
+    steps.append(_step(
+        "test", "Probar el reporte", "compile",
+        "Confirma que todo lo anterior quedó bien conectado.",
+        ["Ejecute la página (Run), complete los filtros y pulse el botón: "
+         + (_viewer_result() if viewer else "debe descargarse el " + ("PDF." if layout else "archivo.")),
+         "Pruebe también filtros vacíos, uno que no devuelva filas y un usuario sin permiso.",
+         "Si falla, vea «Si algo falla» al final de esta ventana."],
+        _fingerprint(code, *([expected_artifact(result, f"{(report.get('package') or '').lower()}.sql")]
+                             if layout else []))))
+    return {"steps": steps, "page": page, "viewer": bool(viewer), "layout": layout,
+            "disposition": report.get("disposition", "attachment") if layout else None,
+            "troubleshooting": _troubleshooting(layout)[2:], "guide": build_apex_guide(result)}

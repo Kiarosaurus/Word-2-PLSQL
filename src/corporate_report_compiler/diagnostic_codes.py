@@ -229,6 +229,8 @@ _ENTRIES: tuple[tuple[str, str, str | None, str | None], ...] = (
      "Pegue el SELECT real y conserve como alias las columnas que usa el Word.", "7"),
     ("LAYOUT-PROJECT-111", "Una constante vale su propio nombre (el valor provisional).",
      "Escriba el texto real en 'constants'.", "7"),
+    ("LAYOUT-PROJECT-112", "Una constante ya no se usa en el Word ni en el código de Reports.",
+     "Bórrela de 'constants' en el .report.json.", "7"),
     # ---------------------------------------------------------------- layout: Reports
     ("LAYOUT-REPORTS-010", "Un marcador del Modelo de Datos de Reports quedó pendiente de revisar.", None, None),
     ("LAYOUT-REPORTS-011", "Código de Reports que no se pudo convertir.",

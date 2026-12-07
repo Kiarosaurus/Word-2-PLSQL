@@ -276,13 +276,7 @@ def load_layout_project(path: Path, diagnostics: Diagnostics) -> tuple[LayoutPro
         if name in {"REPORT_TITLE", "APP_USER", "GENERATED_AT", "PAGE", "PAGES"} or name in parameter_names:
             diagnostics.error("LAYOUT-PROJECT-032", f"La constante {name} usa un nombre reservado o de parámetro.")
         elif name:
-            constants[name] = str(value)
-            if str(value).strip().upper() == name:
-                diagnostics.warning(
-                    "LAYOUT-PROJECT-111",
-                    f"La constante {name} vale «{value}», su propio nombre: es el valor provisional que pone la "
-                    "carga del Word y se imprimiría tal cual.",
-                    suggestion=f'Escriba el texto real en "constants" del .report.json: "{name}": "…".')
+            constants[name] = str(value)      # el valor provisional y las que sobran se avisan con la plantilla
 
     template = None
     reports_plan = None
@@ -345,6 +339,7 @@ def load_layout_project(path: Path, diagnostics: Diagnostics) -> tuple[LayoutPro
         used.update(rule["s"] for rules in model.row_visibility.values() for rule in rules)
         reports_plan = plan_conversion(model, used)
         _check_reports_plan(reports_plan, template, queries, parameter_names | set(constants), diagnostics)
+    _check_constants(constants, template, reports_plan, diagnostics)
     _check_db_links(raw, queries, model, reports_plan, diagnostics)
     if model is not None and reports_plan is not None and template is not None:
         reports_plan.triggers = _report_triggers(model, template, set(queries), diagnostics)
@@ -580,6 +575,32 @@ def _check_db_links(raw: dict[str, Any], queries: dict[str, Any], model: Any, pl
                         f"a propósito, agréguelo a los objetos locales (botón de esta tarjeta, o «origenes locales "
                         f"--agregar {problem.name}»)."),
         )
+
+
+def _check_constants(constants: dict[str, str], template: LayoutTemplate | None, plan: ReportsPlan | None,
+                     diagnostics: Diagnostics) -> None:
+    """Constantes con el valor provisional (su propio nombre) y constantes que ya nada usa.
+
+    Recargar o sincronizar el Word solo agrega constantes: si después se quita {{FIELD:F_3}} del Word,
+    F_3 queda en 'constants'. Esa no se imprime, así que no se avisa como provisional sino como sobrante.
+    Sin plantilla legible no se sabe qué se usa: solo se avisa el valor provisional."""
+
+    used = None
+    if template is not None:
+        used = set(template.fields) | (set(plan.parameters) if plan is not None else set())
+    for name, value in constants.items():
+        if used is not None and name not in used:
+            diagnostics.warning(
+                "LAYOUT-PROJECT-112",
+                f"La constante {name} ya no se usa en el Word"
+                + (" ni en el código de Reports" if plan is not None else "") + ": sobra en el proyecto.",
+                suggestion=f'Bórrela de "constants" en el .report.json ("{name}": "{value}").')
+        elif value.strip().upper() == name:
+            diagnostics.warning(
+                "LAYOUT-PROJECT-111",
+                f"La constante {name} vale «{value}», su propio nombre: es el valor provisional que pone la "
+                "carga del Word y se imprimiría tal cual.",
+                suggestion=f'Escriba el texto real en "constants" del .report.json: "{name}": "…".')
 
 
 def _check_reports_plan(plan: ReportsPlan, template: LayoutTemplate, queries: dict[str, Any], known: set[str],
@@ -913,21 +934,65 @@ def viewer_process_name(report: dict[str, Any]) -> str:
     return f"VER_{report['id']}"
 
 
-def _viewer_process(definition: dict[str, Any], arguments: list[str]) -> str:
-    """Ajax Callback que genera el PDF, lo guarda con RPT_VISOR y devuelve la dirección del visor.
+def viewer_button_js(definition: dict[str, Any]) -> str:
+    """JavaScript del botón del modo viewer (Dynamic Action > Execute JavaScript Code).
 
-    Al final, en un comentario, va el JavaScript del botón: abre la pestaña antes de la llamada
-    (así el navegador no la bloquea) y la lleva al visor cuando el PDF está listo.
-    """
+    Abre la pestaña antes de la llamada (así el navegador no la bloquea) y la lleva al visor cuando
+    el PDF está listo; si falla, muestra en la pestaña el motivo que devolvió el servidor."""
 
     report = definition["report"]
     name = viewer_process_name(report)
     items = ",".join(f"#{p['item']}" for p in definition["parameters"])
     data = f'{{pageItems: "{items}"}}' if items else "{}"
     return "\n".join([
+        'var ventana = window.open("", "_blank");',
+        "function mostrar(texto) {",
+        "    if (ventana && !ventana.closed) {",
+        f'        ventana.document.title = "{report["file_name"]}";',
+        '        ventana.document.body.style.fontFamily = "sans-serif";',
+        "        ventana.document.body.textContent = texto;",
+        "    } else {",
+        "        apex.message.alert(texto);",
+        "    }",
+        "}",
+        'mostrar("Generando el reporte, espere...");',
+        f'apex.server.process("{name}", {data}, {{dataType: "json"}})',
+        "    .done(function (respuesta) {",
+        "        if (respuesta && respuesta.url) {",
+        "            var url = new URL(respuesta.url, window.location.href).href;",
+        "            if (ventana && !ventana.closed) {",
+        "                ventana.location.href = url;",
+        "            } else {",
+        "                window.location.assign(url);",
+        "            }",
+        "        } else {",
+        '            mostrar((respuesta && respuesta.mensaje) || "No se pudo generar el reporte.");',
+        "        }",
+        "    })",
+        "    .fail(function (jqXHR, estado, error) {",
+        '        mostrar("No se pudo generar el reporte: " + (jqXHR.responseText || error || estado));',
+        "    });",
+    ])
+
+
+def _viewer_process(definition: dict[str, Any], arguments: list[str]) -> str:
+    """Ajax Callback que genera el PDF, lo guarda con RPT_VISOR y devuelve la dirección del visor.
+
+    El JavaScript del botón va en un comentario ANTES de declare: el bloque debe terminar en end;
+    (con un comentario después, APEX agrega un «;» suelto y responde PLS-00103)."""
+
+    report = definition["report"]
+    name = viewer_process_name(report)
+    return "\n".join([
         f"-- Proceso APEX generado por {COMPILER_NAME} {__version__} para {report['id']}: ver el PDF en una pestaña.",
-        f"-- Va en Processing > Ajax Callback, con el nombre {name} (el JavaScript del final lo llama así).",
+        f"-- Va en Processing > Ajax Callback, con el nombre {name} (el JavaScript de abajo lo llama así).",
         "-- Requiere RPT_PDF, RPT_LAYOUT, RPT_VISOR (sql/modo_layout/rpt_visor.sql) y el package del reporte.",
+        "/*",
+        "JavaScript del botón: Dynamic Action > Event: Click > Action: Execute JavaScript Code.",
+        "Copie desde la línea siguiente hasta antes del cierre del comentario.",
+        "",
+        viewer_button_js(definition),
+        "*/",
         "declare",
         "    l_pdf blob;",
         "    l_url varchar2(4000);",
@@ -946,38 +1011,6 @@ def _viewer_process(definition: dict[str, Any], arguments: list[str]) -> str:
         "        apex_json.write('mensaje', sqlerrm);",
         "        apex_json.close_object;",
         "end;",
-        "/*",
-        "JavaScript del botón: Dynamic Action > Event: Click > Action: Execute JavaScript Code.",
-        "Copie desde la línea siguiente hasta antes del cierre del comentario.",
-        "",
-        'var ventana = window.open("", "_blank");',
-        "function mostrar(texto) {",
-        "    if (ventana) {",
-        f'        ventana.document.title = "{report["file_name"]}";',
-        '        ventana.document.body.style.fontFamily = "sans-serif";',
-        "        ventana.document.body.textContent = texto;",
-        "    } else {",
-        "        apex.message.alert(texto);",
-        "    }",
-        "}",
-        'mostrar("Generando el reporte, espere...");',
-        f'apex.server.process("{name}", {data}, {{dataType: "json"}})',
-        "    .done(function (respuesta) {",
-        "        if (respuesta && respuesta.url) {",
-        "            var url = new URL(respuesta.url, window.location.href).href;",
-        "            if (ventana) {",
-        "                ventana.location.href = url;",
-        "            } else {",
-        "                window.location.assign(url);",
-        "            }",
-        "        } else {",
-        '            mostrar((respuesta && respuesta.mensaje) || "No se pudo generar el reporte.");',
-        "        }",
-        "    })",
-        "    .fail(function (jqXHR, estado, error) {",
-        '        mostrar("No se pudo generar el reporte: " + (error || estado));',
-        "    });",
-        "*/",
         "",
     ])
 
@@ -1072,7 +1105,7 @@ def build_layout_guide(result: Any) -> str:
         lines += [
             "",
             "4. Botón Ver (Action: Defined by Dynamic Action) con una Dynamic Action Click >",
-            "   Execute JavaScript Code: pegue el JavaScript del final de",
+            "   Execute JavaScript Code: pegue el JavaScript del inicio de",
             f"   {process_path or 'apex_process.sql'} (lo que está entre /* y */, sin esas marcas).",
             f"5. Proceso en Processing > Ajax Callback, con el nombre {name} (Execute Code, PL/SQL):",
             f"   pegue {process_path or 'apex_process.sql'} completo.",

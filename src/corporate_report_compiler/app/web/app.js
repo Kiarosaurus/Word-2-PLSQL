@@ -433,14 +433,17 @@ function compiledNotice(result) {
     ? (result.version.valid ? `Versión válida guardada: ${result.version.label}.`
       : `Versión guardada: ${result.version.label} (no cuenta como válida: ${result.version.reason}).`)
     : null;
+  const steps = el("div", { class: "apx-summary" }, "…");
+  fillStepsSummary(steps);
   return el("div", { class: `notice ${caution ? "warn" : "ok"}` },
     el("h3", {}, title),
     caution ? el("div", {}, caution) : null,
     version ? el("div", {}, version) : null,
     result.version_warning ? el("div", {}, result.version_warning) : null,
-    el("div", {}, "Instale el package actualizado y el proceso en APEX."),
+    steps,
     el("ul", {}, result.artifacts.map((path) => el("li", { class: "code" }, path))),
     el("div", { class: "buttons" },
+      el("button", { class: "primary", onclick: () => run(showApexSteps) }, "Paso a paso para APEX"),
       el("button", { onclick: () => run(copyProcess) }, "Copiar el proceso APEX"),
       el("button", { onclick: () => run(() => call("open_folder")) }, "Abrir la carpeta")));
 }
@@ -1848,11 +1851,182 @@ async function setLocal(add, remove) {
   toast(result.version ? "Objetos locales actualizados." : "No había nada que cambiar.");
 }
 
-async function showApexGuide() {
-  const { text } = await call("apex_guide");
-  const choice = await ask({ title: "Instrucciones para APEX", body: [el("pre", { class: "guide" }, text)],
-    buttons: [{ label: "Cerrar", value: null }, { label: "Copiar", value: true, primary: true }] });
-  if (choice) await copyText(text, "Instrucciones copiadas.");
+// ------------------------------------------------------------------ paso a paso para APEX
+// Qué pasos marcó la persona y con qué huella: {proyecto: {paso: huella}}; los de «una vez por esquema»
+// van en "*" (sirven para todos los proyectos). Si la huella del paso cambió (otro package, otro proceso),
+// el paso vuelve a pendiente y se avisa que hay que repetirlo.
+const STEPS_KEY = "apexSteps";
+const SCHEMA_STEPS = "*";
+
+function stepMarks() {
+  try { return JSON.parse(localStorage.getItem(STEPS_KEY)) || {}; } catch { return {}; }
+}
+
+function stepBucket(project, step) { return step.scope === "schema" ? SCHEMA_STEPS : project; }
+
+function stepState(project, step) {
+  const saved = (stepMarks()[stepBucket(project, step)] || {})[step.id];
+  if (saved === undefined) return "todo";
+  return saved === step.key ? "done" : "changed";
+}
+
+function markStep(project, step, done) {
+  const marks = stepMarks();
+  const bucket = stepBucket(project, step);
+  marks[bucket] = marks[bucket] || {};
+  if (done) marks[bucket][step.id] = step.key; else delete marks[bucket][step.id];
+  localStorage.setItem(STEPS_KEY, JSON.stringify(marks));
+}
+
+// El progreso cuenta solo los pasos del reporte: los de «una vez por esquema» van aparte, en el paso 0.
+const mainSteps = (data) => data.steps.filter((step) => step.scope !== "schema");
+const schemaSteps = (data) => data.steps.filter((step) => step.scope === "schema");
+
+function stepsProgress(data) {
+  const steps = mainSteps(data);
+  const states = steps.map((step) => stepState(data.project, step));
+  return { done: states.filter((value) => value === "done").length, total: states.length,
+           changed: steps.filter((step, index) => states[index] === "changed"),
+           next: steps.find((step, index) => states[index] !== "done") };
+}
+
+const STEP_BADGE = { done: "Hecho", changed: "Cambió: repítalo", todo: "" };
+
+function stepCard(data, step, number, refresh) {
+  const status = stepState(data.project, step);
+  const box = el("input", { type: "checkbox", title: "Marcar como hecho", checked: status === "done" });
+  box.addEventListener("click", (event) => event.stopPropagation());
+  box.addEventListener("change", () => { markStep(data.project, step, box.checked); refresh(step.id); });
+  // Las líneas con sangría (archivos, nombres) van dentro de la instrucción anterior.
+  const lines = [];
+  for (const line of step.do) {
+    if (line.startsWith("   ") && lines.length) lines[lines.length - 1].append(el("code", { class: "sub" }, line.trim()));
+    else lines.push(el("li", {}, line));
+  }
+  const actions = [
+    ...step.copy.map((item) => el("button", {
+      onclick: () => run(() => copyText(item.text, `${item.label.replace(/^Copiar /, "")}: copiado.`)) }, item.label)),
+    step.open ? el("button", { onclick: () => run(() => call("open_sql_folder", step.open)) }, "Abrir la carpeta") : null,
+  ];
+  return el("details", { class: `apx-step ${status}`, "data-step": step.id },
+    el("summary", {}, box, el("span", { class: "apx-num" }, number), el("span", { class: "apx-title" }, step.title),
+      el("span", { class: "apx-scope" }, step.scope_text),
+      STEP_BADGE[status] ? el("span", { class: `apx-badge ${status}` }, STEP_BADGE[status]) : null),
+    el("div", { class: "apx-body" },
+      el("p", { class: "apx-why" }, step.why),
+      el("ol", {}, lines),
+      step.check ? el("div", { class: "apx-check" },
+        el("div", { class: "apx-check-head" }, "Para comprobarlo, en SQL Workshop > SQL Commands:",
+          el("button", { class: "link", onclick: () => run(() => copyText(step.check, "Consulta copiada.")) }, "Copiar")),
+        el("pre", {}, step.check)) : null,
+      actions.some(Boolean) ? el("div", { class: "buttons" }, actions) : null,
+      el("div", { class: "buttons apx-next" },
+        el("button", { class: status === "done" ? "" : "primary", onclick: () => {
+          markStep(data.project, step, status !== "done"); refresh(status === "done" ? step.id : null); } },
+          status === "done" ? "Desmarcar" : "Hecho: siguiente paso"))));
+}
+
+const DISPOSITIONS = [
+  ["viewer", "Se ve en una pestaña nueva (recomendado)",
+   "Botón con Dynamic Action y proceso Ajax Callback; el visor RPT_VISOR entrega el PDF con su nombre y lo borra a los 10 minutos."],
+  ["attachment", "Se descarga como archivo",
+   "Botón Submit Page y proceso en Processing que devuelve el PDF. No necesita RPT_VISOR ni ORDS."],
+  ["inline", "Se abre en la misma pestaña",
+   "Como «Se descarga», pero el navegador lo muestra en vez de guardarlo: la página de APEX queda atrás."],
+];
+
+function dispositionPicker(current, changed) {
+  const select = el("select", { id: "apx-disposition" },
+    DISPOSITIONS.map(([value, label]) => el("option", { value, selected: value === current }, label)));
+  const note = el("p", { class: "hint" });
+  const describe = () => { note.textContent = DISPOSITIONS.find(([value]) => value === select.value)[2]; };
+  describe();
+  select.addEventListener("change", () => run(async () => {
+    const result = await call("set_disposition", select.value);
+    describe();
+    toast(result.version ? "Guardado (antes, una versión). Compile para actualizar apex_process.sql." : "Sin cambios.");
+    await changed();
+  }));
+  return el("div", { class: "apx-mode" }, el("label", { for: "apx-disposition" }, "Al pulsar el botón en APEX, el PDF:"),
+    select, note);
+}
+
+async function showApexSteps() {
+  let data = await call("apex_steps");
+  if (!data.steps.length) throw new UserError("El proyecto tiene errores: corríjalos para ver los pasos de APEX.");
+  const list = el("div", { class: "apx-list" });
+  const zero = el("div");
+  const head = el("div", { class: "apx-head" });
+  let zeroOpen = false;
+  const render = (open) => {
+    const progress = stepsProgress(data);
+    const target = open || (progress.next && progress.next.id);
+    const card = (step, number) => {
+      const node = stepCard(data, step, number, render);
+      if (step.id === target) node.open = true;
+      return node;
+    };
+    // Paso 0: lo que se instala una sola vez por esquema. Plegado: casi siempre ya está hecho.
+    const once = schemaSteps(data);
+    const states = once.map((step) => stepState(data.project, step));
+    const zeroBox = el("details", { class: "apx-zero" },
+      el("summary", {}, el("span", { class: "apx-num" }, "0"),
+        el("span", { class: "apx-title" }, "Preparar el esquema (una sola vez)"),
+        el("span", { class: "apx-scope" }, "Si otros reportes ya funcionan en ese esquema, ya está hecho"),
+        states.includes("changed") ? el("span", { class: "apx-badge changed" }, "Cambió: repítalo")
+          : states.every((value) => value === "done") ? el("span", { class: "apx-badge done" }, "Hecho") : null),
+      el("div", { class: "apx-zero-body" }, once.map((step, index) => card(step, `0.${index + 1}`))));
+    zeroBox.open = zeroOpen || once.some((step) => step.id === open);
+    zeroBox.addEventListener("toggle", () => { zeroOpen = zeroBox.open; });
+    zero.replaceChildren(...(once.length ? [zeroBox] : []));
+    list.replaceChildren(...mainSteps(data).map((step, index) => card(step, index + 1)));
+    head.replaceChildren(
+      el("div", { class: "apx-progress" }, el("span", { style: `width:${100 * progress.done / progress.total}%` })),
+      el("p", {}, progress.done === progress.total
+        ? "Todo listo: el reporte está publicado en APEX. Si vuelve a compilar, aquí se marca lo que haya que repetir."
+        : `${plural(progress.done, "paso hecho", "pasos hechos")} de ${progress.total}. ` +
+          "Marque cada paso al terminarlo; lo marcado se recuerda para este proyecto."),
+      progress.changed.length ? el("p", { class: "apx-warn" },
+        "Desde que los marcó cambió: " + progress.changed.map((step) => step.title).join(", ") +
+        ". Repítalos para que APEX use lo nuevo.") : "");
+    const opened = list.querySelector("details[open]") || zero.querySelector(".apx-step[open]");
+    if (opened && open !== undefined) opened.scrollIntoView({ block: "nearest" });
+  };
+  render();
+  const reload = async () => { data = await call("apex_steps"); render(); };
+  await openPopup("Llevar el reporte a APEX: paso a paso", () => [
+    el("p", { class: "lead" }, "Los pasos en orden, para APEX 24.2. Cada paso dice qué hacer, dónde y qué copiar."),
+    data.disposition ? dispositionPicker(data.disposition, reload) : null,
+    head, zero, list,
+    el("details", { class: "apx-help" }, el("summary", {}, "Si algo falla"),
+      el("pre", { class: "guide" }, data.troubleshooting.join("\n"))),
+    el("div", { class: "buttons" },
+      el("button", { class: "link", onclick: () => run(() => copyText(data.guide, "Instrucciones copiadas.")) },
+        "Copiar todo como texto (para enviarlo por correo)")),
+  ].filter(Boolean));
+  if (state.compiled) renderProblems();
+}
+
+// Resumen del paso a paso en el aviso de «Compilado»: lo que falta o hay que repetir.
+async function fillStepsSummary(box) {
+  try {
+    const data = await call("apex_steps");
+    if (!data.steps.length) return;
+    const progress = stepsProgress(data);
+    let text;
+    if (progress.changed.length) {
+      text = "Para que APEX use lo nuevo, repita: " + progress.changed.map((step) => step.title).join(", ") + ".";
+    } else if (progress.done === progress.total) {
+      text = "En APEX todo está al día.";
+    } else if (progress.done === 0) {
+      text = `Para usarlo en APEX hay ${progress.total} pasos: el primero es «${progress.next.title}».`;
+    } else {
+      text = `APEX: ${progress.done} de ${progress.total} pasos hechos; sigue «${progress.next.title}».`;
+    }
+    box.textContent = text;
+  } catch {
+    box.textContent = "Instale el package actualizado y el proceso en APEX.";
+  }
 }
 
 // Las correcciones inequívocas de los marcadores, todas de una vez (el Word se reemplaza; antes, una versión).
@@ -1925,7 +2099,7 @@ function bind() {
   $("p-description").addEventListener("input", updateNamePreview);
   $("p-rename").addEventListener("click", () => run(renameProject));
   $("copy-process").addEventListener("click", () => run(copyProcess));
-  $("apex-guide").addEventListener("click", () => run(showApexGuide));
+  $("apex-guide").addEventListener("click", () => run(showApexSteps));
   for (const button of document.querySelectorAll(".tabs button")) {
     button.addEventListener("click", () => selectTab(button.dataset.tab));
   }

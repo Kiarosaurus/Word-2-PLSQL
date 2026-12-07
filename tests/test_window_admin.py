@@ -93,6 +93,49 @@ class AdminTests(unittest.TestCase):
     def test_apex_guide(self) -> None:
         self.assertIn("P71_COD_ALUMNO", self.bench.apex_guide())
 
+    def test_apex_steps_carry_what_to_copy_and_change_when_the_package_changes(self) -> None:
+        data = self.bench.apex_steps()
+        steps = {step["id"]: step for step in data["steps"]}
+        self.assertEqual(list(steps), ["engine", "package", "page", "items", "button", "process", "test"])
+        self.assertEqual(data["page"], "71")
+        self.assertIn("P71_COD_ALUMNO", next(c["text"] for c in steps["items"]["copy"]))
+        process = next(c["text"] for c in steps["process"]["copy"] if c["label"] == "Copiar el proceso")
+        self.assertTrue(process.rstrip().endswith("end;"))
+        self.assertEqual(steps["engine"]["scope"], "schema")
+        self.assertIn("RPT_LAYOUT", steps["engine"]["check"])
+        # Recompilar sin cambios da el mismo package: nada que repetir en APEX.
+        self.bench.compile()
+        steps = {step["id"]: step for step in self.bench.apex_steps()["steps"]}
+        self.bench.compile()
+        self.assertEqual(self.bench.apex_steps()["steps"][1]["key"], steps["package"]["key"])
+        # Con un cambio real, la huella del package cambia y el paso marcado vuelve a pendiente en la ventana.
+        raw = json.loads(self.report.read_text(encoding="utf-8"))
+        raw["title"] = raw.get("title", "") + " (2)"
+        self.report.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+        self.bench.compile()
+        after = {step["id"]: step for step in self.bench.apex_steps()["steps"]}
+        self.assertNotEqual(after["package"]["key"], steps["package"]["key"])
+        self.assertEqual(after["engine"]["key"], steps["engine"]["key"])
+        self.assertEqual(after["page"]["key"], steps["page"]["key"])
+        # Ver en una pestaña: visor (una vez por esquema), botón VER con JavaScript y proceso Ajax Callback.
+        result = self.bench.set_disposition("viewer")
+        self.assertTrue(result["version"])
+        self.assertEqual(json.loads(self.report.read_text(encoding="utf-8"))["disposition"], "viewer")
+        viewer = self.bench.apex_steps()
+        steps = {step["id"]: step for step in viewer["steps"]}
+        self.assertEqual(viewer["disposition"], "viewer")
+        self.assertEqual(steps["visor"]["scope"], "schema")
+        self.assertIn("Ajax Callback", " ".join(steps["process"]["do"]))
+        self.assertIn("apex.server.process", next(c["text"] for c in steps["button"]["copy"]))
+        self.assertIsNone(self.bench.set_disposition("viewer")["version"])      # sin cambios, sin versión
+        with self.assertRaises(ServiceError):
+            self.bench.set_disposition("abrir")
+        opened = []
+        self.bench.open_sql_folder("engine", opener=opened.append)
+        self.assertTrue(opened[0].endswith("modo_layout"))
+        with self.assertRaises(ServiceError):
+            self.bench.open_sql_folder("otra", opener=opened.append)
+
     def test_all_fixes_are_applied_to_the_word(self) -> None:
         docx = self.bench.current.docx
         document = Document(str(docx))

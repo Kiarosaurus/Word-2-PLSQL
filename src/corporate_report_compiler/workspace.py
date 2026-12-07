@@ -747,6 +747,8 @@ def _import_layout_docx(source: Path, root: Path, *, replace: bool, page: str = 
         "parameters": parameters,
         "queries": {name: f"q_{name.lower()}.sql" for name in sorted(query_names)},
         "constants": constants,
+        # El PDF se ve en una pestaña (Ajax Callback + RPT_VISOR): la forma que usan los reportes migrados.
+        "disposition": "viewer",
     }
     if model is not None:
         project["visibility"] = _reports_visibility(model, set(template.data_tables))
