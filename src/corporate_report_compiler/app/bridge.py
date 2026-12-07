@@ -579,6 +579,27 @@ def _work_area() -> tuple[int, int, int, int] | None:
     return rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
 
 
+STORAGE_PATH = Path(tempfile.gettempdir()) / "compilador-reportes-webview"
+# Cachés de WebView2 que guardan copias de app.js, app.css e index.html.
+_WEB_CACHES = ("Cache", "Code Cache", "GPUCache", "Service Worker")
+
+
+def clear_web_cache(storage: Path = STORAGE_PATH) -> None:
+    """Borra las copias en caché de la página antes de abrir la ventana.
+
+    El perfil de WebView2 es persistente (guarda en localStorage el último proyecto y la
+    preferencia de acoplar Word), pero su caché HTTP seguía sirviendo un app.js anterior después
+    de actualizar el compilador. Se borra solo la caché; localStorage se conserva."""
+
+    import shutil
+
+    for profile in (storage / "EBWebView").glob("*"):
+        for name in _WEB_CACHES:
+            target = profile / name
+            if target.is_dir():
+                shutil.rmtree(target, ignore_errors=True)   # otra ventana abierta: se borra lo que se pueda
+
+
 def main(argv: list[str] | None = None) -> int:
     """Abre la ventana acoplada al borde derecho de la pantalla, junto a Word."""
 
@@ -598,9 +619,10 @@ def main(argv: list[str] | None = None) -> int:
     window.events.closing += api._closing
     window.events.closed += api._unwatch
     window.events.closed += api._close_preview          # sin la ventana principal, la vista previa se cierra
+    clear_web_cache()
     try:
         webview.start(gui="edgechromium", debug="--debug" in (argv if argv is not None else sys.argv[1:]),
-                      private_mode=False, storage_path=str(Path(tempfile.gettempdir()) / "compilador-reportes-webview"))
+                      private_mode=False, storage_path=str(STORAGE_PATH))
     except Exception as exc:  # pragma: no cover - depende del equipo (WebView2 ausente o dañado)
         # Con pythonw no hay consola: sin este aviso la ventana simplemente no aparece.
         log.exception("No se pudo abrir la ventana")

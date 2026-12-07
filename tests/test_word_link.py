@@ -256,5 +256,26 @@ class RealWordTests(unittest.TestCase):
             app.Quit(0)
 
 
+class Pywin32NamesTests(unittest.TestCase):
+    """Las pruebas usan un Word falso: esto comprueba que cada función de pywin32 que llama el
+    código existe de verdad (win32gui no tiene IsZoomed, por ejemplo)."""
+
+    def test_every_pywin32_name_used_exists(self) -> None:
+        import importlib
+        import re
+
+        try:
+            modules = {name: importlib.import_module(name) for name in ("win32api", "win32con", "win32gui")}
+        except ImportError:
+            self.skipTest("pywin32 no está instalado")
+        pattern = re.compile(r"\b(win32api|win32con|win32gui)\.([A-Za-z_][A-Za-z0-9_]*)")
+        missing = set()
+        for path in (ROOT / "src").rglob("*.py"):
+            for module, name in pattern.findall(path.read_text(encoding="utf-8")):
+                if not hasattr(modules[module], name):
+                    missing.add(f"{path.name}: {module}.{name}")
+        self.assertEqual(missing, set())
+
+
 if __name__ == "__main__":
     unittest.main()

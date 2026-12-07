@@ -242,7 +242,7 @@ La ventana se comunica con el Word abierto en el mismo equipo (por COM de Window
   - `GROUP_END` reúne sus variantes: sin salto de hoja (`NO_BREAK`), con salto, o por nivel (`N1`, `N2`…). Muestra los grupos y cierres que ya tienen las tablas del Word guardado y sugiere los cierres que faltan (uno o dos para un solo grupo; un nivel por grupo, de adentro hacia afuera, para grupos anidados). Los cierres por nivel nunca saltan de hoja: no existe un `GROUP_END_N1` con salto.
   - `GENERATED_AT` ofrece la fecha, la hora o ambas en varios formatos, o uno escrito a mano. Es el momento de la impresión: la fecha de corte o la de un dato van con `FIELD` o `COLUMN`.
 
-  En esas ventanas, «Copiar» deja la ventana abierta y «Insertar» la cierra y escribe el marcador en el cursor de Word.
+  En esas ventanas, «Copiar» e «Insertar» dejan la ventana abierta, para copiar o insertar varios marcadores seguidos; se cierra con «Cerrar» o Esc. Si el cursor de Word está donde el marcador no vale, el aviso aparece debajo del marcador, con la opción de insertarlo igual.
 - **Tabla de datos lista para usar.** Inserta una tabla de la consulta elegida, con la fila de títulos, la fila de detalle con un `{{COLUMN:…}}` por columna, y opcionalmente el título de grupo (`{{GROUP:…}}`) y una fila de totales con `{{SUM:…}}` de los importes. Se ajusta al ancho de la hoja. Ponga el cursor en un párrafo vacío fuera de otras tablas; después ajuste títulos, anchos y formato como en cualquier tabla de Word.
 
 Las columnas de cada consulta salen de su SELECT, según la última validación correcta. Requiere pywin32, que se instala con «Abrir compilador.bat» (sin red si las dependencias están en `vendor\wheels`).

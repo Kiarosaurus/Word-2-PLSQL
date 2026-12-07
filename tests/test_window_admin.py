@@ -108,5 +108,21 @@ class AdminTests(unittest.TestCase):
         self.assertTrue(list_versions(self.bench.current.folder))
 
 
+class WebCacheTests(unittest.TestCase):
+    def test_opening_the_window_clears_the_page_cache_and_keeps_local_storage(self) -> None:
+        from corporate_report_compiler.app.bridge import clear_web_cache
+
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Path(tmp) / "EBWebView" / "Default"
+            for name in ("Cache/Cache_Data", "Code Cache/js", "Local Storage/leveldb"):
+                (profile / name).mkdir(parents=True)
+                (profile / name / "f_000001").write_text("app.js anterior", encoding="utf-8")
+            clear_web_cache(Path(tmp))
+            self.assertFalse((profile / "Cache").exists())
+            self.assertFalse((profile / "Code Cache").exists())
+            self.assertTrue((profile / "Local Storage" / "leveldb" / "f_000001").exists())
+            clear_web_cache(Path(tmp) / "no-existe")          # sin perfil todavía: no falla
+
+
 if __name__ == "__main__":
     unittest.main()

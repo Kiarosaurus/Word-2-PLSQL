@@ -250,7 +250,7 @@ def _place(hwnd: int, visible: Rect) -> None:
     import win32con
     import win32gui
 
-    if win32gui.IsIconic(hwnd) or win32gui.IsZoomed(hwnd):
+    if win32gui.IsIconic(hwnd) or _is_maximized(hwnd):
         win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
     left, top, right, bottom = _frame_margins(hwnd)
     x, y = visible[0] - left, visible[1] - top

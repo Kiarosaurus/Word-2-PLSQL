@@ -769,11 +769,6 @@ async function insertMarker(spec) {
   await insertChecked((force) => call("word_marker", ...args, force));
 }
 
-// Inserta un marcador ya armado (ventanas «Ver más»).
-async function insertText(text) {
-  await insertChecked((force) => call("word_text", text, force));
-}
-
 async function insertChecked(insert) {
   let result = await insert(false);
   if (!result.inserted && result.warning) {
@@ -787,34 +782,50 @@ async function insertChecked(insert) {
 }
 
 // ------------------------------------------------------------------ ventanas «Ver más» de la paleta
-// Copiar deja la ventana abierta (para copiar varios); Insertar la cierra e inserta en el cursor de Word.
-function popup(title, build) {
+// La ventana queda abierta hasta «Cerrar»: se puede copiar o insertar varios marcadores seguidos.
+function openPopup(title, build) {
   return new Promise((resolve) => {
-    const finish = (value) => { $("modal").hidden = true; closeModal = null; resolve(value); };
+    const finish = () => { $("modal").hidden = true; closeModal = null; resolve(); };
     $("modal-title").textContent = title;
-    $("modal-body").replaceChildren(...build(finish));
-    $("modal-buttons").replaceChildren(el("button", { class: "primary", onclick: () => finish(null) }, "Cerrar"));
-    closeModal = () => finish(null);
+    $("modal-body").replaceChildren(...build());
+    $("modal-buttons").replaceChildren(el("button", { class: "primary", onclick: finish }, "Cerrar"));
+    closeModal = finish;
     $("modal").hidden = false;
   });
 }
 
-async function openPopup(title, build) {
-  const text = await popup(title, build);
-  if (text) await insertText(text);
-}
-
-function popupLine(text, summary, finish, note) {
+function popupLine(text, summary, note) {
   const code = el("code", {}, text);
+  const warn = el("span", { class: "mk-warn" });
   const line = el("div", { class: "mk-row" }, code,
     el("span", { class: "summary" }, summary, note ? el("span", { class: "mk-notes" }, note) : null),
     el("span", { class: "actions" },
       el("button", { class: "link", title: "Copiar el marcador",
                      onclick: () => run(() => copyText(code.textContent, `Copiado: ${code.textContent}`)) }, "Copiar"),
-      el("button", { title: "Cerrar e insertar en el Word donde está el cursor",
-                     onclick: () => finish(code.textContent) }, "Insertar")));
+      el("button", { title: "Insertar en el Word donde está el cursor (la ventana sigue abierta)",
+                     onclick: () => insertFromPopup(line) }, "Insertar")),
+    warn);
   line.code = code;
+  line.warn = warn;
   return line;
+}
+
+// Inserta sin cerrar la ventana: el aviso del cursor y los errores se muestran en la misma línea
+// (otro diálogo reemplazaría a esta ventana).
+async function insertFromPopup(line, force = false) {
+  const text = line.code.textContent;
+  line.warn.replaceChildren();
+  try {
+    const result = await call("word_text", text, force);
+    if (!result.inserted && result.warning) {
+      line.warn.replaceChildren(`${result.warning} Mueva el cursor en Word y vuelva a pulsar «Insertar», o `,
+        el("button", { class: "link", onclick: () => insertFromPopup(line, true) }, "insértelo igual"), ".");
+      return;
+    }
+    toast(`Insertado en Word: ${result.inserted}`);
+  } catch (error) {
+    line.warn.textContent = error.message || String(error);
+  }
 }
 
 // Actualiza el marcador armado de una ventana; un error se muestra en la misma línea (sin otro diálogo).
@@ -835,7 +846,7 @@ async function openGroupEnd() {
   const keys = [...new Set(found.tables.flatMap((table) => table.groups.map((group) => group.name)))];
   const picked = $("mk-query").value && $("mk-column").value ? `${$("mk-query").value}.${$("mk-column").value}` : "";
   if (picked && !keys.includes(picked)) keys.push(picked);
-  await openPopup("Cierre de grupo (GROUP_END)", (finish) => {
+  await openPopup("Cierre de grupo (GROUP_END)", () => {
     const body = [el("p", { class: "hint" },
       "Va al inicio de la primera fila después del detalle (subtotales). Los cierres por nivel (N1, N2…) nunca " +
       "saltan de hoja: ya funcionan como NO_BREAK, así que no existe un cierre por nivel con salto.")];
@@ -847,7 +858,7 @@ async function openGroupEnd() {
       body.push(el("p", { class: "mk-table" }, `Tabla ${table.table}`, table.title ? ` · ${table.title}` : "",
         el("br"), "Grupos: ", table.groups.length ? table.groups.map((group) => el("code", {}, group.text)) : "ninguno"));
       for (const end of table.ends) {
-        body.push(popupLine(end.text, "Ya está en esta tabla.", finish,
+        body.push(popupLine(end.text, "Ya está en esta tabla.",
           "Cópielo para el párrafo que cierra lo que sigue a la tabla (debe ser el mismo marcador)."));
       }
       for (const suggestion of table.suggested) {
@@ -855,7 +866,7 @@ async function openGroupEnd() {
         const summary = level ? `Sugerido: nivel ${level[1]}${level[1] === "1" ? " (el grupo más interno)" : ""}.`
           : suggestion.includes("NO_BREAK") ? "Sugerido: subtotales, el grupo siguiente sigue en la misma hoja."
           : "Sugerido: el grupo siguiente empieza en una hoja nueva.";
-        body.push(popupLine(suggestion, summary, finish));
+        body.push(popupLine(suggestion, summary));
       }
     }
     body.push(el("div", { class: "mk-category" }, "Armar un cierre"));
@@ -865,7 +876,7 @@ async function openGroupEnd() {
       el("option", { value: "break" }, "Cada grupo en hoja nueva"),
       el("option", { value: "level" }, "Por nivel (N1, N2…)"));
     const level = el("input", { type: "number", min: "1", max: "9", value: "1", disabled: true });
-    const line = popupLine("", "", finish);
+    const line = popupLine("", "");
     const update = () => {
       level.disabled = typeOf.value !== "level";
       line.hidden = !name.value;
@@ -893,16 +904,16 @@ const GENERATED_AT_FORMATS = [
 ];
 
 async function openGeneratedAt() {
-  await openPopup("Fecha y hora de generación (GENERATED_AT)", (finish) => {
+  await openPopup("Fecha y hora de generación (GENERATED_AT)", () => {
     const body = [el("p", { class: "hint" },
       "Es el momento en que APEX genera el reporte: no use un parámetro para «Fecha» u «Hora» de impresión. " +
       "Para una fecha de corte o la fecha de un dato, use FIELD o COLUMN con su parámetro o columna.")];
     for (const [mask, label, example] of GENERATED_AT_FORMATS) {
-      body.push(popupLine(mask ? `{{GENERATED_AT|${mask}}}` : "{{GENERATED_AT}}", label, finish, `Ejemplo: ${example}`));
+      body.push(popupLine(mask ? `{{GENERATED_AT|${mask}}}` : "{{GENERATED_AT}}", label, `Ejemplo: ${example}`));
     }
     body.push(el("div", { class: "mk-category" }, "Otro formato"));
     const mask = el("input", { type: "text", placeholder: "Formato de Oracle, por ejemplo DD/MM/YY", autocomplete: "off" });
-    const line = popupLine("{{GENERATED_AT}}", "Con el formato escrito.", finish);
+    const line = popupLine("{{GENERATED_AT}}", "Con el formato escrito.");
     mask.addEventListener("input", () => liveText(line, () => call("generated_at_text", mask.value)));
     body.push(el("label", {}, "Formato (DD, MM, YYYY, HH24, MI, SS…)", mask), line);
     return body;
