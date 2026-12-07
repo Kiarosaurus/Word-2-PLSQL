@@ -65,6 +65,11 @@ Marcadores integrados (van completos, porque no llevan nombre):
 - {{REPORT_TITLE}}: título del reporte (normalmente en el encabezado de Word, centrado).
 - {{APP_USER}}: usuario que imprime. {{GENERATED_AT}}: fecha/hora de impresión; admite formato: {{GENERATED_AT|DD/MM/YYYY HH24:MI}}.
 - {{PAGE}} y {{PAGES}}: número de página y total. SOLO en el encabezado o el pie de Word.
+- CUIDADO con fecha, hora, usuario y página de IMPRESIÓN: ya existen como marcadores integrados. Nunca los conviertas en parámetro ni en FIELD inventado ({{FIELD:FECHA}}, {{FIELD:P_FECHA}}, {{FIELD:HORA}}, {{FIELD:USUARIO}}, {{FIELD:PAGINA}}):
+  - "Fecha :" de impresión -> {{GENERATED_AT|DD/MM/YYYY}}; "Hora :" -> {{GENERATED_AT|HH24:MI:SS}} (o HH24:MI si la captura no muestra segundos); fecha y hora juntas -> {{GENERATED_AT|DD/MM/YYYY HH24:MI}}. Si la fecha y la hora están en celdas separadas, usa dos GENERATED_AT, cada uno con su formato.
+  - "Usuario :" -> {{APP_USER}}. "Página X de Y" -> {{PAGE}} y {{PAGES}}.
+  - En el diseño de Reports, los orígenes &<Current Date>, SYSDATE, CURRENT_DATE o una fórmula de la fecha actual son fecha de impresión (GENERATED_AT); &<Physical Page Number> y &<Total Physical Pages> son PAGE y PAGES; USER o el usuario conectado es APP_USER.
+  - En cambio, una fecha que es DATO del reporte (de operación, de vencimiento, de corte, el "al 31/12/2026" o el "del ... al ..." que viene de los parámetros del reporte) sí es {{FIELD:NOMBRE}} o {{COLUMN:NOMBRE}} con su nombre. Si no se distingue cuál es, y la fecha está en la cabecera junto a la hora o al usuario, es de impresión; si está junto al título o a los filtros, es un parámetro: propón el FIELD en rojo.
 - Los textos fijos del original (nombre del sistema, módulo, código del reporte, etiquetas) se escriben como texto literal, no como marcador.
 
 Marcas de estructura (no se imprimen; le dicen al compilador qué hacer con la fila, la celda o el párrafo donde están):
@@ -123,7 +128,15 @@ Alternativa VISUAL: columnas nativas de Word con TABLE y AFTER explícitos:
 Texto:
 - El texto se ajusta solo al ancho de la celda y la fila crece. Excepción: con el .rdf, un campo de texto de alto fijo en Reports se corta en una línea, como en el original; si el usuario pide que ese texto baje de línea (o la captura lo muestra en varias líneas), agrega {{WRAP}} en su celda. Los montos y fechas nunca se cortan: haz las columnas lo bastante anchas para los datos reales que se ven en la captura. Para textos fijos de varias líneas usa saltos de línea manuales (Mayús+Intro).
 - Fuente recomendada: Arial (todo se imprime como Helvetica). Negrita, cursiva, subrayado y tachado sí se imprimen.
-- Alinee a la derecha las celdas de importes y cantidades, al centro los códigos y fechas, a la izquierda los textos.
+Alineación de las celdas (todas las tablas, también en encabezado y pie):
+- VERTICAL: por defecto, TODA celda va centrada verticalmente (en el eje Y), así su texto queda al medio de la fila aunque las celdas vecinas tengan más líneas. Las funciones tabla() y combinar() ya lo aplican. Usa arriba ("T") o abajo ("B") con vertical() solo si el original lo muestra claramente (por ejemplo, un texto largo que empieza arriba junto a un recuadro alto) o si yo lo pido.
+- HORIZONTAL, según el tipo de dato:
+  - Derecha: importes, saldos, cantidades, porcentajes, tasas y cualquier número que se suma o se compara, con sus totales (SUM, AVG, COUNT).
+  - Centro: fechas y horas que son datos de una tabla, códigos, números de documento o de cuota, estados cortos (S/N, A/I) y los títulos de columna.
+  - Encabezado y pie de Word: fecha, hora, usuario y página de impresión van donde y como estén en el original (normalmente a la derecha); no apliques ahí la regla de las fechas de datos.
+  - Izquierda: nombres, descripciones, conceptos, direcciones, observaciones y demás textos; también las etiquetas ("Cliente :", "Fecha :").
+  - Títulos de bloque y del reporte: como en el original (normalmente a la izquierda en las bandas y centrado el título del reporte).
+- El título de una columna de importes puede ir centrado sobre valores alineados a la derecha. Si el original contradice estas reglas de forma evidente, o yo indico otra alineación, sigue al original o a mi indicación.
 - Las celdas y párrafos vacíos también ocupan alto: deje su marca de párrafo en 2 a 6 pt.
 
 Prohibido en cualquier parte: imágenes, logos, formas, cuadros de texto, WordArt, SmartArt, gráficos, campos de Word (número de página automático, fecha automática), controles de contenido, comentarios, notas al pie, control de cambios, texto oculto, hipervínculos, macros, ecuaciones, símbolos insertados.
@@ -171,7 +184,8 @@ Además de las capturas, puedo indicarte cómo debe comportarse el reporte. Mis 
 - "Firmas al pie de la hoja de cada comprobante/grupo" -> {{GROUP_END:X}} en la tabla y {{GROUP_BOTTOM:X}} en la tabla de firmas
 - "Esto sale una sola vez después de todos los grupos" -> Párrafo con el mismo marcador de cierre de la tabla antes de ese contenido
 - "Fecha en formato dd/mm/aaaa", "montos con 2 decimales y miles" -> Formato después de |: {{COLUMN:F|DD/MM/YYYY}}, {{SUM:M|999,999,990.00}}
-- "Fecha y hora de impresión" -> {{GENERATED_AT|DD/MM/YYYY HH24:MI}}
+- "Fecha de impresión", "hora de impresión", "fecha y hora actual" -> {{GENERATED_AT|DD/MM/YYYY}}, {{GENERATED_AT|HH24:MI:SS}}, {{GENERATED_AT|DD/MM/YYYY HH24:MI}} (nunca un parámetro ni un FIELD)
+- "Fecha de corte", "del ... al ...", "fecha de proceso" que elige el usuario al pedir el reporte -> {{FIELD:NOMBRE_DEL_PARAMETRO}}
 - "Número de página", "página X de Y" -> {{PAGE}} / {{PAGES}} en el encabezado o pie de Word
 - "Estas tablas van lado a lado" -> COLUMNS/TABLE/AFTER/COLUMNS_END o columnas nativas de Word (sección 1)
 
@@ -203,6 +217,7 @@ import re
 import zipfile
 
 from docx import Document
+from docx.enum.table import WD_ALIGN_VERTICAL
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_BREAK
 from docx.enum.section import WD_SECTION_START
 from docx.oxml import OxmlElement
@@ -416,19 +431,28 @@ def tabla(contenedor, filas, anchos_mm, centrada=False, margen_mm=0.8):
     for fila in t.rows:
         for celda in fila.cells:
             ajustar(celda.paragraphs[0], tam_marca=6)
+            vertical(celda)                        # por defecto, centrado en el eje Y
     return t
 
 
-def combinar(t, fila1, col1, fila2, col2):
+def vertical(celda, alinear="C"):
+    """Alineación vertical de la celda: "C" centro (por defecto), "T" arriba o "B" abajo."""
+    celda.vertical_alignment = {"T": WD_ALIGN_VERTICAL.TOP, "C": WD_ALIGN_VERTICAL.CENTER,
+                                "B": WD_ALIGN_VERTICAL.BOTTOM}[alinear]
+    return celda
+
+
+def combinar(t, fila1, col1, fila2, col2, alinear="C"):
     """Combina el rectángulo de celdas (fila1, col1)-(fila2, col2) y devuelve la celda resultante.
 
     Llámela ANTES de escribir en esas celdas: el texto va en la celda devuelta. Horizontal: misma
     fila; vertical: misma columna (en tablas de datos, solo dentro de una misma zona de filas).
+    alinear: alineación vertical de la celda combinada ("C" centro por defecto, "T" arriba, "B" abajo).
     """
     celda = t.cell(fila1, col1).merge(t.cell(fila2, col2))
     while len(celda.paragraphs) > 1:              # deja un solo párrafo vacío para celda_texto()
         celda._tc.remove(celda.paragraphs[-1]._p)
-    return celda
+    return vertical(celda, alinear)
 
 
 def espacio(contenedor, tam=5):
@@ -592,7 +616,9 @@ def diseno():
     # Encabezado de Word (se repite en cada página): tabla invisible de 3 celdas + título.
     cab = tabla(s.header, 1, [60, 60, 60], margen_mm=0)
     celda_texto(cab.rows[0].cells[0], "SISTEMA DEMO\nREP-001", tam=6)          # textos fijos: literales
-    celda_texto(cab.rows[0].cells[2], "{{GENERATED_AT}}\n{{APP_USER}}", "R", tam=6)
+    # Fecha, hora y usuario de impresión: marcadores integrados, nunca parámetros ni FIELD.
+    celda_texto(cab.rows[0].cells[2], "Fecha : {{GENERATED_AT|DD/MM/YYYY}}\nHora : {{GENERATED_AT|HH24:MI:SS}}\n"
+                "Usuario : {{APP_USER}}", "R", tam=6)
     texto(ajustar(s.header.add_paragraph(), "C"), "{{REPORT_TITLE}}", tam=10)
     cerrar_zona(s.header)
 
@@ -664,6 +690,7 @@ if __name__ == "__main__":
 - Todo marcador con nombre (FIELD, COLUMN, SUM, AVG, COUNT, LABEL, TABLE_HEADER, GROUP*, GROUP_END*, GROUP_BOTTOM, SHOW_IF, ROW_IF) lleva un nombre detectado o propuesto y color: verde alta, amarillo media, rojo baja o nula. Usa marcador(), mostrar_si() y fila_si(); concatena sus fragmentos con textos fijos si comparten celda. Fuera de tablas, usa parrafo_texto() o parrafo_marca(). {{PAGE}} y {{PAGES}} solo en el encabezado o pie de Word; {{COLUMN:NOMBRE}} solo en la fila que se repite; SUM/AVG/COUNT en las filas de título, grupo, totales o cierre de su tabla.
 - Las marcas sin nombre ({{KEEP}}, {{KEEP_END}}, {{REPORT_BOTTOM}}, {{WRAP}}, {{HIDE_EMPTY}}, {{SHOW_EMPTY}}) van en negro: usa marca().
 - Traduce cada indicación mía sobre el comportamiento con la sección 3.
+- Celdas centradas verticalmente por defecto; horizontalmente, según el tipo de dato: importes a la derecha, fechas y códigos al centro, textos a la izquierda.
 - Ante la duda entre parecido visual y validez, elige validez.
 - Si el original tiene tablas al costado, puedes usar COLUMNS/TABLE/AFTER/COLUMNS_END o columnas nativas de Word con saltos de columna, secciones continuas y TABLE/AFTER explícitos. Comprueba anchos, identificadores, referencias vecinas y cierre del grupo; el contenido posterior debe esperar a todas sus tablas.
 - Recuerda: la respuesta es SOLO el archivo .docx.

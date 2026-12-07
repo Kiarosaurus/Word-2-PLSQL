@@ -248,6 +248,64 @@ class WindowTests(unittest.TestCase):
         with self.assertRaises(ServiceError):
             self.bench.word_insert_pair("GROUP")
 
+    def test_palette_folds_group_end_variants_into_a_popup_and_opens_before_closing(self) -> None:
+        self.bench.open("demo/estado_cuenta")
+        catalog = self.bench.marker_palette()["catalog"]
+        kinds = [spec["kind"] for spec in catalog]
+        popups = {spec["kind"]: spec.get("popup") for spec in catalog}
+        for folded in ("GROUP_END_NO_BREAK", "GROUP_END_N", "GROUP_END_BREAK"):
+            self.assertNotIn(folded, kinds)
+        self.assertEqual(popups["GROUP_END"], "group_end")
+        self.assertEqual(popups["GENERATED_AT"], "generated_at")
+        self.assertIsNone(popups["GROUP"])
+        for opening, closing in (("GROUP", "GROUP_END"), ("KEEP", "KEEP_END"), ("COLUMNS", "COLUMNS_END"),
+                                 ("TABLE", "AFTER")):
+            self.assertLess(kinds.index(opening), kinds.index(closing))
+
+    def test_group_end_and_generated_at_are_built_in_their_popups(self) -> None:
+        self.bench.open("demo/estado_cuenta")
+        build = self.bench.group_end_text
+        self.assertEqual(build("caja.anio", "no_break"), "{{GROUP_END_NO_BREAK:CAJA.ANIO}}")
+        self.assertEqual(build("CAJA.ANIO", "break"), "{{GROUP_END:CAJA.ANIO}}")
+        self.assertEqual(build("CAJA.ANIO", "level", "2"), "{{GROUP_END_N2:CAJA.ANIO}}")
+        self.assertEqual(build("F_tip_com", "level", 1), "{{GROUP_END_N1:F_TIP_COM}}")
+        for name, mode, level in (("", "no_break", 1), ("CAJA.ANIO", "level", 0), ("CAJA.ANIO", "otro", 1)):
+            with self.assertRaises(ServiceError):
+                build(name, mode, level)
+        self.assertEqual(self.bench.generated_at_text(""), "{{GENERATED_AT}}")
+        self.assertEqual(self.bench.generated_at_text(" HH24:MI "), "{{GENERATED_AT|HH24:MI}}")
+        with self.assertRaises(ServiceError):
+            self.bench.generated_at_text("DD|MM")
+
+    def test_group_end_popup_lists_the_groups_already_in_the_word(self) -> None:
+        self.bench.open("demo/estado_cuenta")
+        document = Document()
+        one = document.add_table(rows=3, cols=2)
+        one.cell(0, 0).text = "{{GROUP:Q.CTA}}Cuenta {{FIELD:Q.CTA}}"
+        one.cell(1, 0).text = "{{COLUMN:Q.IMP}}"
+        two = document.add_table(rows=5, cols=1)
+        two.cell(0, 0).text = "{{GROUP:R.ANIO}}"
+        two.cell(1, 0).text = "{{GROUP_REPEAT:R.MES}}"
+        two.cell(2, 0).text = "{{COLUMN:R.IMP}}"
+        two.cell(3, 0).text = "{{GROUP_END_N1:R.MES}}Total mes"
+        document.add_table(rows=1, cols=1).cell(0, 0).text = "Sin grupos"
+        document.save(str(self.root / "demo" / "estado_cuenta" / "estado_cuenta.docx"))
+        tables = self.bench.group_end_options()["tables"]
+        self.assertEqual([table["table"] for table in tables], [1, 2])
+        self.assertEqual(tables[0]["suggested"], ["{{GROUP_END_NO_BREAK:Q.CTA}}", "{{GROUP_END:Q.CTA}}"])
+        self.assertEqual([end["text"] for end in tables[1]["ends"]], ["{{GROUP_END_N1:R.MES}}"])
+        self.assertEqual(tables[1]["suggested"], ["{{GROUP_END_N2:R.ANIO}}"])     # N1 ya está en el Word
+
+    def test_popup_markers_are_inserted_with_the_cursor_check(self) -> None:
+        self.bench.open("demo/estado_cuenta")
+        self.bench.word = FakeWord(zone="page")
+        warned = self.bench.word_insert_text("{{GROUP_END_N2:CAJA.ANIO}}")
+        self.assertIsNone(warned["inserted"])
+        self.assertIn("GROUP_END_N2", warned["warning"])
+        self.assertEqual(self.bench.word_insert_text("{{GENERATED_AT|HH24:MI}}")["inserted"], "{{GENERATED_AT|HH24:MI}}")
+        with self.assertRaises(ServiceError):
+            self.bench.word_insert_text("{{GROUP_END_N1_NO_BREAK:CAJA.ANIO}}")
+
     def test_library_warns_when_the_folder_page_is_not_the_page_items_page(self) -> None:
         (self.root / "demo" / "estado_cuenta").rename(self.root / "demo" / "P70 - estado_cuenta")
         entry = next(item for item in self.bench.library()["projects"] if item["code"] == "estado_cuenta")

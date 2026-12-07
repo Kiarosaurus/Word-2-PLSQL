@@ -847,12 +847,109 @@ class Workbench:
             self.validate(project)
         # Los sinónimos viejos (KEEP_BOTTOM) se aceptan pero no se ofrecen; AUTO solo sirve con el modelo de Reports.
         model = _has_reports_model(project.report)
+        # Las variantes de GROUP_END se arman en su ventana («Ver más»), no se listan una por una.
         catalog = [spec for spec in marker_catalog(mode)
-                   if not spec.get("hidden") and (spec["kind"] != "AUTO" or model)]
+                   if not spec.get("hidden") and (spec["kind"] != "AUTO" or model)
+                   and spec["kind"] not in _FOLDED]
         for spec in catalog:
             spec["insert_pair"] = _pairable(spec)
+            if spec["kind"] in _POPUPS and mode == "layout":
+                spec["popup"] = _POPUPS[spec["kind"]]
+        # Lo que abre va antes de lo que cierra (GROUP … GROUP_END, KEEP … KEEP_END).
+        catalog.sort(key=lambda spec: _PALETTE_RANK.get(spec["kind"], len(_PALETTE_RANK)))
         return {"project": project.id, "mode": mode, "catalog": catalog,
                 "queries": self._query_columns(), "stale": self._definition is None}
+
+    def group_end_options(self) -> dict[str, Any]:
+        """Grupos y cierres que ya están en las tablas del Word guardado, con los cierres que les corresponden."""
+
+        from docx import Document
+        from docx.oxml.ns import qn
+
+        from ..markers import straight_quotes
+
+        tables = []
+        body = Document(str(self._docx())).element.body
+        for number, table in enumerate(body.iter(qn("w:tbl")), start=1):
+            opens: list[dict[str, str]] = []
+            ends: list[dict[str, str]] = []
+            first = ""
+            for row in table.iter(qn("w:tr")):
+                text = straight_quotes(" ".join(
+                    "".join(t.text or "" for t in paragraph.iter(qn("w:t")))
+                    for paragraph in row.iter(qn("w:p"))))
+                if not first and text.strip():
+                    first = _BRACES.sub("", text).strip()
+                for match in _GROUP_MARKS.finditer(text):
+                    kind, name = match.group(1).upper(), match.group(2).strip().upper()
+                    entry = {"kind": kind, "name": name, "text": f"{{{{{kind}:{name}}}}}"}
+                    (ends if kind.startswith("GROUP_END") else opens).append(entry)
+            if not opens and not ends:
+                continue
+            keys = list(dict.fromkeys(entry["name"] for entry in opens))
+            closed = {entry["name"] for entry in ends}      # cada grupo lleva un solo cierre
+            if len(keys) == 1:
+                suggested = [f"{{{{GROUP_END_NO_BREAK:{keys[0]}}}}}", f"{{{{GROUP_END:{keys[0]}}}}}"]
+                suggested = [] if keys[0] in closed else suggested
+            else:                                  # de adentro (el último grupo) hacia afuera
+                suggested = [f"{{{{GROUP_END_N{level}:{key}}}}}" for level, key in enumerate(reversed(keys), start=1)
+                             if key not in closed]
+            tables.append({"table": number, "title": " ".join(first.split())[:60], "groups": opens, "ends": ends,
+                           "suggested": suggested})
+        return {"tables": tables}
+
+    def group_end_text(self, name: str, mode: str = "no_break", level: int = 1) -> str:
+        """El cierre de grupo armado en su ventana: sin salto, con salto o por nivel (N1, N2…)."""
+
+        name = str(name or "").strip().upper()
+        if not re.fullmatch(r"[A-Z][A-Z0-9_$#]{0,29}(?:\.[A-Z][A-Z0-9_$#]{0,29})?", name):
+            raise ServiceError("Elija el grupo que se cierra: CONSULTA.COLUMNA o el nombre del campo de Reports.")
+        if mode == "level":
+            try:
+                level = int(level)
+            except (TypeError, ValueError):
+                level = 0
+            if not 1 <= level <= 9:
+                raise ServiceError("El nivel va de 1 (el grupo más interno) a 9.")
+            return f"{{{{GROUP_END_N{level}:{name}}}}}"
+        kinds = {"no_break": "GROUP_END_NO_BREAK", "break": "GROUP_END"}
+        if mode not in kinds:
+            raise ServiceError(f"Tipo de cierre desconocido: {mode}")
+        return f"{{{{{kinds[mode]}:{name}}}}}"
+
+    def generated_at_text(self, mask: str = "") -> str:
+        mask = str(mask or "").strip()
+        try:
+            return format_marker("GENERATED_AT", None, mask or None)
+        except ValueError as exc:
+            raise ServiceError(str(exc)) from exc
+
+    def word_insert_text(self, text: str, force: bool = False) -> dict[str, Any]:
+        """Inserta un marcador ya armado (ventanas «Ver más»); avisa si el cursor está donde no vale."""
+
+        text = str(text or "").strip()
+        match = re.fullmatch(r"\{\{(.+)\}\}", text, re.DOTALL)
+        inner = match.group(1).upper() if match else ""
+        from ..markers import MARKER_PATTERN, UNQUALIFIED_PATTERN
+
+        if not (MARKER_PATTERN.match(inner) or UNQUALIFIED_PATTERN.match(inner)):
+            raise ServiceError(f"No es un marcador válido: {text}")
+        kind = re.split(r"[:|]", inner, maxsplit=1)[0]
+        return self._insert_checked(text, kind, force)
+
+    def _insert_checked(self, text: str, kind: str, force: bool) -> dict[str, Any]:
+        from ..markers import zones_for
+
+        docx = self._docx()
+        zones = zones_for(kind)
+        if not force and zones is not None:
+            zone = self._in_word(lambda: self._word().cursor_zone(docx))["zone"]
+            if not _zone_fits(zone, zones):
+                spec = spec_for(kind)
+                return {"inserted": None, "zone": zone, "warning": (
+                    f"El cursor está en {_CURSOR_TEXT[zone]}, y {{{{{kind}}}}} va en otro lugar. "
+                    + ((zone_text(spec) if spec else None) or ""))}
+        return self._in_word(lambda: self._word().insert_text(docx, text))
 
     def _query_columns(self) -> dict[str, list[str]]:
         from ..sql_review import analyze_select
@@ -894,15 +991,7 @@ class Workbench:
         """Inserta el marcador en el cursor de Word; si el cursor está donde el marcador no vale, primero avisa."""
 
         text = self.marker_text(kind, query, column, mask)
-        docx = self._docx()
-        spec = spec_for(str(kind).upper())
-        if not force and spec is not None and spec.zones is not None:
-            zone = self._in_word(lambda: self._word().cursor_zone(docx))["zone"]
-            if not _zone_fits(zone, spec.zones):
-                return {"inserted": None, "zone": zone, "warning": (
-                    f"El cursor está en {_CURSOR_TEXT[zone]}, y {{{{{spec.kind}}}}} va en otro lugar. "
-                    + (zone_text(spec) or ""))}
-        return self._in_word(lambda: self._word().insert_text(docx, text))
+        return self._insert_checked(text, spec_for(str(kind).upper()).kind, force)
 
     def word_insert_pair(self, kind: str) -> dict[str, Any]:
         """Apertura y cierre de una región de párrafos ({{KEEP}} … {{KEEP_END}}), con el cursor en el medio."""
@@ -965,6 +1054,22 @@ class Workbench:
 _CURSOR_ZONES = {"page": {"page"}, "body": {"body"},
                  "table": {"cell", "data-header", "data-body", "data-group", "data-footer", "group-bottom"}}
 _CURSOR_TEXT = {"page": "el encabezado o el pie de Word", "body": "un párrafo del cuerpo", "table": "una tabla"}
+
+# Paleta: variantes que se arman en la ventana de su marcador y marcadores que abren una ventana.
+_FOLDED = frozenset({"GROUP_END_NO_BREAK", "GROUP_END_N", "GROUP_END_BREAK"})
+_POPUPS = {"GROUP_END": "group_end", "GENERATED_AT": "generated_at"}
+# Orden dentro de cada categoría: lo que abre antes de lo que cierra, como se escribe en el Word.
+_PALETTE_RANK = {kind: rank for rank, kind in enumerate((
+    "TABLE_HEADER", "PAGE_HEADER", "TABLE_HEADER_REPEAT", "GROUP_HEADER",
+    "GROUP", "GROUP_REPEAT", "GROUP_END", "GROUP_BOTTOM",
+    "KEEP", "KEEP_END", "REPORT_BOTTOM", "WRAP",
+    "COLUMNS", "TABLE", "AFTER", "COLUMNS_END",
+))}
+# {{GROUP…:NOMBRE}} y {{GROUP_END…:NOMBRE}} escritos en el Word (sin formato después de |).
+_GROUP_MARKS = re.compile(
+    r"\{\{\s*(GROUP(?:_REPEAT|_HEADER)?|GROUP_END(?:_N[1-9][0-9]*|_NO_BREAK|_BREAK)?)\s*:\s*([^{}|]+?)\s*\}\}",
+    re.IGNORECASE)
+_BRACES = re.compile(r"\{\{.*?\}\}", re.DOTALL)
 
 
 def _zone_fits(zone: str, zones: frozenset[str]) -> bool:

@@ -323,6 +323,22 @@ class Api:
         return self._workbench.word_insert_marker(kind, query, column, mask, force=bool(force))
 
     @_guard
+    def word_text(self, text: str, force: bool = False) -> dict[str, Any]:
+        return self._workbench.word_insert_text(text, force=bool(force))
+
+    @_guard
+    def group_end_options(self) -> dict[str, Any]:
+        return self._workbench.group_end_options()
+
+    @_guard
+    def group_end_text(self, name: str, mode: str = "no_break", level: int = 1) -> dict[str, Any]:
+        return {"text": self._workbench.group_end_text(name, mode, level)}
+
+    @_guard
+    def generated_at_text(self, mask: str = "") -> dict[str, Any]:
+        return {"text": self._workbench.generated_at_text(mask)}
+
+    @_guard
     def word_pair(self, kind: str) -> dict[str, Any]:
         return self._workbench.word_insert_pair(kind)
 
