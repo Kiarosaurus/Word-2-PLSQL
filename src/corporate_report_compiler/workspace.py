@@ -242,7 +242,7 @@ def folder_renames(projects_root: Path | None = None) -> list[tuple[Path, str]]:
     """(carpeta, nombre nuevo) de cada proyecto de la carpeta principal cuyo nombre no sigue el formato
     «P<página> - <código> - <descripción>» con la página de sus Page Items (la descripción se conserva).
 
-    Solo los proyectos sueltos en ``proyectos/``: los que están dentro de una subcarpeta (``demo/``)
+    Solo los proyectos sueltos en ``proyectos/``: los que están dentro de una subcarpeta
     se dejan como están.
     """
 

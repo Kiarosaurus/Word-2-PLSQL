@@ -23,9 +23,8 @@ dist/
 wheels/
 tmp/
 
-# proyectos/: only the demo is versioned; projects created from a DOCX stay local
-/proyectos/*
-!/proyectos/demo/
+# proyectos/: work data, never versioned (the synthetic example lives in fixtures/academico)
+/proyectos/
 
 # Backups left by re-importing a DOCX into proyectos/<nombre>/ (older versions of the tool)
 proyectos/**/*.bak
