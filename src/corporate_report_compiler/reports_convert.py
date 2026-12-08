@@ -103,6 +103,22 @@ def tokens(code: str) -> list[tuple[str, str]]:
     return [(match.lastgroup, match.group()) for match in TOKEN.finditer(code)]
 
 
+def without_comments(code: str | None) -> str:
+    """El código sin comentarios (un espacio en su lugar); los literales quedan intactos."""
+
+    return "".join(" " if kind == "comment" else text for kind, text in tokens(code or ""))
+
+
+def can_hide(code: str | None) -> bool:
+    """Si un disparador puede devolver FALSE: la palabra FALSE fuera de comentarios y literales.
+
+    Un RDF suele dejar la versión anterior comentada (``return (TRUE); /* ... return (FALSE) */``):
+    esa no cuenta.
+    """
+
+    return any(kind == "ident" and text.upper() == "FALSE" for kind, text in tokens(code or ""))
+
+
 def with_break_order(sql: str, positions: list[tuple[int, bool]]) -> str:
     """Antepone al ORDER BY del SQL las columnas de ruptura (por posición), como Reports.
 

@@ -90,6 +90,18 @@ class AdminTests(unittest.TestCase):
         with self.assertRaises(ServiceError):
             self.bench.set_local_objects(["1X"], [])
 
+    def test_review_trigger_writes_and_removes_its_entry(self) -> None:
+        result = self.bench.review_trigger("r_5", "0123456789ab", "  filtrado en   q_q_3.sql ")
+        self.assertTrue(result["reviewed"])
+        self.assertTrue(result["version"])                                 # versión antes de cambiar
+        raw = json.loads(self.report.read_text(encoding="utf-8"))
+        self.assertEqual(raw["reviewed_triggers"], {"R_5": {"code": "0123456789ab", "reason": "filtrado en q_q_3.sql"}})
+        self.assertIsNone(self.bench.review_trigger("R_5", "0123456789ab", "filtrado en q_q_3.sql")["version"])
+        self.assertFalse(self.bench.review_trigger("R_5", "0123456789ab", "")["reviewed"])   # sin motivo: lo quita
+        self.assertNotIn("reviewed_triggers", json.loads(self.report.read_text(encoding="utf-8")))
+        with self.assertRaises(ServiceError):
+            self.bench.review_trigger("R_5", "no-es-huella", "x")
+
     def test_palette_columns_follow_the_sql_on_disk_even_with_errors(self) -> None:
         self.assertIn("SEDE", self.bench.marker_palette()["queries"]["ALUMNO"])
         sql = self.report.parent / "q_alumno.sql"

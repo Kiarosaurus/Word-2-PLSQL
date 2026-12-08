@@ -74,7 +74,7 @@ Marcadores integrados (van completos, porque no llevan nombre):
 
 Marcas de estructura (no se imprimen; le dicen al compilador qué hacer con la fila, la celda o el párrafo donde están):
 - Filas de una tabla de datos: TABLE_HEADER, GROUP, GROUP_REPEAT, GROUP_HEADER, GROUP_END, GROUP_END_NO_BREAK, GROUP_END_N1, GROUP_END_N2... Se escriben al INICIO de la primera celda de su fila (ver "Tablas de datos").
-- Visibilidad: {{SHOW_IF:NOMBRE1, NOMBRE2}} al inicio de la fila que se repite (la fila se imprime si alguno de esos valores es distinto de 0) o de una fila {{GROUP:...}} (el grupo se imprime si la suma de alguno es distinta de 0). {{HIDE_EMPTY}} en una fila {{GROUP:...}}: el grupo no se imprime si no le quedan filas visibles. {{SHOW_EMPTY}} en la fila {{GROUP:...}} de la consulta padre: el grupo se imprime aunque no tenga detalle (solo si el usuario lo pide; requiere el .rdf). {{ROW_IF:PARAMETRO='valor'}} en una celda de una tabla de MAQUETACIÓN: toda esa fila se imprime solo si el parámetro de texto tiene ese valor.
+- Visibilidad: {{SHOW_IF:NOMBRE1, NOMBRE2}} al inicio de la fila que se repite (la fila se imprime si alguno de esos valores es distinto de 0) o de una fila {{GROUP:...}} (el grupo se imprime si la suma de alguno es distinta de 0), o al inicio de un párrafo o de una celda de una tabla de MAQUETACIÓN (ese párrafo se imprime si alguno tiene valor: número distinto de 0 o texto no vacío; si a la fila no le queda nada visible, desaparece). {{HIDE_EMPTY}} en una fila {{GROUP:...}}: el grupo no se imprime si no le quedan filas visibles. {{SHOW_EMPTY}} en la fila {{GROUP:...}} de la consulta padre: el grupo se imprime aunque no tenga detalle (solo si el usuario lo pide; requiere el .rdf). {{ROW_IF:PARAMETRO='valor'}} en una celda de una tabla de MAQUETACIÓN: toda esa fila se imprime solo si el parámetro de texto tiene ese valor.
 - Bloques del cuerpo: {{KEEP}} ... {{KEEP_END}} (lo que hay entre ambas se imprime completo en una misma hoja: actas, recuadros de firma); {{REPORT_BOTTOM}} (desde ese párrafo, el contenido va al pie de la ÚLTIMA hoja: firmas y vistos buenos). Cada una en un párrafo propio.
 - {{GROUP_BOTTOM:NOMBRE}}: en una tabla de maquetación que sigue a una tabla de datos con {{GROUP_END:NOMBRE}}; desde la fila donde está, esa tabla va al pie de la hoja de CADA grupo (firmas de cada comprobante).
 - {{WRAP}} en una celda: su texto baja de línea aunque el campo de Reports sea de alto fijo.
@@ -178,6 +178,7 @@ Además de las capturas, puedo indicarte cómo debe comportarse el reporte. Mis 
 - "Mostrar el cliente aunque no tenga movimientos" -> {{SHOW_EMPTY}} en la fila {{GROUP:...}} de la consulta padre
 - "Esta fila solo sale si el parámetro P vale V" (ej. solo en diciembre) -> {{ROW_IF:P='V'}} en una celda de esa fila (tabla de maquetación)
 - "Mostrar 'Observación:' solo si hay observación" -> {{LABEL:OBS|Observación:}} {{FIELD:OBS}}
+- "Mostrar el descuento y su rótulo solo si no es 0" -> {{SHOW_IF:DESCUENTO}} al inicio de la celda del rótulo y de la celda del valor
 - "Que el texto largo baje de línea / no se corte" -> {{WRAP}} en esa celda
 - "Que este bloque no se parta entre hojas" -> {{KEEP}} antes y {{KEEP_END}} después
 - "Firmas al final del reporte / al pie de la última hoja" -> Párrafo {{REPORT_BOTTOM}} antes de las firmas

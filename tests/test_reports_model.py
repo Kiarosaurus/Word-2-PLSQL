@@ -777,7 +777,8 @@ class LayoutEngineStaticTests(unittest.TestCase):
         self.assertLess(replay.index("IF l_play.w = p_w AND l_play.clip = NVL(p_clip, FALSE) THEN"),
                         replay.index("finish_line;"))
         self.assertLess(replay.index("finish_line;"), replay.index("resolve("))
-        self.assertEqual(para.count("keep_play(TRUE);"), 1)
+        self.assertEqual(para.count("keep_play(TRUE);"), 2)          # SHOW_IF del párrafo y marcadores vacíos
+        self.assertLess(para.index("NOT para_shown(g_paras(p_para).si)"), para.index("IF NOT l_visible AND l_markers"))
         self.assertEqual(para.count("keep_play(FALSE);"), 1)
         clear = body[body.index("PROCEDURE clear_layout IS"):body.index("END clear_layout;")]
         for reset in ("g_plays.DELETE;", "g_record := FALSE;", "g_replay := FALSE;"):
@@ -875,7 +876,10 @@ class LayoutEngineStaticTests(unittest.TestCase):
         # «Valor si es nulo» al leer filas y al imprimir.
         self.assertIn("null_default(UPPER(p_desc(i).col_name)", body)
         resolver = body[body.index("FUNCTION resolve("):body.index("END resolve;")]
-        self.assertEqual(resolver.count("null_default("), 4)        # FIELD, COLUMN, SUM y AVG
+        self.assertEqual(resolver.count("null_default("), 5)        # FIELD, LABEL, COLUMN, SUM y AVG
+        # LABEL ve el «Valor si es nulo» como FIELD: el rótulo sale si el campo imprime algo.
+        label = resolver[resolver.index("ELSIF l_token LIKE 'LABEL:%' THEN"):resolver.index("ELSIF l_token LIKE 'COLUMN:%'")]
+        self.assertIn("null_default(SUBSTR(l_name, l_dot + 1)", label)
         # {{AVG:}} / {{COUNT:}}: el conteo de no nulos viaja junto a la suma (tabla, grupos y cierres).
         self.assertIn("ELSIF l_token LIKE 'AVG:%' OR l_token LIKE 'COUNT:%' THEN", resolver)
         self.assertIn("add_total(l_key || c_cnt, CASE WHEN value_is_null(g_row(l_key)) THEN 0 ELSE 1 END);", body)

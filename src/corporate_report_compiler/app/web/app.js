@@ -398,6 +398,10 @@ function issueCard(item) {
       onclick: () => copyText(text.replace(/\.\.\.$/, ""), "Texto copiado: búsquelo en Word con Ctrl+B.") },
       "Copiar el texto"));
   }
+  if (item.detail) {
+    where.append(el("button", { class: "link", title: "Código, referencias resueltas, reglas que ya aplica la tabla y opciones",
+      onclick: () => run(() => showDetail(item)) }, "Ver detalle"));
+  }
   if (item.fix) {
     where.append(el("button", { class: "link", onclick: () => copyText(item.written, "Marcador copiado: búsquelo en Word con Ctrl+B.") },
       "Copiar el marcador"),
@@ -405,6 +409,56 @@ function issueCard(item) {
   }
   if (where.childNodes.length) card.append(where);
   return card;
+}
+
+// Detalle de un disparador del RDF sin convertir (LAYOUT-REPORTS-020): los datos los arma el
+// compilador (trigger_detail.py); aquí solo se muestran, sin texto propio de cada reporte.
+async function showDetail(item) {
+  const detail = item.detail;
+  const section = (title, ...content) => [el("h4", { class: "dt-title" }, title), ...content];
+  const list = (items) => el("ul", {}, items.map((text) => el("li", {}, text)));
+  const references = detail.references.length
+    ? detail.references.map((ref) => el("div", { class: "dt-ref", style: `margin-left: ${ref.depth * 14}px` },
+        el("code", {}, `:${ref.name}`), " ", ref.text, ref.code ? el("pre", {}, ref.code) : null))
+    : [el("p", {}, "No usa referencias :X.")];
+  const reason = el("input", { type: "text", placeholder: "Ej.: filtrado en q_q_3.sql; la diferencia no aplica" });
+  const body = [
+    el("p", {}, el("b", {}, detail.object), ` · grupo ${detail.group} · consulta ${detail.query} · alcance: `,
+      el("b", {}, detail.scope_text)),
+    detail.previous_review ? el("p", { class: "dt-warn" },
+      `Revisado antes con otro código («${detail.previous_review}»): el disparador cambió en el RDF.`) : null,
+    ...section("Disparador (RDF)", el("pre", {}, detail.code)),
+    ...section("Referencias", ...references,
+      detail.externals.length ? el("p", {}, "Funciones de la base: ", el("code", {}, detail.externals.join(", "))) : null),
+    ...section("Lo que el compilador aplica hoy", list(detail.applied)),
+    ...section("Diferencia con Reports", el("p", {}, detail.ignored)),
+    ...section(`Opciones (alcance ${detail.scope_text})`, list(detail.options)),
+    el("label", {}, "Motivo para marcarlo revisado"), reason,
+  ].filter(Boolean);
+  const name = detail.review_name || detail.object.split(" ").pop();
+  for (;;) {
+    const pending = ask({ title: `Disparador ${name} del RDF`, body, buttons: [
+      { label: "Cerrar", value: null },
+      { label: "Copiar el detalle", value: "copy" },
+      { label: "Marcar revisado", value: "review", primary: true },
+    ] });
+    $("modal-body").parentElement.scrollTop = 0;      // ask() enfoca el motivo, al final: se lee desde arriba
+    const choice = await pending;
+    if (choice === "copy") {
+      await copyText(item.detail_text || detail.code, "Detalle copiado.");
+      continue;
+    }
+    if (choice !== "review") return;
+    if (!reason.value.trim()) {
+      toast("Escriba el motivo: queda en el .report.json junto a la huella del disparador.");
+      continue;
+    }
+    const result = await call("review_trigger", name, detail.fingerprint, reason.value.trim());
+    toast(result.version
+      ? `${name} marcado revisado (se guardó una versión antes). Si el RDF cambia, el aviso vuelve.`
+      : `${name} ya estaba revisado con ese motivo.`);
+    return;
+  }
 }
 
 function compiledNotice(result) {
@@ -685,6 +739,8 @@ window.app = {
 
 // ------------------------------------------------------------------ marcadores e inserción en Word
 const MARKER_ORDER = ["valor", "total", "fila", "grupo", "página", "sistema", "región", "visibilidad", "columnas"];
+// Nombre que se muestra cuando el interno se presta a confusión («columnas» no son las del SQL).
+const CATEGORY_LABEL = { "columnas": "Tablas lado a lado" };
 
 async function loadMarkers(force = false) {
   const at = state.validation ? state.validation.at : "";
@@ -738,7 +794,7 @@ function renderMarkers() {
   }
   const order = [...byCategory.keys()].sort((a, b) => (MARKER_ORDER.indexOf(a) + 99) % 99 - (MARKER_ORDER.indexOf(b) + 99) % 99);
   for (const category of order) {
-    box.append(el("div", { class: "mk-category" }, sentence(category)));
+    box.append(el("div", { class: "mk-category" }, CATEGORY_LABEL[category] || sentence(category)));
     for (const help of MARKER_HELP[category] || []) box.append(help());
     for (const spec of byCategory.get(category)) {
       const shown = markerPreview(spec);

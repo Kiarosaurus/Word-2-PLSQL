@@ -255,6 +255,13 @@ class Api:
         return result
 
     @_guard
+    def review_trigger(self, name: str, code: str, reason: str = "") -> dict[str, Any]:
+        with self._busy:
+            result = self._workbench.review_trigger(name, code, reason)
+        self._validation.request()
+        return result
+
+    @_guard
     def set_disposition(self, value: str) -> dict[str, Any]:
         with self._busy:
             result = self._workbench.set_disposition(value)

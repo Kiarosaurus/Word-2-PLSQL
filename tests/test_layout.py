@@ -414,11 +414,14 @@ class LayoutReaderTests(unittest.TestCase):
                 template, diagnostics = self.notas_table(rows)
                 self.assertIsNone(template)
                 self.assertIn(code, codes(diagnostics))
+        # Fuera de una tabla de datos: SHOW_IF condiciona el párrafo; HIDE_EMPTY sigue siendo un error.
         document = base_document()
         tool.run(document.add_paragraph(), "{{SHOW_IF:NOTAS.NOTA}}Fuera de tabla")
+        tool.run(document.add_paragraph(), "{{HIDE_EMPTY}}Otro")
         data_table(document, ["{{COLUMN:NOTAS.CURSO}}"])
         template, diagnostics = self.read(document)
-        self.assertIn("LAYOUT-SHOWIF-001", codes(diagnostics))
+        self.assertEqual([item.code for item in diagnostics.items if item.code.startswith("LAYOUT-SHOWIF")],
+                         ["LAYOUT-SHOWIF-001"])
 
     def test_show_empty_marks_the_direct_parent_group_of_linked_queries(self) -> None:
         def read(first: str, second: str, model=None):
@@ -471,6 +474,91 @@ class LayoutReaderTests(unittest.TestCase):
         self.assertIn("R_Q1", warning.message)
         self.assertIn(":CF_DEUDA > 0", warning.message)                  # su código, para trasladarlo a mano
         self.assertIn("{{SHOW_IF", warning.suggestion)
+        self.assertEqual(warning.detail["scope"], "otro")                  # CF_DEUDA no está en el modelo
+        self.assertIn("no está en el Modelo de Datos", warning.detail["references"][0]["text"])
+
+    def trigger_model(self):
+        """Q_3 (grupos SUM_NOPROCE > NO_PROCE) y Q_10 con su total de reporte, como RPC004."""
+        from corporate_report_compiler.reports_model import ReportsColumn as C
+
+        model = self.linked_model()
+        model.parameters = {"COD": {"datatype": "character"}, "PRESTAMO": {"datatype": "character"}}
+        for query, groups in {"Q_3": {"SUM_NOPROCE": ["CHE"], "NO_PROCE": ["MONTO"]},
+                              "Q_10": {"G_GRACIA": ["NRO"], "G_DET": ["IMPORTE1"]}}.items():
+            model.queries[query] = {"name": query, "sql": "select 1 from dual", "columns": []}
+            model.group_order[query] = list(groups)
+            for group, columns in groups.items():
+                model.groups[group] = columns
+                for column in columns:
+                    model.columns[column] = C(column, query, group, "column", datatype="N")
+        model.columns["CS_IMP"] = C("CS_IMP", "Q_10", "G_GRACIA", "summary", source="IMPORTE1", function="sum",
+                                    datatype="N", reset="G_GRACIA")
+        model.columns["CS_TOT"] = C("CS_TOT", "Q_10", None, "summary", source="CS_IMP", function="sum",
+                                    datatype="N", reset="REPORT")
+        model.columns["CF_DEUDA"] = C("CF_DEUDA", "Q_0", None, "formula", datatype="N", unit="cf_deudaformula",
+                                      formula_code="function CF_deudaFormula return Number is begin "
+                                                   "return(pkg.saldo(:cod, :prestamo) - f_cuo(:cod)); end;")
+        model.frame_names = {"SUM_NOPROCE": "R_5", "G_GRACIA": "GRACIA", "NO_PROCE": "R_ROW"}
+        return model
+
+    def test_unconverted_triggers_carry_their_references_rules_and_scope_options(self) -> None:
+        from types import SimpleNamespace
+        from corporate_report_compiler.layout_compiler import _report_triggers
+        from corporate_report_compiler.trigger_detail import detail_lines
+
+        model = self.trigger_model()
+        hide = "function {0} return boolean is begin if {1} then return (TRUE); else return (FALSE); end if; end;"
+        model.frame_triggers = {"SUM_NOPROCE": hide.format("r5", ":cf_deuda>0"),
+                                "G_GRACIA": hide.format("g", "NVL(:CS_TOT,0)>0"),
+                                "NO_PROCE": hide.format("r", ":MONTO > 100 and :COD = '1'")}
+        template = SimpleNamespace(layout={"body": [{"k": "D", "q": "Q_3", "he": True, "hd": []},
+                                                    {"k": "D", "q": "Q_10", "he": True, "hd": []}]})
+        diagnostics = Diagnostics()
+        _report_triggers(model, template, {"Q_3", "Q_10"}, diagnostics)
+        details = {item.detail["object"]: item.detail for item in diagnostics.items}
+        constant, total, row = details["marco R_5"], details["marco GRACIA"], details["marco R_ROW"]
+        self.assertEqual((constant["scope"], total["scope"], row["scope"]), ("constante", "total", "fila"))
+        # Referencias resueltas: la fórmula con su código y lo que usa; la cadena de totales.
+        self.assertEqual([(ref["depth"], ref["name"]) for ref in constant["references"]],
+                         [(0, "CF_DEUDA"), (1, "COD"), (1, "PRESTAMO")])
+        self.assertIn("pkg.saldo", constant["references"][0]["code"])
+        self.assertEqual(constant["externals"], ["F_CUO", "PKG.SALDO"])
+        self.assertEqual([ref["name"] for ref in total["references"]], ["CS_TOT", "CS_IMP", "IMPORTE1"])
+        self.assertIn("reset reporte", total["references"][0]["text"])
+        # Lo que ya aplica la tabla y las opciones del alcance (texto fijo, con la consulta).
+        self.assertIn("Q_3: sin filas → la tabla no se imprime", constant["applied"])
+        self.assertIn("WHERE de Q_3", constant["options"][0])
+        self.assertIn("SUM(col) OVER ()", " ".join(total["options"]))
+        self.assertIn("{{SHOW_IF:Q_3.COL}}", row["options"][0])
+        self.assertTrue(all("Marcar revisado" in detail["options"][-1] for detail in details.values()))
+        text = "\n".join(detail_lines(constant))
+        for part in ("Disparador (RDF):", "Referencias:", "Lo que el compilador aplica hoy:", "Opciones"):
+            self.assertIn(part, text)
+
+    def test_reviewed_triggers_silence_the_warning_until_the_code_changes(self) -> None:
+        from types import SimpleNamespace
+        from corporate_report_compiler.layout_compiler import _report_triggers, _reviewed_triggers
+        from corporate_report_compiler.trigger_detail import fingerprint
+
+        model = self.trigger_model()
+        code = "function r5 return boolean is begin if :cf_deuda>0 then return (TRUE); else return (FALSE); end if; end;"
+        model.frame_triggers = {"SUM_NOPROCE": code}
+        template = SimpleNamespace(layout={"body": [{"k": "D", "q": "Q_3", "he": True, "hd": []}]})
+        reviewed = {"R_5": {"code": fingerprint(code.upper()), "reason": "filtrado en q_q_3.sql"}}   # huella sin mayúsculas
+        diagnostics = Diagnostics()
+        triggers = _report_triggers(model, template, {"Q_3"}, diagnostics, reviewed)
+        self.assertEqual([(item["status"], item.get("reason")) for item in triggers], [("revisado", "filtrado en q_q_3.sql")])
+        self.assertNotIn("LAYOUT-REPORTS-020", codes(diagnostics))
+        model.frame_triggers["SUM_NOPROCE"] = code.replace(">0", ">10")      # el RDF cambió: el aviso vuelve
+        diagnostics = Diagnostics()
+        _report_triggers(model, template, {"Q_3"}, diagnostics, reviewed)
+        warning = next(item for item in diagnostics.items if item.code == "LAYOUT-REPORTS-020")
+        self.assertEqual(warning.detail["previous_review"], "filtrado en q_q_3.sql")
+        for wrong in ([], {"R_5": {"code": "x"}}, {"R_5": "texto"}):
+            with self.subTest(wrong=wrong):
+                diagnostics = Diagnostics()
+                self.assertEqual(_reviewed_triggers({"reviewed_triggers": wrong}, diagnostics), {})
+                self.assertIn("LAYOUT-PROJECT-072", codes(diagnostics))
 
     def test_paragraph_indentation_before_after_and_first_line(self) -> None:
         from docx.shared import Mm, Pt

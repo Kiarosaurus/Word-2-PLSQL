@@ -467,6 +467,10 @@ class _Engine:
         cursor = y + _num(para.get("bf"))
         resolved: dict[tuple[int, int], str] = {}
         visible = markers = False
+        if para.get("si") and not self._para_shown(para["si"]):
+            if draw and self.query is None:     # como el motor: no ocupa alto; con «Resaltar datos», una marca
+                self._collapsed(x, y, w, "SHOW_IF: " + ", ".join(para["si"]) + " vacías o en 0")
+            return 0.0
         for i, line in enumerate(lines):
             for j, run in enumerate(line):
                 raw = str(run.get("t") or "")
@@ -479,6 +483,8 @@ class _Engine:
             if visible:
                 break
         if not visible and markers:
+            if draw and self.query is None:     # fuera de las filas de datos (ahí sería ruido)
+                self._collapsed(x, y, w, "sus marcadores quedaron vacíos")
             return 0.0                      # un campo sin dato no deja un hueco
         state = {"first": True, "limit": limit, "y": cursor}
         for i, line in enumerate(lines):
@@ -570,6 +576,26 @@ class _Engine:
                     pending = pending_run = None
             finish()
         return state["y"] + _num(para.get("af")) - y
+
+    def _para_shown(self, names: list[str]) -> bool:
+        """{{SHOW_IF}} de un párrafo, como el motor: alguna columna con valor distinto de 0."""
+
+        for name in names:
+            value = self._value(name)
+            if isinstance(value, bool) or value is None:
+                continue
+            if isinstance(value, (int, float, Decimal)):
+                if value != 0:
+                    return True
+            elif str(value).strip():
+                return True
+        return False
+
+    def _collapsed(self, x: float, y: float, w: float, reason: str) -> None:
+        """Párrafo que no se imprime: con «Resaltar datos» se ve una línea punteada y el motivo."""
+
+        self._emit(f'<div class="cx" title="No se imprime: {html.escape(reason)}" '
+                   f'style="left:{x:.3f}mm;top:{y:.3f}mm;width:{max(_num(w), 1):.3f}mm"></div>')
 
     def _text(self, x: float, y: float, height: float, text: str, run: dict[str, Any], width: float) -> None:
         size = _num(run.get("s"), 10)
@@ -1126,6 +1152,8 @@ _PAGE = """<!doctype html>
   body.tables .tbox { display: block; }
   .v { background: transparent; }
   body.marks .v { background: rgba(36, 80, 143, .14); }
+  .cx { position: absolute; display: none; height: 0; border-top: 1.5px dotted rgba(179, 38, 30, .8); }
+  body.marks .cx { display: block; }
   .overflow { border-top: 2px solid #b3261e; }
   .image { border: 1px dashed #8a8f96; color: #6b7076; font: 7pt Arial; padding: 1mm; overflow: hidden; }
 </style></head>

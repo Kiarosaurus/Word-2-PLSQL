@@ -108,6 +108,10 @@ def _group_end_level(kind: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
+# Zonas fuera de las tablas de datos donde {{SHOW_IF}} condiciona un párrafo (layout: "si").
+STATIC_SHOW_IF = frozenset({"body", "cell"})
+
+
 @dataclass(slots=True)
 class LayoutTemplate:
     source_path: Path
@@ -121,6 +125,10 @@ class LayoutTemplate:
     origins: dict[int, tuple[dict[str, Any], dict[str, Any]]] = field(default_factory=dict)
     # "QUERY:CAJA" / "FIELD:FIRMANTE" -> (origen, ubicación) del primer marcador que los usa.
     places: dict[str, tuple[dict[str, Any] | None, str]] = field(default_factory=dict)
+    # Párrafos fuera de las tablas de datos (cuerpo y celdas): sus FIELD (como se escribieron y
+    # resueltos), sus LABEL, su texto fijo y su {{SHOW_IF}}. Con ellos se comparan los disparadores
+    # de campos y textos del RDF (layout_compiler._object_triggers). No va a layout.json.
+    paragraphs: list[dict[str, Any]] = field(default_factory=list)
 
     def copy_origin(self, original: dict[str, Any], copy: dict[str, Any]) -> None:
         """Un nodo copiado al compilar (por ejemplo, con «bottom_only») conserva el lugar del original."""
@@ -692,11 +700,12 @@ class _Reader:
                     show_empty = had_directive = True
                 if had_directive:
                     run["t"] = SHOW_EMPTY_PATTERN.sub("", HIDE_EMPTY_PATTERN.sub("", SHOW_IF_PATTERN.sub("", run["t"])))
-                    if not zone.startswith("data-"):
+                    if not zone.startswith("data-") and (hide_empty or show_empty or zone not in STATIC_SHOW_IF):
                         self.diagnostics.error(
                             "LAYOUT-SHOWIF-001",
-                            "{{SHOW_IF:...}}, {{HIDE_EMPTY}} y {{SHOW_EMPTY}} solo se admiten en una tabla de datos "
-                            "(fila de detalle o fila {{GROUP:...}}).",
+                            "{{HIDE_EMPTY}} y {{SHOW_EMPTY}} solo se admiten en una fila {{GROUP:...}} de una tabla de "
+                            "datos; {{SHOW_IF:...}}, en una tabla de datos (fila de detalle o de grupo), en un párrafo "
+                            "del cuerpo o en una celda de una tabla fija.",
                             location=location)
                 run["t"] = self.resolve_text(run["t"], location, auto_kind=auto_kind)
                 if zone == "data-body" and query and re.search(
@@ -797,7 +806,11 @@ class _Reader:
             if size is not None and size.get(qn("w:val"), "").isdigit():
                 mark_size = int(size.get(qn("w:val"))) / 2
         indent = self._indent(element, paragraph)
-        return {
+        static_show_if = (self._static_show_if(show_if, zone=zone, location=location)
+                          if show_if and zone in STATIC_SHOW_IF else None)
+        if static_show_if is not None:
+            show_if = []
+        block = {
             "k": "P",
             "al": {1: "C", 2: "R", 3: "L"}.get(int(alignment) if alignment is not None else 0, "L"),
             **indent,
@@ -819,7 +832,65 @@ class _Reader:
             # Párrafo que solo contenía {{GROUP_END:...}}: marca el final y se quita del cuerpo.
             **({"_geo": True} if group_ends and not report_bottom
                and not _paragraph_has_content({"ln": lines, "im": floats}) else {}),
+            **({"si": static_show_if} if static_show_if else {}),
         }
+        if zone in STATIC_SHOW_IF:
+            self._note_static_paragraph(block, zone=zone, location=location)
+        return block
+
+    def _static_show_if(self, texts: list[str], *, zone: str, location: str) -> list[str]:
+        """Columnas de {{SHOW_IF:...}} en un párrafo fuera de las tablas de datos.
+
+        Cada nombre se lee como {{FIELD:}} (CONSULTA.COLUMNA, o con el RDF el campo o la columna de
+        Reports) y se valida igual; el motor imprime el párrafo si alguna tiene valor distinto de 0.
+        """
+
+        columns: list[str] = []
+        for text in texts:
+            for raw in [part.strip() for part in text.split(",") if part.strip()]:
+                resolved = self.resolve_text("{{FIELD:" + raw + "}}", location, auto_kind="FIELD")
+                match = re.fullmatch(r"\{\{FIELD:(" + IDENT + r")\.(" + IDENT + r")(?:\|[^{}]*)?\}\}", resolved,
+                                     re.IGNORECASE)
+                if match is None:
+                    self.diagnostics.error(
+                        "LAYOUT-SHOWIF-002", f"{{{{SHOW_IF:{text}}}}}: «{raw}» no es una columna de una consulta.",
+                        location=location,
+                        suggestion="Escriba CONSULTA.COLUMNA (o, con el RDF, el nombre del campo o de la columna).")
+                    continue
+                self.check_markers(resolved, zone=zone, location=location, braces=False)
+                name = f"{match.group(1).upper()}.{match.group(2).upper()}"
+                if name not in columns:
+                    columns.append(name)
+        if not columns and texts:
+            self.diagnostics.error("LAYOUT-SHOWIF-002", "{{SHOW_IF}} no indica ninguna columna válida.",
+                                   location=location)
+        return columns
+
+    def _note_static_paragraph(self, block: dict[str, Any], *, zone: str, location: str) -> None:
+        """Anota lo que contiene un párrafo fijo (ver LayoutTemplate.paragraphs)."""
+
+        text = "".join(run.get("t", "") for line in block.get("ln", []) for run in line if "img" not in run)
+        fields: list[tuple[str, str]] = []
+        labels: list[tuple[str, str]] = []
+        for match in TOKEN_PATTERN.finditer(text):
+            token = match.group(0)
+            parsed = re.fullmatch(r"\{\{(FIELD|LABEL):(" + IDENT + r")\.(" + IDENT + r")(?:\|([^{}]*))?\}\}", token,
+                                  re.IGNORECASE)
+            if parsed is None:
+                continue
+            column = f"{parsed.group(2).upper()}.{parsed.group(3).upper()}"
+            if parsed.group(1).upper() == "LABEL":
+                labels.append((column, (parsed.group(4) or "").strip()))
+            else:
+                written = self._origins.get(token, token)
+                name = re.match(r"\{\{\s*[A-Z_]*\s*:?\s*([^|}]*)", written, re.IGNORECASE)
+                fields.append(((name.group(1).strip().upper() if name else column), column))
+        plain = re.sub(r"\s+", " ", TOKEN_PATTERN.sub(" ", text)).strip()
+        if fields or labels or plain or block.get("si"):
+            self.template.paragraphs.append({"block": block, "fields": fields, "labels": labels, "text": plain,
+                                             "zone": zone, "location": location,
+                                             "origin": self.locator.locate(self._current_paragraph)
+                                             if self._current_paragraph is not None else None})
 
     @staticmethod
     def _run_parts(run: Any, paragraph: Paragraph) -> list[Any]:

@@ -83,7 +83,7 @@ Los marcadores se escriben en el Word entre dos llaves, sin espacios: `{{COLUMN:
 
 | Marcador | Qué hace | Dónde va | Después de `:` o `\|` |
 |---|---|---|---|
-| `{{SHOW_IF:CONSULTA.COL1, CONSULTA.COL2}}` | La fila (o el grupo) se imprime si alguna columna es distinta de 0. | Solo en la fila que se repite (detalle) o la fila de grupo. | Columnas de la consulta de la tabla, separadas por comas. |
+| `{{SHOW_IF:CONSULTA.COL1, CONSULTA.COL2}}` | La fila (o el grupo, o el párrafo fuera de las tablas de datos) se imprime si alguna columna tiene valor distinto de 0. | Solo en un párrafo del cuerpo, una celda de una tabla de maquetación, la fila que se repite (detalle) o la fila de grupo. | Columnas separadas por comas: en una tabla de datos, de su consulta; en un párrafo o una celda fija, CONSULTA.COLUMNA leída como {{FIELD:}} (texto no vacío, número distinto de 0). |
 | `{{HIDE_EMPTY}}` | El grupo no se imprime si no le quedan filas visibles. | Solo en la fila de grupo. | No lleva. |
 | `{{SHOW_EMPTY}}` | El grupo padre se imprime aunque el detalle no tenga filas. | Solo en la fila de grupo. | No lleva. |
 | `{{ROW_IF:MES='12'}}` | La fila estática se imprime solo si el parámetro tiene ese valor. | Solo en una celda de una tabla de maquetación. | PARAMETRO='valor': un parámetro VARCHAR2 del proyecto y el valor entre comillas simples. |

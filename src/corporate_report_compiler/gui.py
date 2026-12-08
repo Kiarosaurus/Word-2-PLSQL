@@ -71,6 +71,10 @@ def _format_diagnostics(items: list[dict], project_path: Path | None = None) -> 
         lines.append(str(item["message"]))
         if "suggestion" in item:
             lines.append(f"Solución: {item['suggestion']}")
+        if item.get("detail"):
+            from .trigger_detail import detail_lines
+
+            lines += ["  " + line for line in detail_lines(item["detail"])]
         lines.append("")
     return lines
 
@@ -183,10 +187,14 @@ def _reports_summary(result: CompilationResult) -> list[str]:
         )
     triggers = (reports or {}).get("triggers") or []
     converted = [item for item in triggers if item.get("status") == "convertido"]
-    if converted:
+    reviewed = [item for item in triggers if item.get("status") == "revisado"]
+    if converted or reviewed:
         lines.append(f"Disparadores del RDF que ocultan datos: {len(converted)} convertido(s), "
-                     f"{len(triggers) - len(converted)} pendiente(s).")
+                     f"{len(reviewed)} revisado(s), "
+                     f"{len(triggers) - len(converted) - len(reviewed)} pendiente(s).")
         lines += [f"  - {item['kind']} {item['name']} ({item['query']}): {item['rule']}" for item in converted]
+        lines += [f"  - {item['kind']} {item['name']} ({item['query']}): revisado — {item['reason']}"
+                  for item in reviewed]
     if pending:
         lines.append("FALTA INSERTAR O REVISAR:")
         lines += [f"  - [{item['code']}] {item['message']}" for item in pending]

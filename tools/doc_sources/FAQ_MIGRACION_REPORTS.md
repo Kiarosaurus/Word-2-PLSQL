@@ -10,7 +10,7 @@ Un total de la tabla se escribe en el Word como `{{SUM:CONSULTA.COLUMNA}}` en la
 
 ## 3. ¿Cómo se traduce un Format Trigger que oculta un marco?
 
-Los disparadores simples que ocultan datos (por ejemplo `:CS_TOTAL > 0`) se convierten solos. Los que no, aparecen como `LAYOUT-REPORTS-020` con su código PL/SQL. Trasládelos con `{{SHOW_IF:…}}` u `{{HIDE_EMPTY}}` en el Word, o al `WHERE` de la consulta (Manual, sección 13.5.5). Los disparadores que solo cambian el aspecto no se convierten: el aspecto lo define el Word.
+Los disparadores simples que ocultan datos (por ejemplo `:CS_TOTAL > 0`) se convierten solos. Los de marcos que no, aparecen como `LAYOUT-REPORTS-020`; los de campos y textos fijos que el Word no declara, como `LAYOUT-REPORTS-021`. «Ver detalle» muestra el código, sus referencias y las opciones; trasládelos con `{{SHOW_IF:…}}` (también en un párrafo o una celda fija), `{{LABEL:…}}`, `{{HIDE_EMPTY}}` o el `WHERE` de la consulta (Manual, sección 13.5.5). Los disparadores que solo cambian el aspecto no se convierten: el aspecto lo define el Word.
 
 ## 4. ¿Por qué el SQL tiene un ORDER BY que no puse?
 

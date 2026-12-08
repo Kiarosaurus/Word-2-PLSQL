@@ -30,6 +30,7 @@ import shutil
 from .diagnostics import Diagnostics
 from .messages import explain_oserror
 from .layout_reader import read_layout_template
+from .reports_convert import without_comments
 from .reports_convert import CODE_DIR as REPORTS_CODE_DIR, plan_conversion, with_break_order
 from .reports_model import LEGACY_TEMP_PREFIX, TEMP_DIR, discard_conversion, load_reports_model, reports_xml
 from .project import GENERATED_DIRNAME
@@ -587,7 +588,7 @@ def _reports_visibility(model, query_names: set[str]) -> dict[str, dict]:
         for unit, source in model.program_units.items():
             if unit != deepest.lower() + "groupfilter" and not unit.endswith("formattrigger"):
                 continue
-            match = false_if.search(source)
+            match = false_if.search(without_comments(source))
             if match is None:
                 continue
             condition = match.group(1)
@@ -627,7 +628,7 @@ def _parent_frame_hides_zeros(model, query: str) -> bool:
             if group in seen:
                 continue
             seen.add(group)
-            match = false_if.search(getattr(model, "frame_triggers", {}).get(group, ""))
+            match = false_if.search(without_comments(getattr(model, "frame_triggers", {}).get(group, "")))
             if match and zero.search(match.group(1)) and not re.sub(
                     r"\bAND\b|[\s()]", "", zero.sub("", match.group(1)), flags=re.I):
                 return True

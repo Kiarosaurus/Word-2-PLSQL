@@ -230,7 +230,7 @@ Tres juegos de datos ficticios:
 
 Lo que no cabe en una hoja (por ejemplo, una fila más alta que la página) se marca con una línea roja y se cuenta arriba: en el PDF se sale por debajo. Si el diseño haría fallar el reporte en APEX (una combinación vertical más alta que una hoja, un `GROUP_BOTTOM` o `{{REPORT_BOTTOM}}` que no cabe), lo dice arriba en rojo con el mismo motivo. «Abrir en grande» abre la vista previa en otra ventana, a la izquierda, que también se actualiza sola.
 
-Lo único que no puede saber sin la base son los datos: son inventados, y las condiciones (`SHOW_IF`, `ROW_IF`, filtros de Reports) y las fórmulas PL/SQL no se evalúan, así que esas filas se muestran siempre. Las imágenes de Static Files se marcan con un recuadro: `RPT_LAYOUT` todavía no las dibuja. Desde la línea de comandos: `vista-previa --project <proyecto> [--salida <archivo.html>] [--modo normal|estres|extremo] [--abrir]`.
+Lo único que no puede saber sin la base son los datos: son inventados, y las condiciones de las tablas (`SHOW_IF` de filas y grupos, `ROW_IF`, filtros de Reports) y las fórmulas PL/SQL no se evalúan, así que esas filas se muestran siempre. El `SHOW_IF` de un párrafo fijo sí se evalúa con los datos inventados, y «Resaltar datos» marca con una línea punteada roja los párrafos fijos que no se imprimieron. Las imágenes de Static Files se marcan con un recuadro: `RPT_LAYOUT` todavía no las dibuja. Desde la línea de comandos: `vista-previa --project <proyecto> [--salida <archivo.html>] [--modo normal|estres|extremo] [--abrir]`.
 
 #### 3.3.3 Trabajar en el Word desde la ventana
 
@@ -706,10 +706,13 @@ Diagnóstico | Revisar APEX Debug | el mensaje del package indica el parámetro,
 | LAYOUT-DBLINK-001 / 002 | Una tabla o función se usa sin DB link mientras el resto del reporte usa uno | En la tarjeta: «Poner @…» o «Es local a propósito». También en la pestaña Proyecto (Tablas y funciones, Objetos locales) o con `origenes` |
 | LAYOUT-INFER-001 / 002 | Una fila de una tabla se interpretó como fila de grupo, o como títulos que se repiten, sin marca que lo diga | Es un aviso: el reporte sale bien. Para dejarlo escrito, agregue la marca propuesta («Aplicar todas al Word» o `validar --corregir`); sección 13.5.3 |
 | LAYOUT-DBLINK-003 | `SRW.DO_SQL@LINK` u otra llamada SRW con DB link | Quitar el `@...` en `generado/codigo_reports`; SRW es de Oracle Reports y el compilador lo convierte |
-| LAYOUT-SHOWIF-001 | `{{SHOW_IF}}` o `{{HIDE_EMPTY}}` fuera de una tabla de datos, o `{{HIDE_EMPTY}}` en una fila que no es `{{GROUP:...}}` | Moverla a la fila de detalle (SHOW_IF) o a la fila `{{GROUP:...}}` del grupo |
+| LAYOUT-SHOWIF-001 | `{{HIDE_EMPTY}}` o `{{SHOW_EMPTY}}` fuera de una fila `{{GROUP:...}}`, o `{{SHOW_IF}}` en el encabezado o pie de Word | `SHOW_IF` va en la fila de detalle, en una fila `{{GROUP:...}}`, en un párrafo del cuerpo o en una celda de una tabla fija; `HIDE_EMPTY`/`SHOW_EMPTY`, en la fila `{{GROUP:...}}` |
 | LAYOUT-SHOWIF-002 | `{{SHOW_IF}}` sin columnas, con un nombre inválido o con una columna de otra consulta | Usar `CONSULTA.COLUMNA` de la consulta que recorre la tabla, separadas por comas |
 | LAYOUT-SHOWIF-003 | `{{SHOW_EMPTY}}` sin RDF, en un grupo que no es el padre directo del detalle, o junto a `{{HIDE_EMPTY}}`/`{{SHOW_IF}}` | Colocarlo en la fila `{{GROUP:...}}` de la consulta padre directa |
-| LAYOUT-REPORTS-020 | Un disparador del RDF (marco o filtro de grupo) que oculta datos no se convirtió | Trasladar la condición con `{{SHOW_IF}}`/`{{HIDE_EMPTY}}` o al SQL; el aviso muestra su código PL/SQL |
+| LAYOUT-REPORTS-020 | Un disparador del RDF (marco o filtro de grupo) que oculta datos no se convirtió | «Ver detalle» en la tarjeta: código, referencias resueltas, lo que ya aplica la tabla y opciones según el alcance. Si ya lo trasladó, «Marcar revisado» |
+| LAYOUT-REPORTS-021 | Un disparador de un campo o de un texto fijo del RDF oculta algo que el Word no declara (por ejemplo, el rótulo «Descuento:» se oculta en Reports si el descuento es 0) | Escribir el `{{SHOW_IF:...}}` o el `{{LABEL:...}}` que propone el aviso; «Ver detalle» muestra la condición y dónde está en el Word |
+| LAYOUT-INFER-003 | El compilador aplicó a un párrafo el `{{SHOW_IF}}` equivalente al disparador de un campo del RDF | Es un aviso: el reporte sale como en Reports. Para dejarlo escrito, agregue el `{{SHOW_IF:...}}` propuesto al inicio del párrafo |
+| LAYOUT-PROJECT-072 | `reviewed_triggers` mal escrito en el `.report.json` | Usar «Marcar revisado» en el detalle del aviso: escribe la entrada con la huella del disparador |
 | REPORTS-001 | No se encontró rwconverter.exe | Definir la variable RWCONVERTER o convertir el .rdf a .xml en Reports Builder |
 | LAYOUT-TOKEN-001 | Llaves sin cerrar en un párrafo: falta `}}` o sobra `{{` (el mensaje muestra el texto tal como está en el Word) | Escribir dos llaves a cada lado, sin espacios entre ellas: `{{COLUMN:CONSULTA.COLUMNA}}` |
 | LAYOUT-TOKEN-002 | Marcador mal escrito: tipo en español (`{{COLUMNA:…}}`), espacios de más, guion bajo de menos (`REPORTBOTTOM`), nombre que falta o sobra | El mensaje propone el marcador correcto; si es inequívoco, la tarjeta trae «Copiar la corrección» y `--corregir` lo aplica |
@@ -1014,7 +1017,7 @@ Todos los ejemplos usan un mismo reporte: notas por aula y alumno. En los más s
 | `{{FIELD:CONSULTA.COLUMNA}}` | Un valor suelto: la primera fila de la consulta, o la fila del grupo actual dentro de una tabla de datos | `Aula: {{FIELD:NOTAS.AULA}}` | Aula: 3B |
 | `{{FIELD:PARAMETRO}}` | Un parámetro del package o una constante del proyecto | `Año {{FIELD:ANO}}` | Año 2026 |
 | `{{COLUMN:CONSULTA.COLUMNA}}` | La fila de detalle: un valor por registro | `{{COLUMN:NOTAS.CURSO}} \| {{COLUMN:NOTAS.NOTA}}` | Matemática \| 15 |
-| `{{LABEL:CONSULTA.COLUMNA\|texto}}` | Un rótulo que solo aparece si la columna tiene valor | `{{LABEL:NOTAS.OBS\|Observación:}} {{FIELD:NOTAS.OBS}}` | Observación: … (o nada) |
+| `{{LABEL:CONSULTA.COLUMNA\|texto}}` | Un rótulo que solo aparece si la columna tiene valor (con su «Valor si es nulo» de Reports, como `FIELD`: sale si el campo imprime algo, incluido el 0) | `{{LABEL:NOTAS.OBS\|Observación:}} {{FIELD:NOTAS.OBS}}` | Observación: … (o nada) |
 | `{{AUTO:NOMBRE}}` | Con el RDF cargado: el compilador decide si es FIELD, COLUMN o SUM según dónde está | `{{AUTO:F_SALDO}}` | — |
 | `\|máscara` | Formato de número o fecha (TO_CHAR) al final de cualquier valor | `{{COLUMN:NOTAS.NOTA\|990.00}}`, `{{FIELD:Q.FECHA\|DD/MM/YYYY}}` | 15.00, 19/11/2026 |
 | `{{PAGE}}` y `{{PAGES}}` | Número de página; solo en el encabezado o pie de Word | `Página {{PAGE}} de {{PAGES}}` | Página 1 de 3 |
@@ -1174,8 +1177,17 @@ Primero, el SQL: la tabla solo imprime lo que la consulta del detalle devuelve. 
 |---|---|---|
 | `{{SHOW_IF:Q.A, Q.B}}` | Fila de detalle | La fila se imprime si **alguna** de esas columnas es distinta de 0 y no nula. Sus valores igual cuentan en los totales |
 | `{{SHOW_IF:Q.A, Q.B}}` | Fila `{{GROUP:...}}` | El grupo se imprime si la **suma** de alguna de esas columnas dentro del grupo es distinta de 0; si no, desaparece completo (encabezado, subgrupos, filas y cierres) |
+| `{{SHOW_IF:Q.A, Q.B}}` | Párrafo del cuerpo o celda de una tabla fija | El párrafo se imprime si **alguna** columna tiene valor: un número distinto de 0, un texto no vacío o una fecha. Cada columna se lee como `{{FIELD:}}` (primera fila de su consulta, con su «Valor si es nulo»). Si no, el párrafo no ocupa alto |
 | `{{HIDE_EMPTY}}` | Fila `{{GROUP:...}}` | Si al grupo no le queda ninguna fila visible, desaparece completo. Sin la marca, el grupo se imprime aunque esté vacío |
 | `{{SHOW_EMPTY}}` | Fila `{{GROUP:...}}` de la consulta padre directa (Data Links) | Las filas padre **sin** filas hijas también se imprimen (encabezado y cierre con totales en 0), como un marco padre de Reports sin hijos |
+
+**Párrafos que no ocupan alto.** Es una regla del motor, igual para todos los reportes: un párrafo cuyos marcadores quedan todos vacíos (un campo sin dato, un `{{LABEL}}` sin valor) o cuyo `{{SHOW_IF}}` no se cumple no se imprime ni deja hueco. Si a una fila de una tabla fija no le queda nada visible, la fila desaparece. Un párrafo en blanco escrito en el Word, en cambio, conserva su alto. En la vista previa, «Resaltar datos» marca con una línea punteada roja cada párrafo fijo que no se imprimió y, al pasar el mouse, dice por qué.
+
+Ejemplo 4 — garantes de un préstamo, como los disparadores de campo de Reports (`IF :GAR_1AD IS NULL THEN return (FALSE)` y `IF NVL(:DSCTO_G1,0)=0 THEN return (FALSE)`). Sin garante, la fila desaparece; con garante pero sin descuento, solo faltan «Descuento:» y su importe:
+
+```
+{{LABEL:PRINCIPAL.GAR_1AD|1° Garante:}} | {{FIELD:PRINCIPAL.GAR_1AD}} | {{FIELD:PRINCIPAL.NOM_GAR1}} | {{SHOW_IF:PRINCIPAL.DSCTO_G1}}Descuento: | {{SHOW_IF:PRINCIPAL.DSCTO_G1}}{{FIELD:PRINCIPAL.DSCTO_G1|999,990.00}}
+```
 
 Varias marcas `SHOW_IF` en la misma fila deben cumplirse todas. `SHOW_EMPTY` no se combina con `HIDE_EMPTY` ni `SHOW_IF` en la misma fila, y requiere el RDF cargado: su fila `{{GROUP:...}}` debe agrupar exactamente por las columnas que unen el detalle con su consulta padre.
 
@@ -1207,7 +1219,11 @@ Ejemplo 3 — con consultas enlazadas, listar también a los alumnos que todaví
 
 Configuración equivalente en el proyecto (para toda la tabla, sin tocar el Word): `"visibility": {"NOTAS": {"all_any": [["NOTA"]], "hide_empty_groups": true}}`. Las marcas del Word tienen la ventaja de decidir grupo por grupo y quedar a la vista en la plantilla.
 
-**Disparadores del RDF.** Al validar con el RDF cargado, el resumen «CÓDIGO DE ORACLE REPORTS» lista cada disparador de formato o filtro de grupo que oculta datos y en qué regla se convirtió. Los que no se pudieron convertir aparecen como `LAYOUT-REPORTS-020`, con su código PL/SQL, para declararlos con `SHOW_IF`/`HIDE_EMPTY` o en el SQL. Los disparadores que nunca devuelven FALSE (por ejemplo, solo cambian colores) no se informan.
+**Disparadores del RDF.** Al validar con el RDF cargado, el resumen «CÓDIGO DE ORACLE REPORTS» lista cada disparador que oculta datos y cómo quedó: convertido, revisado o pendiente. Los disparadores que nunca devuelven FALSE (por ejemplo, solo cambian colores, o devuelven TRUE y dejan la versión anterior comentada) no se informan: el código comentado no cuenta.
+
+- **Marcos y filtros de grupo.** Los que no se pudieron convertir aparecen como `LAYOUT-REPORTS-020`. «Ver detalle» muestra el código, cada referencia resuelta en el Modelo de Datos (parámetro, columna, total con su reset, fórmula con su código), lo que ya aplica la tabla (sin filas no se imprime, `SHOW_IF`, reglas de grupo), en qué difiere de Reports y las opciones según de qué depende la condición: la fila, el grupo, el total de la consulta o una constante de la ejecución.
+- **Campos y textos fijos.** Se comparan con el párrafo del Word donde está ese campo o ese texto. Se reconocen las condiciones de una columna que usan los RDF (`IS NULL`, `NVL(:X,0)=0`, `:X > 0`…). Un campo cuyo disparador equivale a lo que ya hace su `{{FIELD}}` no se informa. Si su párrafo solo tiene marcadores, el compilador le aplica el `{{SHOW_IF}}` equivalente y lo avisa con `LAYOUT-INFER-003`, salvo con `"explicit": true`. Los textos fijos nunca se completan solos, porque el Word no los nombra y el mismo texto puede repetirse: si ninguna aparición del texto tiene la misma condición (`{{LABEL}}` o `{{SHOW_IF}}`), el aviso es `LAYOUT-REPORTS-021`.
+- **Revisados.** «Marcar revisado» en el detalle guarda en `reviewed_triggers` del `.report.json` el motivo y la huella del código del disparador. El aviso deja de salir mientras ese código no cambie en el RDF.
 
 #### 13.5.6 Páginas, bloques y texto largo
 
@@ -1236,10 +1252,12 @@ Lima, {{GENERATED_AT|DD/MM/YYYY}}
 | LAYOUT-TABLE-008 | Tabla `GROUP_BOTTOM`/`KEEP_BOTTOM` mal ubicada, contenido después de ella sin el párrafo de cierre, o un párrafo `{{GROUP_END:...}}` que no repite el marcador de la tabla anterior | Repetir en el párrafo el mismo marcador de la tabla (tipo y columna) y ubicarlo después de la tabla de cierre |
 | LAYOUT-TOKEN-011 | Marcador con una sola llave, por ejemplo `{KEEP}`: se imprimiría como texto | Escribirlo con dos llaves: `{{KEEP}}`; `--corregir` lo arregla |
 | LAYOUT-KEEP-001…005 | `KEEP` en la fila de detalle o en el encabezado/pie de página, sin cerrar (en una tabla de datos, abierto y cerrado en secciones distintas), anidado, con una tabla de datos dentro o cruzando `REPORT_BOTTOM` | Ver el mensaje; cada `{{KEEP}}` necesita su `{{KEEP_END}}` en el cuerpo |
-| LAYOUT-SHOWIF-001 | `SHOW_IF`, `HIDE_EMPTY` o `SHOW_EMPTY` fuera de una tabla de datos o en una fila que no corresponde | `SHOW_IF` en el detalle o en una fila `{{GROUP:}}`; `HIDE_EMPTY`/`SHOW_EMPTY` solo en filas `{{GROUP:}}` |
+| LAYOUT-SHOWIF-001 | `HIDE_EMPTY` o `SHOW_EMPTY` fuera de una fila `{{GROUP:}}`, o `SHOW_IF` en el encabezado o pie de Word | `SHOW_IF` en el detalle, en una fila `{{GROUP:}}`, en un párrafo del cuerpo o en una celda fija; `HIDE_EMPTY`/`SHOW_EMPTY` solo en filas `{{GROUP:}}` |
 | LAYOUT-SHOWIF-002 | `SHOW_IF` sin columnas, con un nombre inválido o con una columna de otra consulta | `CONSULTA.COLUMNA` de la consulta de la tabla, separadas por comas |
 | LAYOUT-SHOWIF-003 | `SHOW_EMPTY` sin RDF, en un grupo que no es el padre directo del detalle, o junto a `HIDE_EMPTY`/`SHOW_IF` | Colocarlo en la fila `{{GROUP:}}` de la consulta padre directa |
-| LAYOUT-REPORTS-020 | Disparador del RDF que oculta datos y no se convirtió | Trasladarlo con `SHOW_IF`/`HIDE_EMPTY` o al SQL; el aviso muestra su código |
+| LAYOUT-REPORTS-020 | Disparador de un marco del RDF que oculta datos y no se convirtió | «Ver detalle»: código, referencias, reglas que ya aplica la tabla y opciones; «Marcar revisado» si ya lo trasladó |
+| LAYOUT-REPORTS-021 | Disparador de un campo o texto fijo del RDF que el Word no declara | Escribir el `SHOW_IF` o `LABEL` que propone el aviso |
+| LAYOUT-INFER-003 | Se aplicó el `SHOW_IF` equivalente al disparador de un campo | Agregar ese `SHOW_IF` al inicio del párrafo para dejarlo escrito |
 
 ### 13.6 Tablas laterales con continuación explícita
 

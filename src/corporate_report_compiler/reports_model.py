@@ -88,6 +88,9 @@ class ReportsModel:
     frame_triggers: dict[str, str] = field(default_factory=dict)
     frame_names: dict[str, str] = field(default_factory=dict)      # grupo -> marco repetitivo (G_q1_BD)
     group_filters: dict[str, str] = field(default_factory=dict)    # grupo -> PL/SQL de su filtro de grupo
+    # Disparadores de formato de campos y textos fijos del diseño (no de marcos):
+    # F_x / B_x -> {"kind": "field"|"text", "source": COLUMNA|None, "text": texto|None, "code": PL/SQL}.
+    object_triggers: dict[str, dict] = field(default_factory=dict)
 
     # ------------------------------------------------------------ resolución
     def suggestions(self, name: str) -> list[str]:
@@ -644,6 +647,18 @@ def load_reports_model(xml_path: Path, diagnostics: Diagnostics) -> ReportsModel
                     model.repeat_fields.add(name)
                     break
                 node = parents.get(node)
+    for item in root.iter():
+        if item.tag not in ("field", "text"):
+            continue
+        layout = item.find("advancedLayout")
+        trigger_name = (layout.get("formatTrigger") or "").lower() if layout is not None else ""
+        name = _ident(item.get("name"))
+        if not trigger_name or name is None or not functions.get(trigger_name):
+            continue
+        text = (" ".join("".join(part.text or "" for part in item.iter("string")).split())
+                if item.tag == "text" else None)
+        model.object_triggers[name] = {"kind": item.tag, "source": _ident(item.get("source")),
+                                       "text": text or None, "code": functions[trigger_name]}
     for frame in root.iter("repeatingFrame"):
         group_name = (frame.get("source") or "").upper()
         layout = frame.find("advancedLayout")

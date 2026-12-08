@@ -85,7 +85,8 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     TYPE r_line IS RECORD (ini PLS_INTEGER, cnt PLS_INTEGER);       -- g_runs(ini .. ini + cnt - 1)
     TYPE r_para IS RECORD (
         al VARCHAR2(4000), bf NUMBER, af NUMBER, es NUMBER, li NUMBER, ri NUMBER, fi NUMBER,
-        ini PLS_INTEGER, cnt PLS_INTEGER);                           -- g_lines(ini ..)
+        ini PLS_INTEGER, cnt PLS_INTEGER,                            -- g_lines(ini ..)
+        si VARCHAR2(4000));                     -- {{SHOW_IF}} del párrafo: CONSULTA.COLUMNA separadas por comas
     TYPE r_side IS RECORD (ok BOOLEAN, w NUMBER, c VARCHAR2(4000), st VARCHAR2(4000));
     TYPE r_cell IS RECORD (
         c NUMBER, sp NUMBER, fl BOOLEAN, flc VARCHAR2(4000), va VARCHAR2(4000), clip BOOLEAN,
@@ -1477,8 +1478,10 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                     OR is_row_formula(SUBSTR(l_name, 1, l_dot - 1), SUBSTR(l_name, l_dot + 1))) THEN
                     load_scalar_query(SUBSTR(l_name, 1, l_dot - 1));
                 END IF;
-                IF TRIM(fmt(CASE WHEN g_scalars.EXISTS(l_name) THEN g_scalars(l_name)
-                                 ELSE value_of(SUBSTR(l_name, l_dot + 1)) END, NULL)) IS NOT NULL THEN
+                -- Con el «Valor si es nulo» de Reports, como FIELD: el rótulo sale si el campo imprime algo.
+                IF TRIM(fmt(null_default(SUBSTR(l_name, l_dot + 1),
+                                         CASE WHEN g_scalars.EXISTS(l_name) THEN g_scalars(l_name)
+                                              ELSE value_of(SUBSTR(l_name, l_dot + 1)) END), NULL)) IS NOT NULL THEN
                     l_result := l_result || l_mask;
                 END IF;
             ELSIF l_token LIKE 'COLUMN:%' THEN
@@ -1510,6 +1513,42 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         END LOOP;
         RETURN l_result || SUBSTR(p_text, l_pos);
     END resolve;
+
+    -- {{SHOW_IF:Q.A, Q.B}} en un párrafo fuera de las tablas de datos: el párrafo se imprime si
+    -- alguna columna tiene valor (con su «Valor si es nulo») distinto de 0. Cada columna se lee
+    -- como {{FIELD:}}: primera fila de su consulta, o la fórmula o el total de Reports.
+    FUNCTION para_shown(p_list IN VARCHAR2) RETURN BOOLEAN IS
+        l_pos   PLS_INTEGER := 1;
+        l_next  PLS_INTEGER;
+        l_name  VARCHAR2(261);
+        l_dot   PLS_INTEGER;
+        l_value t_value;
+    BEGIN
+        IF p_list IS NULL THEN
+            RETURN TRUE;
+        END IF;
+        LOOP
+            l_next := INSTR(p_list, ',', l_pos);
+            l_name := UPPER(TRIM(CASE WHEN l_next = 0 THEN SUBSTR(p_list, l_pos)
+                                      ELSE SUBSTR(p_list, l_pos, l_next - l_pos) END));
+            l_dot := INSTR(l_name, '.');
+            IF l_dot > 0 AND (NOT is_computed(SUBSTR(l_name, l_dot + 1))
+                OR is_row_formula(SUBSTR(l_name, 1, l_dot - 1), SUBSTR(l_name, l_dot + 1))) THEN
+                load_scalar_query(SUBSTR(l_name, 1, l_dot - 1));
+            END IF;
+            l_value := null_default(SUBSTR(l_name, l_dot + 1),
+                                    CASE WHEN g_scalars.EXISTS(l_name) THEN g_scalars(l_name)
+                                         ELSE value_of(SUBSTR(l_name, l_dot + 1)) END);
+            IF (l_value.n IS NOT NULL AND l_value.n <> 0) OR l_value.d IS NOT NULL
+               OR (l_value.n IS NULL AND l_value.d IS NULL AND TRIM(l_value.t) IS NOT NULL
+                   AND NVL(l_value.kind, 'T') <> 'N') THEN
+                RETURN TRUE;
+            END IF;
+            EXIT WHEN l_next = 0;
+            l_pos := l_next + 1;
+        END LOOP;
+        RETURN FALSE;
+    END para_shown;
 
     -- ------------------------------------------------------------ carga del diseño
     -- El layout JSON se convierte una vez por render en los registros g_runs .. g_blists.
@@ -1588,6 +1627,12 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         l.li := CASE WHEN p_para.has('li') THEN p_para.get_number('li') ELSE 0 END;
         l.ri := CASE WHEN p_para.has('ri') THEN p_para.get_number('ri') ELSE 0 END;
         l.fi := CASE WHEN p_para.has('fi') THEN p_para.get_number('fi') ELSE 0 END;
+        IF p_para.has('si') THEN
+            l_line := p_para.get_array('si');
+            FOR i IN 0 .. l_line.get_size - 1 LOOP
+                l.si := l.si || CASE WHEN i > 0 THEN ',' END || l_line.get_string(i);
+            END LOOP;
+        END IF;
         l.ini := g_lines.COUNT;
         l.cnt := CASE WHEN l_lines IS NULL THEN 0 ELSE l_lines.get_size END;
         FOR i IN 0 .. l.cnt - 1 LOOP
@@ -2004,6 +2049,11 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                 END IF;
                 RETURN l_y + NVL(g_paras(p_para).af, 0) - p_y;
             END IF;
+        END IF;
+        -- {{SHOW_IF}} del párrafo: si ninguna columna tiene valor distinto de 0, no ocupa alto.
+        IF g_paras(p_para).si IS NOT NULL AND NOT para_shown(g_paras(p_para).si) THEN
+            keep_play(TRUE);
+            RETURN 0;
         END IF;
         -- Un párrafo de solo marcadores que quedan vacíos no ocupa alto (un campo sin dato no
         -- deja un hueco). Un párrafo en blanco del Word, en cambio, es un espacio a propósito

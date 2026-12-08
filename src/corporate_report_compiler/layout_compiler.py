@@ -38,7 +38,7 @@ from .diagnostics import Diagnostics
 from .messages import explain_oserror
 from .emitter import COMPILER_NAME, canonical_json, oracle_expression, write_text
 from .layout_reader import LayoutTemplate, read_layout_template
-from .reports_convert import ReportsPlan, plan_conversion, with_break_order
+from .reports_convert import ReportsPlan, can_hide, plan_conversion, with_break_order, without_comments
 from .reports_model import load_reports_model, reports_xml
 from .project import (
     ITEM_PATTERN,
@@ -61,7 +61,7 @@ PARAMETER_TYPES = {"VARCHAR2", "NUMBER", "DATE"}
 _MISSING = object()
 ALLOWED_KEYS = {"schema", "report_id", "template", "title", "file_name", "package", "parameters", "queries", "constants", "visibility", "show_empty_tables",
                 "reports_model", "reports_code", "disposition", "bottom_anchor", "local_objects",
-                "explicit"}
+                "explicit", "reviewed_triggers"}
 # Cómo entrega APEX el PDF: attachment = se descarga con su nombre; inline = se abre en el navegador
 # (Chrome guarda entonces «wwv_flow.accept» en vez del nombre, porque la página vino de un submit);
 # viewer = se abre en una pestaña desde RPT_VISOR (ORDS), con su nombre, y se borra al cerrarla.
@@ -343,8 +343,13 @@ def load_layout_project(path: Path, diagnostics: Diagnostics) -> tuple[LayoutPro
         _check_reports_plan(reports_plan, template, queries, parameter_names | set(constants), diagnostics)
     _check_constants(constants, template, reports_plan, diagnostics)
     _check_db_links(raw, queries, model, reports_plan, diagnostics)
+    reviewed = _reviewed_triggers(raw, diagnostics)
     if model is not None and reports_plan is not None and template is not None:
-        reports_plan.triggers = _report_triggers(model, template, set(queries), diagnostics)
+        from .object_triggers import object_triggers
+
+        reports_plan.triggers = _report_triggers(model, template, set(queries), diagnostics, reviewed)
+        reports_plan.triggers += object_triggers(model, template.paragraphs, diagnostics, reviewed=reviewed,
+                                                 explicit=raw.get("explicit") is True, used=template.queries)
     if template is not None:
         anchor = raw.get("bottom_anchor")
         body = template.layout["body"]
@@ -440,7 +445,7 @@ _FALSE_IF = re.compile(r"\bIF\s+(.+?)\s+THEN\s+RETURN\s*\(?\s*FALSE\s*\)?\s*;", 
 def _zero_names(code: str) -> list[str] | None:
     """[A, B] si el disparador es «if :A = 0 and :B = 0 then return (FALSE)»; si no, None."""
 
-    match = _FALSE_IF.search(code or "")
+    match = _FALSE_IF.search(without_comments(code))
     if match is None:
         return None
     names = [(item.group(1) or item.group(2)).upper() for item in _ZERO_TEST.finditer(match.group(1))]
@@ -448,13 +453,45 @@ def _zero_names(code: str) -> list[str] | None:
     return names if names and not rest else None
 
 
-def _report_triggers(model: Any, template: Any, used_queries: set[str], diagnostics: Diagnostics) -> list[dict]:
+def _reviewed_triggers(raw: dict[str, Any], diagnostics: Diagnostics) -> dict[str, dict[str, str]]:
+    """reviewed_triggers: disparadores pendientes que el desarrollador ya revisó.
+
+    {"R_5": {"code": "<huella>", "reason": "Filtrado en q_q_3.sql"}}: la huella es la del código
+    del disparador al revisarlo; si el RDF trae otro código, el aviso vuelve.
+    """
+
+    value = raw.get("reviewed_triggers")
+    if value is None:
+        return {}
+    valid = isinstance(value, dict) and all(
+        isinstance(name, str) and name.strip() and isinstance(entry, dict)
+        and isinstance(entry.get("code"), str) and entry["code"].strip()
+        and isinstance(entry.get("reason"), str) and entry["reason"].strip()
+        for name, entry in value.items())
+    if not valid:
+        diagnostics.error("LAYOUT-PROJECT-072",
+                          "'reviewed_triggers' debe ser un objeto: marco -> {\"code\": huella, \"reason\": motivo}.",
+                          suggestion="Use «Marcar revisado» en el detalle del aviso LAYOUT-REPORTS-020: "
+                                     "escribe la entrada con su huella.")
+        return {}
+    return {name.strip().upper(): {"code": entry["code"].strip(), "reason": entry["reason"].strip()}
+            for name, entry in value.items()}
+
+
+def _report_triggers(model: Any, template: Any, used_queries: set[str], diagnostics: Diagnostics,
+                     reviewed: dict[str, dict[str, str]] | None = None) -> list[dict]:
     """Cada disparador del RDF que puede ocultar filas o grupos: convertido o pendiente.
 
     Un disparador que nunca devuelve FALSE (por ejemplo, solo cambia colores) no oculta nada
     y no se informa. Los pendientes son avisos LAYOUT-REPORTS-020 con su código PL/SQL, para
-    declararlos en el Word ({{SHOW_IF}}, {{HIDE_EMPTY}}) o en el SQL.
+    declararlos en el Word ({{SHOW_IF}}, {{HIDE_EMPTY}}) o en el SQL. Cada aviso lleva su detalle
+    (trigger_detail): código, referencias resueltas, reglas que ya aplica la tabla y opciones por
+    alcance. Los que figuran en ``reviewed`` con la misma huella quedan «revisado», sin aviso.
     """
+
+    from .trigger_detail import describe_trigger, fingerprint
+
+    reviewed = reviewed or {}
 
     tables = [block for block in template.layout.get("body", []) if block.get("k") == "D"]
     by_query = {block["q"]: block for block in tables}
@@ -478,7 +515,7 @@ def _report_triggers(model: Any, template: Any, used_queries: set[str], diagnost
     sources = [("marco", group, code) for group, code in model.frame_triggers.items()]
     sources += [("filtro de grupo", group, code) for group, code in model.group_filters.items()]
     for kind, group, code in sorted(sources):
-        if not re.search(r"\bFALSE\b", code or "", re.I):
+        if not can_hide(code):
             continue                                      # nunca oculta: no hay nada que trasladar
         query = group_query.get(group)
         if query is None or (query not in used_queries and not (descendants(query) & used_queries)):
@@ -509,17 +546,26 @@ def _report_triggers(model: Any, template: Any, used_queries: set[str], diagnost
         entry = {"kind": kind, "name": name, "group": group, "query": query,
                  "status": "convertido" if rule else "pendiente", **({"rule": rule} if rule else {})}
         result.append(entry)
-        if rule is None:
-            shown = re.sub(r"\s+", " ", code).strip()
-            diagnostics.warning(
-                "LAYOUT-REPORTS-020",
-                f"El {kind} {name} ({query}) tiene un disparador que oculta datos y no se convirtió: "
-                f"{shown[:400]}{' …' if len(shown) > 400 else ''}",
-                location=f"RDF: {name}",
-                suggestion=("Declare la condición en el Word: {{SHOW_IF:CONSULTA.COLUMNA}} en la fila de detalle "
-                            "o en la fila {{GROUP:...}} del grupo, y {{HIDE_EMPTY}} si el grupo vacío no debe "
-                            "imprimirse; o fíltrela en el SQL. Si ya lo hizo, ignore este aviso."),
-            )
+        if rule is not None:
+            continue
+        review = reviewed.get(name.upper())
+        if review is not None and review["code"] == fingerprint(code):
+            entry.update(status="revisado", reason=review["reason"])
+            continue
+        detail = describe_trigger(model, by_query, kind=kind, name=name, group=group, query=query, code=code,
+                                  descendants=descendants(query))
+        if review is not None:
+            detail["previous_review"] = review["reason"]
+        shown = re.sub(r"\s+", " ", code).strip()
+        diagnostics.warning(
+            "LAYOUT-REPORTS-020",
+            f"El {kind} {name} ({query}) tiene un disparador que oculta datos y no se convirtió "
+            f"(alcance: {detail['scope_text']}): {shown[:400]}{' …' if len(shown) > 400 else ''}",
+            location=f"RDF: {name}",
+            suggestion=detail["options"][0] + " Ver detalle: referencias, reglas que ya aplica la tabla y "
+                                              "todas las opciones.",
+            detail=detail,
+        )
     return result
 
 

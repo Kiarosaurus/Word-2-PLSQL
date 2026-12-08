@@ -20,10 +20,13 @@ class Diagnostic:
     # Lugar exacto en el Word (parte, párrafo, tabla, fila, columna...): ver source_map.py.
     # No forma parte de validation.json; lo usa la interfaz para ir al lugar del error.
     origin: dict[str, Any] | None = field(default=None, compare=False, hash=False)
+    # Contexto estructurado para quien corrige (por ejemplo, el disparador del RDF con sus
+    # referencias resueltas): va en validation.json y la ventana lo muestra en «Ver detalle».
+    detail: dict[str, Any] | None = field(default=None, compare=False, hash=False)
 
     def to_dict(self, *, origin: bool = False) -> dict[str, Any]:
         values = {"code": self.code, "severity": self.severity, "message": self.message,
-                  "location": self.location, "suggestion": self.suggestion}
+                  "location": self.location, "suggestion": self.suggestion, "detail": self.detail}
         if origin and self.origin is not None:
             values["origin"] = dict(self.origin)
         return {key: value for key, value in values.items() if value is not None}
@@ -118,10 +121,11 @@ class Diagnostics:
         suggestion: str | None = None,
         strict_error: bool = False,
         origin: dict[str, Any] | None = None,
+        detail: dict[str, Any] | None = None,
     ) -> None:
         severity: Severity = "ERROR" if strict_error and self.strict else "WARNING"
         self._add(Diagnostic(code, severity, message, location, _suggestion(code, suggestion),
-                             origin or self.origin))
+                             origin or self.origin, detail))
 
     def _add(self, item: Diagnostic) -> None:
         # El mismo problema en el mismo lugar se informa una vez (un marcador partido en varios

@@ -687,6 +687,11 @@ def _print_diagnostics(items: list[dict]) -> None:
         print(f"{item['severity']} {item['code']}{location}\n{item['message']}", file=sys.stderr)
         if "suggestion" in item:
             print(f"Solución: {item['suggestion']}", file=sys.stderr)
+        if item.get("detail"):
+            from .trigger_detail import detail_lines
+
+            for line in detail_lines(item["detail"]):
+                print("  " + line, file=sys.stderr)
 
 
 def _print_human(result: CompilationResult, *, command: str) -> None:

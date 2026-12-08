@@ -133,6 +133,10 @@ def diagnostics_payload(result: CompilationResult, project: ProjectRef | None = 
         origin = item.get("origin")
         entry = dict(item, where=describe_origin(origin))
         issue = fixes.get((item.get("code"), item.get("message"), item.get("location")))
+        if item.get("detail"):                      # disparador del RDF: el mismo texto que la terminal
+            from ..trigger_detail import detail_lines
+
+            entry["detail_text"] = "\n".join(detail_lines(item["detail"]))
         if issue is not None:                       # corrección inequívoca del marcador (como la copia de revisión)
             entry.update(written=issue["written"], fix=issue["fix"], change=describe_fix(issue["written"], issue["fix"]))
         file = (origin or {}).get("file")
@@ -699,6 +703,48 @@ class Workbench:
         project.report.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
                                   newline="\n")
         return {"local": updated, "version": version.id if version else None}
+
+    def review_trigger(self, name: str, code: str, reason: str = "") -> dict[str, Any]:
+        """Marca revisado un disparador del RDF (LAYOUT-REPORTS-020), o lo desmarca si no hay motivo.
+
+        Guarda la huella del código del disparador: si el RDF cambia, el aviso vuelve.
+        """
+
+        name = str(name or "").strip().upper()
+        code = str(code or "").strip()
+        reason = " ".join(str(reason or "").split())
+        if not name or not re.fullmatch(r"[0-9a-f]{12}", code):
+            raise ServiceError("Falta el disparador o su huella: vuelva a validar y abra de nuevo el detalle.")
+        project = self._require()
+        try:
+            raw = json.loads(project.report.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            from ..messages import explain_error
+
+            raise ServiceError(f"No se pudo leer el proyecto. {explain_error(exc, project.report)}") from exc
+        if not str(raw.get("schema", "")).startswith("corporate-layout-project"):
+            raise ServiceError("El proyecto es del antiguo modo simple, ya retirado: vuelva a cargar su Word.")
+        current = raw.get("reviewed_triggers")
+        reviewed = dict(current) if isinstance(current, dict) else {}
+        if reason:
+            entry = {"code": code, "reason": reason}
+            if reviewed.get(name) == entry:
+                return {"reviewed": True, "version": None}
+            note = f"antes de marcar revisado el disparador {name}"
+            reviewed[name] = entry
+        else:
+            if name not in reviewed:
+                return {"reviewed": False, "version": None}
+            note = f"antes de quitar la revisión del disparador {name}"
+            reviewed.pop(name)
+        version = save_version(project.folder, note)
+        if reviewed:
+            raw["reviewed_triggers"] = reviewed
+        else:
+            raw.pop("reviewed_triggers", None)
+        project.report.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
+                                  newline="\n")
+        return {"reviewed": bool(reason), "version": version.id if version else None}
 
     def set_disposition(self, value: str) -> dict[str, Any]:
         """Qué hace el botón en APEX: ver el PDF en una pestaña (viewer), descargarlo o abrirlo en el navegador."""

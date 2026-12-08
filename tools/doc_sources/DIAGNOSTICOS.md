@@ -65,6 +65,7 @@ Si el código no indica otra cosa: Corrija esa propiedad en el .report.json (el 
 | LAYOUT-PROJECT-063 | {{REPORT_BOTTOM}} aparece más de una vez. | Deje uno solo. | 13.5.6 |
 | LAYOUT-PROJECT-070 | 'local_objects' no es una lista de nombres. | Lo que indica el mensaje. | 13.2 |
 | LAYOUT-PROJECT-071 | 'explicit' no es true o false. | Lo que indica el mensaje. | 13.5.3 |
+| LAYOUT-PROJECT-072 | 'reviewed_triggers' mal declarado. | Use «Marcar revisado» en el detalle del aviso LAYOUT-REPORTS-020. | 11 |
 | LAYOUT-PROJECT-110 | La consulta sigue siendo el esqueleto que crea la carga del Word. | Pegue el SELECT real y conserve como alias las columnas que usa el Word. | 7 |
 | LAYOUT-PROJECT-111 | Una constante vale su propio nombre (el valor provisional). | Escriba el texto real en 'constants'. | 7 |
 | LAYOUT-PROJECT-112 | Una constante ya no se usa en el Word ni en el código de Reports. | Bórrela de 'constants' en el .report.json. | 7 |
@@ -80,7 +81,8 @@ Si el código no indica otra cosa: Corrija esa propiedad en el .report.json (el 
 | LAYOUT-REPORTS-014 | Las fórmulas llaman a funciones de la base de datos. | Verifique que existan en el parsing schema de APEX. | 11 |
 | LAYOUT-REPORTS-015 | Una función de Reports choca con un nombre del package generado. | Renómbrela. | 13.4 |
 | LAYOUT-REPORTS-016 | Una función perdió su prefijo de paquete o esquema. | Revise el override: al quitar solo el DB link debe conservarse el prefijo. | 11 |
-| LAYOUT-REPORTS-020 | Un disparador del RDF que oculta datos no se convirtió. | Traslade la condición con {{SHOW_IF}}/{{HIDE_EMPTY}} o al SQL. | 11 |
+| LAYOUT-REPORTS-020 | Un disparador del RDF que oculta datos no se convirtió. | Vea el detalle: referencias, reglas que ya aplica la tabla y opciones según el alcance. | 11 |
+| LAYOUT-REPORTS-021 | Un disparador de campo o texto fijo del RDF no coincide con el Word. | Vea el detalle: condición del RDF, lo que hace hoy el Word y cómo declararla con {{SHOW_IF}} o {{LABEL}}. | 11 |
 
 ## LAYOUT-DBLINK: Esquemas y DB links
 
@@ -111,6 +113,7 @@ Si el código no indica otra cosa: Agregue la marca propuesta (o use --corregir)
 |---|---|---|---|
 | LAYOUT-INFER-001 | Una fila se interpretó como fila de grupo sin marca de grupo. | Lo que indica el mensaje. | 13.5.3 |
 | LAYOUT-INFER-002 | Unas filas se interpretaron como títulos que se repiten en cada hoja, sin marca. | Lo que indica el mensaje. | 13.5.3 |
+| LAYOUT-INFER-003 | Se aplicó la condición de un disparador de campo del RDF sin marca en el Word. | Escriba el {{SHOW_IF:...}} que indica el mensaje al inicio del párrafo: así queda explícito. | 11 |
 
 ## LAYOUT-KEEP: Bloques en una sola hoja (KEEP)
 
@@ -126,8 +129,8 @@ Si el código no indica otra cosa: Agregue la marca propuesta (o use --corregir)
 
 | Código | Qué significa | Qué hacer | Manual |
 |---|---|---|---|
-| LAYOUT-SHOWIF-001 | SHOW_IF, HIDE_EMPTY o SHOW_EMPTY fuera de su fila. | Muévala a la fila de detalle (SHOW_IF) o a la fila {{GROUP:...}} del grupo. | 11 |
-| LAYOUT-SHOWIF-002 | SHOW_IF sin columnas o con un nombre inválido. | Use CONSULTA.COLUMNA de la consulta de la tabla, separadas por comas. | 11 |
+| LAYOUT-SHOWIF-001 | SHOW_IF, HIDE_EMPTY o SHOW_EMPTY fuera de su lugar. | SHOW_IF: fila de detalle, fila {{GROUP:...}}, párrafo del cuerpo o celda fija; HIDE_EMPTY y SHOW_EMPTY: fila {{GROUP:...}}. | 11 |
+| LAYOUT-SHOWIF-002 | SHOW_IF sin columnas o con un nombre inválido. | Use CONSULTA.COLUMNA separadas por comas (en una tabla de datos, de su consulta). | 11 |
 | LAYOUT-SHOWIF-003 | SHOW_EMPTY mal ubicado o combinado. | Lo que indica el mensaje. | 11 |
 
 ## LAYOUT-ROW-IF: Filas condicionales (ROW_IF)

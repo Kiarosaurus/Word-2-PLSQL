@@ -156,9 +156,10 @@ CATALOG: tuple[MarkerSpec, ...] = (
                zones=frozenset({"data-footer", "body"}), printed=False, base="GROUP_END", grammar="variant",
                reports_name=True, row_directive=True),
     # Directivas con sintaxis propia (no pasan por MARKER_PATTERN).
-    MarkerSpec("SHOW_IF", "visibilidad", "La fila (o el grupo) se imprime si alguna columna es distinta de 0.",
+    MarkerSpec("SHOW_IF", "visibilidad", "La fila (o el grupo, o el párrafo fuera de las tablas de datos) se "
+               "imprime si alguna columna tiene valor distinto de 0.",
                "{{SHOW_IF:CONSULTA.COL1, CONSULTA.COL2}}", argument="columns",
-               zones=frozenset({"data-body", "data-group"}), printed=False, grammar="directive"),
+               zones=frozenset({"data-body", "data-group", "body", "cell"}), printed=False, grammar="directive"),
     MarkerSpec("HIDE_EMPTY", "visibilidad", "El grupo no se imprime si no le quedan filas visibles.",
                "{{HIDE_EMPTY}}", zones=frozenset({"data-group"}), printed=False, grammar="directive"),
     MarkerSpec("SHOW_EMPTY", "visibilidad", "El grupo padre se imprime aunque el detalle no tenga filas.",
@@ -222,7 +223,8 @@ def argument_help(spec: MarkerSpec) -> str | None:
         "TABLE": "Nombre de la tabla; después de |, el número de columna (1, 2…).",
         "AFTER": "Nombre de la tabla vecina que esta espera.",
         "ROW_IF": "PARAMETRO='valor': un parámetro VARCHAR2 del proyecto y el valor entre comillas simples.",
-        "SHOW_IF": "Columnas de la consulta de la tabla, separadas por comas.",
+        "SHOW_IF": ("Columnas separadas por comas: en una tabla de datos, de su consulta; en un párrafo o una celda "
+                    "fija, CONSULTA.COLUMNA leída como {{FIELD:}} (texto no vacío, número distinto de 0)."),
     }
     if spec.kind in special:
         return special[spec.kind]
@@ -269,6 +271,8 @@ VALUE_PATTERN = re.compile(
 # Directivas con sintaxis propia.
 #   {{SHOW_IF:Q.A, Q.B}} en la fila de detalle: la fila se imprime si alguna columna es <> 0.
 #   {{SHOW_IF:Q.A, Q.B}} en una fila {{GROUP:}}: el grupo se imprime si alguna SUMA del grupo es <> 0.
+#   {{SHOW_IF:Q.A}} en un párrafo del cuerpo o de una celda fija: el párrafo se imprime si Q.A (como
+#   {{FIELD:}}) tiene valor distinto de 0; si no, no ocupa alto (una fila sin nada visible desaparece).
 SHOW_IF_PATTERN = re.compile(r"\{\{\s*SHOW_IF\s*:\s*([^{}]*?)\s*\}\}", re.IGNORECASE)
 # {{ROW_IF:MES='12'}} en una celda condiciona toda la fila estática a un parámetro de texto.
 ROW_IF_PATTERN = re.compile(r"\{\{\s*ROW_IF\s*:\s*([A-Z][A-Z0-9_$#]*)\s*=\s*'((?:[^'{}\r\n]|'')+)'\s*\}\}", re.IGNORECASE)
