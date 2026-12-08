@@ -332,7 +332,7 @@ La sección 13.1 detalla cada elemento que admite el Word: tablas de datos, grup
 
 Los identificadores se normalizan a mayúsculas y deben comenzar con una letra. Las opciones están en la sección 13.5, en el [catálogo de marcadores](MARCADORES.md) y en el comando `marcadores`.
 
-La plantilla de referencia `templates\cuenta_academica_layout.docx` (la misma de `fixtures\academico\cuenta_academica\`) muestra los marcadores más usados. Así se ven en Word (los comentarios a la derecha no forman parte del documento):
+La plantilla de referencia `templates\cuenta_academica_layout.docx` (la misma de `fixtures\academico\cuenta_academica\`) usa todos los marcadores de un reporte hecho en Word; los ejemplos (?) de la paleta son recortes suyos. Solo faltan AUTO, SHOW_EMPTY y WRAP, propios de los reportes importados de Oracle Reports. Así se ven los más usados en Word (los comentarios a la derecha no forman parte del documento):
 
 ```
 Encabezado de Word:  {{FIELD:SISTEMA}}   ...   {{GENERATED_AT|DD/MM/YYYY}}
@@ -340,9 +340,10 @@ Encabezado de Word:  {{FIELD:SISTEMA}}   ...   {{GENERATED_AT|DD/MM/YYYY}}
 
 Alumno : {{FIELD:ALUMNO.COD_ALUMNO}}  {{FIELD:ALUMNO.NOMBRE}}     <- primera fila de ALUMNO
 
-| Año                    | Mes | ... | TOTAL                                    |   <- títulos
-| {{COLUMN:CUOTAS.ANIO}} | ... | ... | {{COLUMN:CUOTAS.TOTAL|FM999G999G990D00}} |   <- una fila por registro
-|                        |     |     | {{SUM:CUOTAS.TOTAL|FM999G999G990D00}}    |   <- total
+| {{TABLE_HEADER_REPEAT:CUOTAS}} | Mes | ... | TOTAL                       |   <- títulos, en cada hoja
+| {{GROUP_REPEAT:CUOTAS.ANIO}}Año {{FIELD:CUOTAS.ANIO}}                     |   <- al empezar cada año
+|  | {{COLUMN:CUOTAS.MES}} | ... | {{COLUMN:CUOTAS.TOTAL|FM999G999G990D00}} |   <- una fila por registro
+| {{GROUP_END_NO_BREAK:CUOTAS.ANIO}}Subtotal ... | {{SUM:CUOTAS.TOTAL|...}} |   <- al terminar cada año
 
 Pie de Word:  Generado por {{APP_USER}}   [{{PAGE}}] DE [{{PAGES}}]
 ```
@@ -816,9 +817,10 @@ Cuerpo:
 | Código :      | {{FIELD:ALUMNO.COD_ALUMNO}}     | Costo Programa : | ...  |  <- borde blanco entre etiqueta y valor
 
 | CUOTAS POR PAGAR (banda gris)        |                                       <- cabecera, fila 1
-| Año | Mes | N° Cuota | Pensión | TOTAL |                                    <- cabecera, fila 2
-| {{COLUMN:CUOTAS.ANIO}} | ... | {{COLUMN:CUOTAS.TOTAL|FM999G999G990D00}} |    <- se repite por registro
-|     |     |          | {{SUM:CUOTAS.PENSION|...}} | {{SUM:CUOTAS.TOTAL|...}} |  <- totales
+| {{TABLE_HEADER_REPEAT:CUOTAS}} | Mes | N° Cuota | Pensión | TOTAL |        <- cabecera, fila 2
+| {{GROUP_REPEAT:CUOTAS.ANIO}}Año {{FIELD:CUOTAS.ANIO}}                    |  <- fila de grupo (año)
+|     | {{COLUMN:CUOTAS.MES}} | ... | {{COLUMN:CUOTAS.TOTAL|FM999G999G990D00}} |  <- se repite por registro
+| {{GROUP_END_NO_BREAK:CUOTAS.ANIO}}Subtotal ... | {{SUM:CUOTAS.TOTAL|...}} |  <- subtotal de cada año
 
 Pie de Word:  Generado por {{APP_USER}}   [{{PAGE}}] DE [{{PAGES}}]
 ```
@@ -877,7 +879,7 @@ El `.report.json` es JSON estricto: no admite comentarios ni una coma después d
 
 4. Pruebe con un usuario autorizado y con otro no autorizado (sección 10).
 
-El ejemplo ficticio `fixtures\academico\cuenta_academica` (estado de cuenta de un alumno de una academia de demostración) usa las tablas de prueba `PRUEBAP_ALUMNO*`; `fixtures\academico\cuenta_academica\datos_prueba.sql` las crea solo si no existen y nunca borra datos. `fixtures\academico\cuenta_academica\ejemplo_cuenta_academica.pdf` muestra el resultado.
+El ejemplo ficticio `fixtures\academico\cuenta_academica` (estado de cuenta de un alumno de una academia de demostración) usa las tablas de prueba `PRUEBAP_ALUMNO*`; `fixtures\academico\cuenta_academica\datos_prueba.sql` las crea solo si no existen y nunca borra datos. Guarde el PDF que genera APEX como `fixtures\academico\cuenta_academica\ejemplo_cuenta_academica.pdf`: es el resultado de referencia.
 
 ### 13.4 Importar el Modelo de Datos de Oracle Reports
 

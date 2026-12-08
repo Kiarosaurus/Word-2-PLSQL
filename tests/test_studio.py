@@ -7,6 +7,7 @@ import re
 from collections import Counter
 
 from docx import Document
+import pytest
 from docx.oxml.ns import qn
 
 from corporate_report_compiler.compiler import compile_project, validate_project
@@ -80,8 +81,11 @@ def test_rdf_word_uses_compact_operational_style_and_complete_markers(tmp_path):
     assert any(fill is not None and fill.get(qn("w:fill")) == "D9D9D9" for fill in fills)
 
 
-def test_reference_pdf_is_available_and_readable():
+def test_reference_pdf_is_readable_when_present():
+    # El PDF de referencia sale de APEX: se guarda después de instalar la demo en Oracle.
     original = ROOT / "fixtures/academico/cuenta_academica/ejemplo_cuenta_academica.pdf"
+    if not original.exists():
+        pytest.skip("Falta el PDF de referencia: genérelo en APEX con la demo actual.")
     assert original.read_bytes().startswith(b"%PDF-")
     pdfinfo = shutil.which("pdfinfo")
     if pdfinfo:

@@ -231,7 +231,7 @@ Consulte el [catálogo de diagnósticos](DIAGNOSTICOS.md).
 ### 11.3 Prueba manual APEX a cargo del integrador
 
 1. Publicar la demo en la página 71 (`README.md`).
-2. Descargar el PDF y compararlo con `ejemplo_cuenta_academica.pdf`.
+2. Descargar el PDF y compararlo con `ejemplo_cuenta_academica.pdf` (si no está, guardarlo con ese nombre como referencia).
 3. Probar cero filas, muchas filas, filtros vacíos y requeridos, y un usuario no autorizado.
 
 ## 12. Limitaciones conocidas
