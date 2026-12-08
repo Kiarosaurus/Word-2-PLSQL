@@ -90,6 +90,55 @@ class AdminTests(unittest.TestCase):
         with self.assertRaises(ServiceError):
             self.bench.set_local_objects(["1X"], [])
 
+    def test_palette_columns_follow_the_sql_on_disk_even_with_errors(self) -> None:
+        self.assertIn("SEDE", self.bench.marker_palette()["queries"]["ALUMNO"])
+        sql = self.report.parent / "q_alumno.sql"
+        sql.write_text(sql.read_text(encoding="utf-8").replace("a.sede,", "a.sede as sede_nueva,"),
+                       encoding="utf-8")
+        self.bench.validate()                                  # el Word sigue usando ALUMNO.SEDE: hay errores
+        palette = self.bench.marker_palette()
+        self.assertIn("SEDE_NUEVA", palette["queries"]["ALUMNO"])
+        self.assertNotIn("SEDE", palette["queries"]["ALUMNO"])
+        self.assertFalse(palette["stale"])
+
+    def test_a_new_q_sql_in_generado_is_added_to_the_project(self) -> None:
+        folder = self.report.parent
+        (folder / "q_becas.sql").write_text("select codigo, monto from becas\n", encoding="utf-8")
+        (folder / "borrador.sql").write_text("select 1 from dual\n", encoding="utf-8")       # no es q_: se ignora
+        (folder / "codigo_reports").mkdir()
+        (folder / "codigo_reports" / "q_formula.sql").write_text("return 1;\n", encoding="utf-8")  # subcarpeta
+        added = self.bench.register_new_queries()
+        self.assertEqual(added, [{"name": "BECAS", "file": "q_becas.sql"}])
+        raw = json.loads(self.report.read_text(encoding="utf-8"))
+        self.assertEqual(raw["queries"]["BECAS"], "q_becas.sql")
+        self.assertNotIn("BORRADOR", raw["queries"])
+        self.assertTrue(list_versions(self.bench.current.folder))          # antes de escribir, una versión
+        self.assertEqual(self.bench.marker_palette()["queries"]["BECAS"], ["CODIGO", "MONTO"])
+        self.assertIn("LAYOUT-PROJECT-041", [item["code"] for item in self.bench.validate()["items"]])
+        self.assertEqual(self.bench.register_new_queries(), [])          # ya registrada: nada más
+
+    def test_a_new_bind_in_a_report_made_from_scratch_becomes_a_filter(self) -> None:
+        # El {{FIELD:P_SEDE}} del Word que imprime el filtro llegó como constante provisional.
+        raw = json.loads(self.report.read_text(encoding="utf-8"))
+        raw.pop("reports_model", None)
+        raw["constants"] = {**raw.get("constants", {}), "P_SEDE": "P_SEDE"}
+        self.report.write_text(json.dumps(raw), encoding="utf-8")
+        sql = self.report.parent / "q_alumno.sql"
+        text = sql.read_text(encoding="utf-8")
+        sql.write_text(text.rstrip().rstrip(";") + "\n   and (:P_SEDE is null or a.sede = :P_SEDE)\n", encoding="utf-8")
+        synced = self.bench.sync_sql()
+        self.assertEqual([(item["name"], item["item"]) for item in synced["parameters"]], [("P_SEDE", "P71_SEDE")])
+        raw = json.loads(self.report.read_text(encoding="utf-8"))
+        self.assertIn({"name": "P_SEDE", "item": "P71_SEDE", "type": "VARCHAR2", "required": False}, raw["parameters"])
+        self.assertNotIn("P_SEDE", raw["constants"])
+        self.assertNotIn("LAYOUT-PROJECT-022", [item["code"] for item in self.bench.validate()["items"]])
+        self.assertEqual(self.bench.sync_sql(), {"queries": [], "parameters": []})
+        # Con el .rdf no se declaran solos: un :BIND desconocido suele ser una columna de otro grupo.
+        raw["reports_model"] = "modelo.reports.xml"
+        self.report.write_text(json.dumps(raw), encoding="utf-8")
+        sql.write_text(sql.read_text(encoding="utf-8") + "   and :P_OTRO is not null\n", encoding="utf-8")
+        self.assertEqual(self.bench.sync_sql()["parameters"], [])
+
     def test_apex_guide(self) -> None:
         self.assertIn("P71_COD_ALUMNO", self.bench.apex_guide())
 

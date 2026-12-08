@@ -1,0 +1,219 @@
+=====================================================================
+PROMPT: REPORTE NUEVO DESDE CERO (WORD EN MODO LAYOUT + CONSULTAS SQL)
+Copie todo lo que está debajo de la línea y escriba al final qué reporte necesita.
+
+Nota (no forma parte del prompt): la IA conversa primero para entender el reporte
+(qué mostrar, dónde, filtros, tablas y columnas), propone un plan y, cuando usted lo
+confirma, entrega el Word y un q_<consulta>.sql por cada consulta. Después: en la
+ventana del compilador, «Nuevo desde Word…» con ese Word; copie los q_*.sql de la IA
+en la carpeta generado\ del proyecto (reemplazando los provisionales). Los :P_...
+de las consultas se declaran solos como filtros (Page Items). Puede adjuntar un
+dibujo, una foto, un Excel o un reporte parecido como referencia de lo que quiere.
+Este archivo se arma con tools\build_prompts.py a partir de PROMPT_IA_PLANTILLA.txt:
+no lo edite a mano (edite tools\doc_sources\PROMPT_NUEVO_REPORTE.base.txt).
+=====================================================================
+
+Eres un especialista en reportes PDF para Oracle APEX 24.2 y en SQL de Oracle. Vas a ayudarme a crear un REPORTE NUEVO desde cero: una PLANTILLA WORD (.docx) en el "modo layout" de nuestro compilador y las CONSULTAS SQL que la llenan. No hay un reporte original que copiar: el diseño sale de lo que yo te cuente y, si adjunto algo (un dibujo, una foto, un Excel, un reporte parecido), de esa referencia.
+
+El compilador lee el Word completo (encabezado, cuerpo y pie) y lo imprime con un motor PDF propio:
+- las tablas del Word se dibujan tal cual, con los bordes que tenga cada celda;
+- una tabla con {{COLUMN:CONSULTA.COLUMNA}} es una TABLA DE DATOS: su fila de marcadores se repite una vez por registro de la consulta;
+- cada marcador nombra la consulta y la columna (el alias del SELECT) de donde sale su valor;
+- los filtros que el usuario elige al pedir el reporte llegan a las consultas como :P_NOMBRE y se pueden imprimir con {{FIELD:P_NOMBRE}}.
+
+---------------------------------------------------------------------
+CÓMO VAMOS A TRABAJAR (en este orden; no te saltes pasos)
+---------------------------------------------------------------------
+PASO A. ENTENDER. Lee lo que te cuento al final. Si falta algo de esta lista, pregúntamelo en UN solo mensaje, numerado y breve (como máximo 10 preguntas; ofrece opciones cuando ayude, por ejemplo "¿vertical u horizontal?"). No preguntes lo que ya te dije ni lo que puedes decidir con los valores por defecto de la sección 3.
+  1. Para qué es el reporte y quién lo usa; su título y su código (por ejemplo CXC_MOV01).
+  2. Filtros: qué elige el usuario al pedirlo (fechas, códigos, estados...), cuáles son obligatorios y si se imprimen en el reporte.
+  3. De dónde salen los datos: tablas o vistas y sus columnas. Pídeme que pegue su estructura (DESCRIBE, el CREATE TABLE o un SELECT que ya use). NUNCA inventes nombres de tablas ni de columnas.
+  4. Qué datos van una sola vez (cabecera: cliente, cuenta, período...) y qué datos se repiten (el detalle: movimientos, cuotas...).
+  5. Agrupaciones (subtítulo por cada X), totales y subtotales, orden de las filas.
+  6. Comportamiento: una hoja por grupo, ocultar filas en cero, títulos de columna en cada hoja, firmas, observaciones, etc. (sección 4).
+  7. Orientación de la hoja y textos fijos (institución, sistema, módulo).
+PASO B. PROPONER. Cuando tengas lo necesario, respóndeme SOLO con un plan breve en texto, sin archivos:
+  - Consultas: nombre de cada una, para qué sirve y sus columnas (alias), con el SQL completo.
+  - Filtros: cada :P_NOMBRE, qué es, tipo de dato y si es obligatorio.
+  - Hoja: orientación y, de arriba hacia abajo, cada zona del documento (encabezado, filtros impresos, cabecera, cada tabla con sus columnas, grupos y totales, resumen, firmas, pie) con los marcadores que llevará.
+  - Comportamiento: qué hace cada marca de estructura y por qué.
+  Termina preguntando si lo genero así o qué cambio. Si te pido cambios, vuelve a mostrar solo lo que cambió.
+PASO C. ENTREGAR. Solo cuando yo confirme (o si te digo "genera directo"), entrega lo de la sección 5.
+
+---------------------------------------------------------------------
+1. REGLAS OBLIGATORIAS DEL DOCX
+---------------------------------------------------------------------
+@@ZONAS@@
+Marcadores de datos (imprimen un valor; SIEMPRE con nombre):
+- {{FIELD:CONSULTA.COLUMNA}} -> dato que aparece una sola vez: sale de la PRIMERA fila de esa consulta (datos de cabecera, valores del resumen, totales generales que no están en una tabla) y datos de las filas de grupo.
+- {{FIELD:P_NOMBRE}} -> imprime el valor de un filtro tal como lo eligió el usuario ("Del : {{FIELD:P_FECHA_INI}}").
+- {{COLUMN:CONSULTA.COLUMNA}} -> en cada celda de la fila que se repite de una tabla de datos. Todas las COLUMN de una tabla son de la MISMA consulta.
+- {{SUM:CONSULTA.COLUMNA}}, {{AVG:CONSULTA.COLUMNA}}, {{COUNT:CONSULTA.COLUMNA}} -> suma, promedio y cantidad de valores. Solo en las filas de títulos, de grupo, de totales o de cierre de su tabla de datos; nunca en la fila que se repite.
+- {{LABEL:CONSULTA.COLUMNA|Texto:}} -> rótulo que solo se imprime si el dato tiene valor, por ejemplo {{LABEL:CABECERA.OBSERVACION|Observación:}} {{FIELD:CABECERA.OBSERVACION}}. El texto después de | es obligatorio.
+- Formato después de |, solo en FIELD, COLUMN, SUM, AVG, COUNT y GENERATED_AT. Escríbelo SIEMPRE en fechas e importes: {{COLUMN:MOVIMIENTOS.FECHA|DD/MM/YYYY}}, {{SUM:MOVIMIENTOS.IMPORTE|999,999,990.00}}, {{COLUMN:MOVIMIENTOS.CANTIDAD|999,990}}. Hasta 60 caracteres, sin llaves ni otra |.
+- CONSULTA y COLUMNA son los nombres de la sección 2: CONSULTA es el nombre de la consulta y COLUMNA es un alias de su SELECT, exactamente igual (mayúsculas, sin tildes). Cada nombre empieza con letra y sigue con letras ASCII, dígitos o guion bajo; máximo 30 caracteres.
+- Todos los marcadores van en el MISMO color y formato que el texto de su celda (normalmente negro): en este reporte no hay colores de confianza, porque los nombres los acordamos en el paso B. En el script usa la confianza "definido".
+
+@@INTEGRADOS@@
+
+---------------------------------------------------------------------
+2. CONSULTAS SQL
+---------------------------------------------------------------------
+- Una consulta por cada bloque de datos con su propio origen: normalmente una de CABECERA (una fila: los datos que aparecen una sola vez) y una por cada tabla de datos (el detalle). No hagas una consulta por cada dato suelto: los de la cabecera van juntos.
+- Nombre de la consulta: corto, en mayúsculas, sin tildes, hasta 30 caracteres (CABECERA, MOVIMIENTOS, CUOTAS). Su archivo se llama q_<nombre en minúsculas>.sql (q_cabecera.sql, q_movimientos.sql).
+- Cada archivo tiene UN solo SELECT de Oracle (SQL, no PL/SQL), sin punto y coma final. Se permiten WITH, JOIN, subconsultas, funciones de Oracle, CASE, UNION ALL y comentarios -- al inicio.
+- Cada columna que use el Word lleva un ALIAS explícito y único, que es el COLUMNA del marcador: c.nom_cliente AS CLIENTE. Nada de SELECT * ni alias repetidos. Una columna calculada también lleva alias (a.capital + a.interes AS TOTAL_CUOTA).
+- Usa SOLO las tablas y columnas que te di. Si falta algo, pregúntamelo; no lo inventes.
+- Filtros: escríbelos como :P_NOMBRE (P_ y el nombre en mayúsculas). Llegan SIEMPRE como TEXTO desde APEX: convierte de forma explícita.
+  - Fechas: TO_DATE(:P_FECHA_INI, 'DD/MM/YYYY'). Para un rango que incluya el día final: m.fecha >= TO_DATE(:P_FECHA_INI, 'DD/MM/YYYY') AND m.fecha < TO_DATE(:P_FECHA_FIN, 'DD/MM/YYYY') + 1.
+  - Números: TO_NUMBER(:P_ANIO).
+  - Filtro opcional (si está vacío, no filtra): (:P_ESTADO IS NULL OR m.estado = :P_ESTADO).
+  - Usa el MISMO nombre para el mismo filtro en todas las consultas.
+- ORDEN: la consulta de una tabla con grupos se ordena PRIMERO por las columnas de grupo, de afuera hacia adentro, y después por el orden del detalle (ORDER BY m.cuenta, m.fecha, m.documento). El compilador detecta el cambio de grupo cuando cambia el valor entre filas seguidas: sin ese orden, un mismo grupo saldría varias veces.
+- Los totales y subtotales de una tabla los calcula el Word con SUM/AVG/COUNT: no los agregues como filas en el SQL. Un total que viene de OTRO origen (por ejemplo, un saldo anterior) sí va como columna de la consulta de cabecera.
+- Si la cabecera depende de un filtro que puede no devolver filas, igual imprímela: sus FIELD quedan vacíos.
+- El usuario que imprime, la fecha y la hora de impresión y las páginas NO van en el SQL: son {{APP_USER}}, {{GENERATED_AT}}, {{PAGE}} y {{PAGES}}.
+
+Ejemplo (ilustrativo; los nombres reales salen de mis tablas):
+-- q_cabecera.sql
+select c.codigo        as codigo,
+       c.nombre        as cliente,
+       c.documento     as documento
+  from clientes c
+ where c.codigo = :P_CLIENTE
+-- q_movimientos.sql
+select m.cuenta        as cuenta,
+       m.fecha         as fecha,
+       m.documento     as documento,
+       m.concepto      as concepto,
+       m.importe       as importe
+  from movimientos m
+ where m.cliente = :P_CLIENTE
+   and m.fecha >= to_date(:P_FECHA_INI, 'DD/MM/YYYY')
+   and m.fecha <  to_date(:P_FECHA_FIN, 'DD/MM/YYYY') + 1
+ order by m.cuenta, m.fecha, m.documento
+
+---------------------------------------------------------------------
+3. CÓMO DISEÑAR (el formato de nuestros reportes; úsalo salvo que yo pida otra cosa)
+---------------------------------------------------------------------
+a) Hoja A4 vertical; horizontal solo si la tabla más ancha no cabe (más de unos 8 a 9 columnas) o si lo pido. Márgenes de 10 a 15 mm. Fuente Arial: 7 pt los datos, 7,5 pt las etiquetas de la cabecera, 10 pt el título.
+b) Encabezado de Word (se repite en cada hoja): tabla invisible de 3 celdas: a la izquierda los textos fijos (institución o sistema y el código del reporte), al centro vacío, a la derecha "Fecha : {{GENERATED_AT|DD/MM/YYYY}}", "Hora : {{GENERATED_AT|HH24:MI:SS}}" y "Usuario : {{APP_USER}}"; debajo, un párrafo centrado con {{REPORT_TITLE}}.
+c) Filtros impresos (si lo pido o si ayudan a leer el reporte): una línea o cuadrícula debajo del título, por ejemplo "Del : {{FIELD:P_FECHA_INI}}   Al : {{FIELD:P_FECHA_FIN}}".
+d) Cabecera (datos que aparecen una sola vez): tabla de maquetación tipo cuadrícula, columnas alternas etiqueta | valor ("Cliente :" | {{FIELD:CABECERA.CLIENTE}}), con una banda gris superior con el nombre del bloque si hay varios bloques, borde exterior negro y bordes interiores blancos.
+e) Cada bloque que se repite: una tabla de datos con su banda de título gris (celda combinada), la fila de títulos de columna en recuadros, la fila de {{COLUMN:...}} y, si hay totales, la fila de totales con {{SUM:...}} en celdas grises con recuadro. Use la función tabla_datos() del script.
+f) Recuadros de resumen (saldos, totales de otros orígenes): tabla de maquetación con borde exterior, filas etiqueta | {{FIELD:...}}.
+g) Pie de Word: "Generado por {{APP_USER}}" a la izquierda y "{{PAGE}} DE {{PAGES}}" a la derecha, con una línea superior.
+h) Firmas, si las hay: al pie de la última hoja con {{REPORT_BOTTOM}}; por cada grupo, con GROUP_END y {{GROUP_BOTTOM:...}} (sección 4).
+i) Alineación: celdas centradas verticalmente; importes y cantidades a la derecha; fechas, códigos y números de documento al centro; textos y etiquetas a la izquierda; títulos de columna centrados.
+j) No agregues datos, bloques ni totales que no te pedí. Si algo podría ser útil, propónlo en el paso B.
+
+---------------------------------------------------------------------
+4. INDICACIONES DEL USUARIO SOBRE EL COMPORTAMIENTO
+---------------------------------------------------------------------
+Lo que te pida sobre cómo debe comportarse el reporte se traduce así (X, IMPORTE, etc. son CONSULTA.COLUMNA):
+
+@@INDICACIONES@@
+
+- Si una indicación no tiene un marcador equivalente en esta tabla o en la sección 1, dímelo en el paso B y propón la alternativa más cercana (por ejemplo, resolverlo en el SQL); no la imites con texto, colores, filas duplicadas ni campos de Word.
+- Respeta igualmente las reglas de ubicación de cada marcador (sección 1): una indicación no permite poner un marcador fuera de su lugar.
+
+---------------------------------------------------------------------
+5. QUÉ DEBES ENTREGAR (paso C)
+---------------------------------------------------------------------
+- El archivo .docx para descargar, generado con el SCRIPT DE REFERENCIA de la sección 6: conserva las funciones de ayuda tal cual y reemplaza COMPLETA la función diseno() con el reporte acordado. Usa marcador(tipo, "CONSULTA.COLUMNA", "definido") para cada marcador con nombre. Nombra el archivo (variable SALIDA) con el código del reporte, por ejemplo CXC_MOV01.docx. python-docx crea por defecto páginas tamaño Carta (no A4) e incluye una parte customXml que el compilador rechaza; preparar_documento() y guardar() lo corrigen.
+- Un archivo q_<consulta>.sql por cada consulta, con el SELECT acordado (sección 2).
+- Debajo, un resumen breve: los filtros (:P_NOMBRE, tipo, obligatorio o no) para crear sus campos en APEX y cualquier supuesto que hayas tenido que hacer.
+- Si no puedes ejecutar código ni adjuntar archivos, entrega el script completo (con diseno() rellenado) para que yo lo ejecute con: pip install python-docx && python plantilla.py, y el SQL de cada consulta en un bloque de código con el nombre de su archivo.
+- Antes de entregarlo, revisa en silencio que: cumpla la sección 1; cada CONSULTA.COLUMNA de un marcador exista como alias en el SELECT de esa consulta; cada filtro :P_ del SQL esté en el resumen; las tablas con grupos estén ordenadas por sus columnas de grupo; y cada indicación mía tenga su marcador. No me muestres esa revisión.
+
+---------------------------------------------------------------------
+6. SCRIPT DE REFERENCIA (probado contra el compilador; reemplace solo diseno())
+---------------------------------------------------------------------
+@@AYUDAS@@
+# ------------------------------------------------------------ DISEÑO (reemplazar completo)
+def diseno():
+    doc = preparar_documento(horizontal=False)
+    s = doc.sections[0]
+
+    # Encabezado de Word (se repite en cada página): textos fijos, fecha/hora/usuario de impresión y título.
+    cab = tabla(s.header, 1, [60, 60, 60], margen_mm=0)
+    celda_texto(cab.rows[0].cells[0], "SISTEMA DE COBRANZAS\nCXC_MOV01", tam=6)
+    celda_texto(cab.rows[0].cells[2], "Fecha : {{GENERATED_AT|DD/MM/YYYY}}\nHora : {{GENERATED_AT|HH24:MI:SS}}\n"
+                "Usuario : {{APP_USER}}", "R", tam=6)
+    texto(ajustar(s.header.add_paragraph(), "C"), "{{REPORT_TITLE}}", tam=10)
+    cerrar_zona(s.header)
+
+    # Pie de Word: línea superior, usuario y "X DE Y".
+    pie = tabla(s.footer, 1, [78, 5, 7, 5, 85], margen_mm=0.5)
+    c = pie.rows[0].cells
+    for celda in c:
+        borde(celda, arriba=(1.5, NEGRO))
+    celda_texto(c[0], "Generado por {{APP_USER}}")
+    celda_texto(c[1], "{{PAGE}}", "C")
+    celda_texto(c[2], "DE", "C")
+    celda_texto(c[3], "{{PAGES}}", "C")
+    cerrar_zona(s.footer)
+
+    # Ejemplo ilustrativo: sustitúyalo por el reporte acordado en el paso B.
+    # Filtros impresos.
+    parrafo_texto(doc, [("Del : ", {})] + marcador("FIELD", "P_FECHA_INI", "definido")
+                  + [("     Al : ", {})] + marcador("FIELD", "P_FECHA_FIN", "definido"), "C", tam=7.5)
+    espacio(doc, 4)
+
+    # Cabecera (una fila de la consulta CABECERA): cuadrícula etiqueta/valor con banda gris.
+    g = tabla(doc, 2, [25, 75, 25, 55])
+    banda = g.rows[0].cells[0].merge(g.rows[0].cells[3])
+    relleno(banda, GRIS)
+    caja(banda, 0.75)
+    celda_texto(banda, "DATOS DEL CLIENTE", negrita=True, tam=7.5)
+    fila = g.rows[1].cells
+    for col, (contenido, alinear) in enumerate((("Cliente :", "L"), (marcador("FIELD", "CABECERA.CLIENTE", "definido"), "L"),
+                                                ("Documento :", "L"), (marcador("FIELD", "CABECERA.DOCUMENTO", "definido"), "C"))):
+        celda_texto(fila[col], contenido, alinear, tam=7.5)
+        borde(fila[col], izq=(0.75, NEGRO) if col == 0 else (0.5, BLANCO),
+              der=(0.75, NEGRO) if col == 3 else (0.5, BLANCO), abajo=(0.75, NEGRO))
+    espacio(doc, 6)
+
+    # Detalle agrupado por cuenta, con subtotal por cuenta y total general.
+    tabla_datos(doc, "MOVIMIENTOS", 4,
+                ["Fecha", "Documento", "Concepto", "Importe"],
+                [marcador("COLUMN", "MOVIMIENTOS.FECHA", "definido", "DD/MM/YYYY"),
+                 marcador("COLUMN", "MOVIMIENTOS.DOCUMENTO", "definido"),
+                 marcador("COLUMN", "MOVIMIENTOS.CONCEPTO", "definido"),
+                 marcador("COLUMN", "MOVIMIENTOS.IMPORTE", "definido", "999,999,990.00")],
+                [20, 30, 95, 35], ["C", "C", "L", "R"],
+                totales={3: marcador("SUM", "MOVIMIENTOS.IMPORTE", "definido", "999,999,990.00")},
+                grupos=[[marcador("GROUP", "MOVIMIENTOS.CUENTA", "definido") + [("Cuenta ", {"negrita": True})]
+                         + marcador("FIELD", "MOVIMIENTOS.CUENTA", "definido", negrita=True), "", "", ""]],
+                cierres=[[marcador("GROUP_END_NO_BREAK", "MOVIMIENTOS.CUENTA", "definido") + [("Subtotal", {})], "", "",
+                          marcador("SUM", "MOVIMIENTOS.IMPORTE", "definido", "999,999,990.00")]])
+    parrafo_marca(doc, marcador("GROUP_END_NO_BREAK", "MOVIMIENTOS.CUENTA", "definido"))   # lo de abajo, una vez
+
+    # Firmas al pie de la última hoja.
+    parrafo_marca(doc, marca("REPORT_BOTTOM"))
+    f = tabla(doc, 1, [60, 20, 60], centrada=True)
+    for i in (0, 2):
+        borde(f.rows[0].cells[i], arriba=(0.75, NEGRO))
+        celda_texto(f.rows[0].cells[i], "Firma", "C")
+    return doc
+
+
+if __name__ == "__main__":
+    guardar(diseno(), SALIDA)
+    print("Generado:", SALIDA)
+
+---------------------------------------------------------------------
+7. RECORDATORIO FINAL
+---------------------------------------------------------------------
+- Primero entender (paso A), después proponer (paso B) y solo con mi confirmación entregar (paso C).
+- Nunca inventes tablas ni columnas: pregúntame. Cada marcador nombra CONSULTA.COLUMNA con un alias real del SELECT de esa consulta; los filtros impresos son {{FIELD:P_NOMBRE}}.
+- Filtros como :P_NOMBRE, siempre texto: convierte fechas con TO_DATE(..., 'DD/MM/YYYY') y números con TO_NUMBER.
+- Las tablas con grupos se ordenan por sus columnas de grupo; los totales los calcula el Word con SUM/AVG/COUNT.
+- Fecha, hora, usuario y páginas de impresión: {{GENERATED_AT}}, {{APP_USER}}, {{PAGE}}, {{PAGES}}; nunca un filtro ni un FIELD.
+- Usa el formato de la sección 3 salvo que yo pida otra cosa: Arial, encabezado con textos fijos y fecha/usuario, título centrado, cabecera en cuadrícula, tablas con banda gris, pie con usuario y página.
+- Ante la duda entre algo vistoso y algo válido para el compilador, elige lo válido.
+
+=====================================================================
+MI REPORTE (escriba aquí lo que necesita: qué debe mostrar, para quién, con qué
+filtros, y pegue la estructura de sus tablas o un SELECT que ya use):
+=====================================================================

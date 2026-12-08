@@ -108,6 +108,18 @@ class Api:
 
     def _files_changed(self, paths: list[Path]) -> None:
         project = self._workbench.current
+        registered: list[dict[str, str]] = []
+        filters: list[dict[str, str]] = []
+        if any(path.suffix.casefold() == ".sql" for path in paths):
+            try:
+                with self._busy:
+                    synced = self._workbench.sync_sql()
+                registered, filters = synced["queries"], synced["parameters"]
+            except Exception:                              # la vigilancia nunca debe detener la ventana
+                log.exception("No se pudieron registrar las consultas nuevas")
+            if (registered or filters) and project is not None:
+                paths = [*paths, project.report]
+                self._rebase()                             # el .report.json lo escribió la ventana: no volver a avisar
         relative = []
         for path in paths:
             try:
@@ -115,7 +127,8 @@ class Api:
             except ValueError:
                 relative.append(path.name)
         self._send({"type": "changed", "files": relative, "project": self._project_id(),
-                    "word": any(path.suffix.casefold() == ".docx" for path in paths)})
+                    "word": any(path.suffix.casefold() == ".docx" for path in paths), "registered": registered,
+                    "filters": filters})
         self._validation.request()
 
     def _watch(self) -> None:
@@ -251,6 +264,21 @@ class Api:
     @_guard
     def apex_guide(self) -> dict[str, Any]:
         return {"text": self._workbench.apex_guide()}
+
+    @_guard
+    def open_url(self, url: str) -> dict[str, Any]:
+        """Abre en el navegador una página de la documentación de Oracle (la ayuda enlaza ahí)."""
+
+        import webbrowser
+
+        if not str(url).startswith("https://docs.oracle.com/"):
+            raise ServiceError("Solo se abren páginas de la documentación de Oracle.")
+        webbrowser.open(str(url))
+        return {}
+
+    @_guard
+    def ai_prompt(self, kind: str) -> dict[str, Any]:
+        return {"text": self._workbench.ai_prompt(kind)}
 
     @_guard
     def apex_steps(self) -> dict[str, Any]:
@@ -617,7 +645,8 @@ def clear_web_cache(storage: Path = STORAGE_PATH) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Abre la ventana acoplada al borde derecho de la pantalla, junto a Word."""
+    """Abre la ventana maximizada; al abrir Word (y con «Word a la izquierda») pasa al borde derecho,
+    con Word a su izquierda. El tamaño y la posición son los de la ventana al dejar de estar maximizada."""
 
     import webview
 
@@ -629,7 +658,7 @@ def main(argv: list[str] | None = None) -> int:
     window = webview.create_window(
         TITLE, url=str(WEB_DIR / "index.html"), js_api=api, width=width, height=area[3],
         x=area[0] + area[2] - width, y=area[1], min_size=(440, 520), text_select=True,
-        background_color="#F6F5F2",
+        background_color="#F6F5F2", maximized=True,
     )
     api._attach(window)
     window.events.closing += api._closing

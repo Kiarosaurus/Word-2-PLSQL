@@ -663,7 +663,18 @@ window.app = {
       state.compiled = null;
       state.changed = event.files.map((path) => path.split("/").pop()).join(", ");
       if (state.sql.path && event.files.includes(state.sql.path)) sqlChangedOutside();
-      if (event.files.some((path) => path.endsWith(".sql"))) refreshSqlList();
+      if (event.files.some((path) => path.endsWith(".sql"))) {
+        refreshSqlList();
+        // Las consultas y columnas de Insertar se leen de los .sql: se rehacen al editarlos o agregarlos.
+        state.markersAt = null;
+        if (state.tab === "markers") run(() => loadMarkers(true));
+        if (state.tab === "project") run(loadAdmin);
+      }
+      const news = [
+        ...(event.registered || []).map((item) => `consulta ${item.name} (${item.file})`),
+        ...(event.filters || []).map((item) => `filtro :${item.name} (Page Item ${item.item})`),
+      ];
+      if (news.length) toast(`Agregado al proyecto: ${news.join(", ")}. Antes se guardó una versión.`);
       renderStatus();
     } else if (event.type === "error") {
       state.validating = false;
@@ -1632,6 +1643,149 @@ function diagnosticsList(items) {
   return el("div", {}, items.map(issueCard));
 }
 
+// ------------------------------------------------------------------ ayuda: cómo hacer el Word
+// Dos caminos: migrar un reporte de Oracle Reports (capturas + prompt de plantillas) o crear uno
+// nuevo desde cero (prompt que conversa, propone y entrega el Word y las consultas).
+// Las imágenes de ejemplo son figuras de la documentación de Oracle (demo HR, datos ficticios): se
+// muestran desde docs.oracle.com, no se copian a la instalación. Sin internet, se ve el enlace.
+const ORACLE_DOC = "https://docs.oracle.com/middleware/12213/formsandreports/build-reports/orbr_graphics003.htm";
+const ORACLE_IMG = "https://docs.oracle.com/middleware/12213/formsandreports/build-reports/img/";
+
+// En los textos: [[tecla]] es una tecla, «Botón» el nombre de un botón o una opción y `x` un archivo o código.
+const HELP_PATHS = {
+  rdf: {
+    tab: "Tengo el reporte en Oracle Reports",
+    sub: "Migrar un .rdf: la IA dibuja el Word a partir de capturas",
+    prompt: "rdf",
+    steps: [
+      { phase: "En Oracle Reports Builder", title: "Capture el diseño (Layout Model)",
+        text: "Abra el .rdf y vaya a «Paper Layout». Acerque el zoom hasta que se lean los nombres de los campos " +
+          "(`F_…`) y capture con [[Windows]] + [[Mayús]] + [[S]].",
+        tip: "Si el reporte es grande, haga varias capturas: arriba, el detalle y los totales.",
+        figure: ["orbrgraphics_lay.gif", "Así se ve el Paper Layout (ejemplo de la documentación de Oracle)."] },
+      { title: "Capture el reporte impreso, con datos",
+        text: "Ejecute el reporte (vista previa o PDF) y capture una hoja.",
+        warn: "Tape los datos personales antes de enviarla: la IA solo necesita ver la forma.",
+        figure: ["orbrgraphics_border.gif", "El mismo reporte ya impreso (ejemplo de la documentación de Oracle)."] },
+      { phase: "En la IA (ChatGPT, Claude, Copilot…)", title: "Pegue el prompt y adjunte las capturas",
+        text: "Use una IA que acepte imágenes y pueda ejecutar código.", action: "prompt" },
+      { title: "Diga cómo debe comportarse (opcional)",
+        text: "Al final del mensaje escriba lo que quiera, por ejemplo: “una hoja por cliente”, “los títulos solo " +
+          "al inicio”, “ocultar filas en cero”, “firmas al pie de la última hoja”." },
+      { phase: "En Word", title: "Revise los marcadores de color",
+        text: "Descargue el .docx y ábralo. Verde: la IA está segura. Amarillo: revisar. Rojo: probablemente mal. " +
+          "Corrija los amarillos y rojos mirando el Layout Model.",
+        warn: "Al terminar, ponga todos los marcadores en negro: el dato se imprime con el color de su marcador." },
+      { phase: "En esta ventana", title: "Cree el proyecto con el Word y el .rdf",
+        text: "«Nuevo desde Word…», elija el .docx y, en «Reporte original», el .rdf. Escriba la página de APEX.",
+        tip: "Con el .rdf, el proyecto toma solo las consultas, fórmulas, parámetros y máscaras.", action: "new" },
+      { title: "Revise, compile y publique",
+        text: "Corrija lo que marque «Problemas» (cada aviso dice cómo), mire la «Vista previa», pulse «Compilar» " +
+          "y siga «Paso a paso para APEX»." },
+    ],
+  },
+  nuevo: {
+    tab: "Es un reporte nuevo",
+    sub: "Desde cero: la IA pregunta, propone y entrega el Word y el SQL",
+    prompt: "nuevo",
+    steps: [
+      { phase: "Antes de empezar", title: "Reúna lo que necesita",
+        text: "Para qué es el reporte, qué filtros elige el usuario (fechas, códigos…) y la estructura de las " +
+          "tablas de donde salen los datos.",
+        tip: "Sirve pegar un DESCRIBE, el CREATE TABLE o un SELECT que ya use. Un dibujo, un Excel o un reporte " +
+          "parecido ayudan como referencia." },
+      { phase: "En la IA (ChatGPT, Claude, Copilot…)", title: "Pegue el prompt y cuente su reporte",
+        text: "Al final del prompt describa con sus palabras qué quiere ver y dónde, y pegue la estructura de " +
+          "sus tablas.", action: "prompt" },
+      { title: "Responda sus preguntas y revise el plan",
+        text: "La IA le propone las consultas con su SQL, los filtros y qué va en cada parte de la hoja. Pida " +
+          "cambios hasta que esté conforme y dígale que lo genere." },
+      { title: "Descargue el Word y los SQL",
+        text: "Un .docx y un archivo `q_<consulta>.sql` por cada consulta." },
+      { phase: "En esta ventana", title: "Cree el proyecto con el Word",
+        text: "«Nuevo desde Word…», elija el .docx (sin reporte original) y escriba la página de APEX.",
+        action: "new" },
+      { title: "Ponga los SQL de la IA",
+        text: "Copie los `q_*.sql` en la carpeta `generado` del proyecto («Abrir la carpeta», en «Proyecto»), " +
+          "reemplazando los provisionales, o pegue cada SELECT en la pestaña «SQL».",
+        tip: "La ventana los reconoce sola: los `:P_…` del SQL se agregan como filtros (Page Items)." },
+      { title: "Revise, compile y publique",
+        text: "Corrija lo que marque «Problemas», mire la «Vista previa», pulse «Compilar» y siga " +
+          "«Paso a paso para APEX»." },
+    ],
+  },
+};
+
+// [[tecla]] -> <kbd>, «Botón» -> nombre resaltado, `archivo` -> código; el resto, texto.
+function richText(text) {
+  return String(text).split(/(\[\[[^\]]+\]\]|«[^»]+»|`[^`]+`)/).filter(Boolean).map((part) =>
+    part.startsWith("[[") ? el("kbd", {}, part.slice(2, -2))
+      : part.startsWith("«") ? el("span", { class: "ui-name" }, part.slice(1, -1))
+      : part.startsWith("`") ? el("code", { class: "inline" }, part.slice(1, -1)) : part);
+}
+
+function helpFigure([file, caption]) {
+  const img = el("img", { src: ORACLE_IMG + file, alt: caption, loading: "lazy" });
+  const figure = el("figure", { class: "help-fig", title: "Clic para agrandar" }, img,
+    el("figcaption", {}, caption, " ", el("button", { class: "link", onclick: (event) => {
+      event.stopPropagation(); run(() => call("open_url", ORACLE_DOC)); } }, "Ver en la documentación")));
+  figure.addEventListener("click", () => figure.classList.toggle("zoom"));
+  img.addEventListener("error", () => img.replaceWith(el("div", { class: "help-fig-off" },
+    "Sin internet no se puede mostrar el ejemplo.")));
+  return figure;
+}
+
+function helpSection(key) {
+  const path = HELP_PATHS[key];
+  const copy = (button) => run(async () => {
+    const { text } = await call("ai_prompt", path.prompt);
+    await copyText(text, "Prompt copiado: péguelo en la IA.");
+    button.textContent = "✓ Prompt copiado";
+    button.classList.add("done");
+  });
+  const action = (kind) => {
+    if (kind === "prompt") {
+      const button = el("button", { class: "primary", onclick: () => copy(button) }, "Copiar el prompt");
+      return button;
+    }
+    return el("button", { class: "primary", onclick: () => {
+      $("modal-buttons").querySelector("button").click(); run(newFromDocx); } }, "Nuevo desde Word…");
+  };
+  const items = [];
+  path.steps.forEach((step, index) => {
+    if (step.phase) items.push(el("li", { class: "step-phase" }, step.phase));
+    items.push(el("li", { class: "step" },
+      el("span", { class: "step-num" }, index + 1),
+      el("div", { class: "step-body" },
+        el("div", { class: "step-title" }, step.title),
+        el("p", { class: "step-text" }, richText(step.text)),
+        step.tip ? el("p", { class: "step-note tip" }, el("b", {}, "Consejo. "), richText(step.tip)) : null,
+        step.warn ? el("p", { class: "step-note warn" }, el("b", {}, "Importante. "), richText(step.warn)) : null,
+        step.figure ? helpFigure(step.figure) : null,
+        step.action ? el("div", { class: "step-actions" }, action(step.action)) : null)));
+  });
+  return el("ol", { class: "stepper" }, items);
+}
+
+async function showWordHelp(start = "rdf") {
+  const body = el("div", { class: "help-path" });
+  const tabs = el("div", { class: "help-choice", role: "tablist" });
+  const select = (key) => {
+    tabs.querySelectorAll("button").forEach((button) => {
+      const active = button.dataset.key === key;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    body.replaceChildren(helpSection(key));
+  };
+  tabs.append(...Object.entries(HELP_PATHS).map(([key, path]) =>
+    el("button", { "data-key": key, role: "tab", onclick: () => select(key) },
+      el("span", { class: "choice-title" }, path.tab), el("span", { class: "choice-sub" }, path.sub))));
+  select(start);
+  await openPopup("¿Cómo hago el Word del reporte?", () => [
+    el("p", { class: "lead" }, "Elija su caso y siga los pasos en orden."), tabs, body]);
+}
+
 async function newFromDocx() {
   const picked = await call("pick_docx");
   if (!picked.path) return;
@@ -1778,14 +1932,16 @@ function sourcesSection(data) {
     el("h2", {}, "Tablas y funciones"),
     el("p", { class: "lead" }, "Cómo llega APEX a cada tabla y función: ESQUEMA.NOMBRE@DBLINK."),
     el("p", { class: "hint" }, "Marque las que cambia; antes se guarda una versión. Los valores que aparecen escritos son " +
-      "los que ya usa el resto del reporte."),
+      "los que ya usa el resto del reporte. Con esquema y DB link vacíos, «Poner» y «Aplicar» los quitan."),
     el("div", { class: "row" }, el("label", {}, "Esquema"), schema, el("label", {}, "DB link"), link),
     el("h3", {}, "Tablas (FROM)"), list("tables", data.tables),
     el("div", { class: "row" },
       el("button", { onclick: () => apply("tables", "set") }, "Poner a las marcadas"),
       el("button", { onclick: () => apply("tables", "remove") }, "Quitar a las marcadas"),
       el("button", { class: "primary", disabled: data.tables.length ? null : "", title: "Todas las tablas de la lista, menos los objetos locales",
-        onclick: () => applyAll("tables", "set") }, "Aplicar a todas")),
+        onclick: () => applyAll("tables", "set") }, "Aplicar a todas"),
+      el("button", { disabled: data.tables.length ? null : "", title: "Quita esquema y DB link de todas las tablas, menos los objetos locales",
+        onclick: () => applyAll("tables", "remove") }, "Quitar a todas")),
     el("h3", {}, "Funciones"), list("functions", data.functions),
     el("div", { class: "row" },
       el("label", {}, "Prefijo actual como"), prefix,
@@ -1793,6 +1949,8 @@ function sourcesSection(data) {
       el("button", { onclick: () => apply("functions", "remove") }, "Quitar a las marcadas"),
       el("button", { class: "primary", disabled: data.functions.length ? null : "", title: "Todas las funciones de la lista, menos los objetos locales",
         onclick: () => applyAll("functions", "set") }, "Aplicar a todas"),
+      el("button", { disabled: data.functions.length ? null : "", title: "Quita esquema y DB link de todas las funciones, menos los objetos locales",
+        onclick: () => applyAll("functions", "remove") }, "Quitar a todas"),
       el("button", { title: "Vuelve a escribir la llamada como en el .rdf", onclick: () => apply("functions", "restore") },
         "Restaurar desde el RDF")));
 }
@@ -1802,15 +1960,20 @@ async function setSourcesAll(kind, action, entries, local, schema, link, prefix)
   const skipped = entries.length - names.length;
   const what = kind === "tables" ? ["tabla", "tablas"] : ["función", "funciones"];
   if (!names.length) { toast(`Todas las ${what[1]} son objetos locales: no hay nada que cambiar.`); return; }
-  if (!schema.trim() && !link.trim()) { toast("Escriba el esquema, el DB link o ambos."); return; }
+  // Esquema y DB link vacíos = quitarlos (lo mismo que «Quitar a todas»).
+  if (!schema.trim() && !link.trim()) action = "remove";
+  if (action === "remove") schema = link = "";
   const form = `${schema.trim() ? schema.trim().toUpperCase() + "." : ""}NOMBRE${link.trim() ? "@" + link.trim().toUpperCase() : ""}`;
-  const choice = await ask({ title: `Aplicar a todas las ${what[1]}`,
-    body: [el("p", {}, `Las ${plural(names.length, what[0], what[1])} pasan a escribirse ${form}:`),
+  const choice = await ask({ title: `${action === "remove" ? "Quitar a" : "Aplicar a"} todas las ${what[1]}`,
+    body: [el("p", {}, action === "remove"
+      ? `Las ${plural(names.length, what[0], what[1])} quedan sin esquema ni DB link (se escriben NOMBRE):`
+      : `Las ${plural(names.length, what[0], what[1])} pasan a escribirse ${form}:`),
       el("p", {}, el("code", {}, names.join(", "))),
       ...(skipped ? [el("p", { class: "hint" }, `No se tocan ${plural(skipped, "objeto local", "objetos locales")} ` +
         "(están en el esquema de APEX a propósito).")] : []),
       el("p", { class: "hint" }, "Antes se guarda una versión del proyecto: si algo no le gusta, vuelve con «Versiones».")],
-    buttons: [{ label: "Cancelar", value: null }, { label: "Aplicar", value: true, primary: true }] });
+    buttons: [{ label: "Cancelar", value: null },
+              { label: action === "remove" ? "Quitar" : "Aplicar", value: true, primary: true }] });
   if (!choice) return;
   await setSources(kind, action, schema, link, prefix, names);
 }
@@ -1818,7 +1981,6 @@ async function setSourcesAll(kind, action, entries, local, schema, link, prefix)
 async function setSources(kind, action, schema, link, prefix, chosen = null) {
   const names = chosen || [...document.querySelectorAll(`#admin input[data-kind="${kind}"]:checked`)].map((box) => box.value);
   if (!names.length) { toast("Marque al menos una."); return; }
-  if (action === "set" && !schema.trim() && !link.trim()) { toast("Escriba el esquema, el DB link o ambos."); return; }
   if (!(await leaveSql())) return;
   const done = busy("Tablas y funciones", "Cambiando el SQL…");
   let result;
@@ -2082,6 +2244,7 @@ function dblinkButtons(item) {
 function bind() {
   $("filter").addEventListener("input", renderLibrary);
   $("new-docx").addEventListener("click", () => run(newFromDocx));
+  $("new-help").addEventListener("click", () => run(() => showWordHelp()));
   $("new-rdf").addEventListener("click", () => run(newFromRdf));
   $("classic").addEventListener("click", () => run(() => call("classic")));
   $("classic-2").addEventListener("click", () => run(() => call("classic")));

@@ -33,7 +33,7 @@ from ..sql_review import (
 )
 from ..versions import (
     BASE_ID, VersionError, compare_version, list_versions, pending_reason, record_compilation, restore_from_base,
-    restore_version, save_version, text_diff, user_sql_files,
+    is_generated, restore_version, save_version, text_diff, user_sql_files,
 )
 from ..workspace import (
     current_page, default_projects_root, ensure_migration_base, existing_page, files_to_replace, format_import,
@@ -767,6 +767,19 @@ class Workbench:
             raise ServiceError(f"No existe la carpeta {folder}.")
         (opener or os.startfile)(str(folder))
 
+    @staticmethod
+    def ai_prompt(kind: str) -> str:
+        """El texto de un prompt de IA: «rdf» (Word a partir de capturas de Oracle Reports) o «nuevo»."""
+
+        files = {"rdf": "PROMPT_IA_PLANTILLA.txt", "nuevo": "PROMPT_IA_NUEVO_REPORTE.txt"}
+        if kind not in files:
+            raise ServiceError(f"Prompt desconocido: {kind}.")
+        path = DOCS_DIR / files[kind]
+        try:
+            return path.read_bytes().decode("utf-8").replace("\r\n", "\n")
+        except OSError as exc:
+            raise ServiceError(f"No se encontró el prompt ({path}).") from exc
+
     def fixes(self) -> list[dict[str, str]]:
         """Las correcciones inequívocas de los marcadores del Word (las «verdes» de la copia de revisión)."""
 
@@ -912,7 +925,8 @@ class Workbench:
         # Lo que abre va antes de lo que cierra (GROUP … GROUP_END, KEEP … KEEP_END).
         catalog.sort(key=lambda spec: _PALETTE_RANK.get(spec["kind"], len(_PALETTE_RANK)))
         return {"project": project.id, "mode": mode, "catalog": catalog,
-                "queries": self._query_columns(), "stale": self._definition is None}
+                "queries": self._query_columns(),
+                "stale": self._definition is None and mode != "layout"}
 
     def group_end_options(self) -> dict[str, Any]:
         """Grupos y cierres que ya están en las tablas del Word guardado, con los cierres que les corresponden."""
@@ -1006,17 +1020,143 @@ class Workbench:
         return self._in_word(lambda: self._word().insert_text(docx, text))
 
     def _query_columns(self) -> dict[str, list[str]]:
+        """Las columnas de cada consulta. En el modo layout se leen de los .sql tal como están en disco
+        (aunque el proyecto tenga errores mientras se editan); en el modo simple, de la última validación."""
+
         from ..sql_review import analyze_select
         from ..studio import _sql_columns
 
-        definition = self._definition or {}
-        queries: dict[str, list[str]] = {}
-        for name, query in (definition.get("queries") or {}).items():
-            sql = str((query or {}).get("sql") or "")
+        def columns_of(sql: str) -> list[str]:
             info = analyze_select(sql) if sql else None
             columns = [column for column in (info.names if info else []) if column] or _sql_columns(sql)
-            queries[str(name).upper()] = list(dict.fromkeys(str(column).upper() for column in columns))
-        return queries
+            return list(dict.fromkeys(str(column).upper() for column in columns))
+
+        project = self.current
+        if project is not None and is_layout_project(project.report):
+            from ..project import read_sql
+
+            queries: dict[str, list[str]] = {}
+            for name, path in self._query_files(project).items():
+                try:
+                    sql, _binds = read_sql(path, Diagnostics(strict=False))
+                except Exception:                      # un SQL a medio escribir no debe romper la paleta
+                    sql = ""
+                queries[name] = columns_of(sql)
+            return queries
+        definition = self._definition or {}
+        return {str(name).upper(): columns_of(str((query or {}).get("sql") or ""))
+                for name, query in (definition.get("queries") or {}).items()}
+
+    @staticmethod
+    def _query_files(project: ProjectRef) -> dict[str, Path]:
+        """Consulta -> archivo, según "queries" del .report.json (solo los que existen)."""
+
+        try:
+            raw = json.loads(project.report.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return {}
+        found: dict[str, Path] = {}
+        mapping = raw.get("queries") if isinstance(raw.get("queries"), dict) else {}
+        for name, file in mapping.items():
+            path = (project.report.parent / str(file)).resolve()
+            if path.is_file():
+                found[str(name).strip().upper()] = path
+        return found
+
+    def register_new_queries(self) -> list[dict[str, str]]:
+        """Solo las consultas nuevas de :meth:`sync_sql` (compatibilidad)."""
+
+        return self.sync_sql()["queries"]
+
+    def sync_sql(self) -> dict[str, list[dict[str, str]]]:
+        """Lo que piden los .sql de generado/ y el proyecto aún no tiene (modo layout).
+
+        - Cada generado/q_<nombre>.sql que no está en "queries" se agrega como consulta <NOMBRE>.
+        - En un reporte sin .rdf (hecho desde cero), cada :BIND de las consultas que no es un parámetro
+          se declara como filtro VARCHAR2 con su Page Item; si era una constante (el {{FIELD:P_X}} del
+          Word que imprime el filtro), deja de serlo. Con el .rdf no: un :BIND desconocido suele ser una
+          columna de otro grupo de Reports y el compilador lo explica (LAYOUT-PROJECT-022).
+
+        Así, un SQL que se crea o se edita junto a los demás se reconoce solo: aparece en la paleta de
+        Insertar, en Tablas y funciones, en Page Items y en la compilación. Antes de escribir, una versión."""
+
+        nothing: dict[str, list[dict[str, str]]] = {"queries": [], "parameters": []}
+        project = self.current
+        if project is None or not is_layout_project(project.report):
+            return nothing
+        try:
+            raw = json.loads(project.report.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return nothing
+        mapping = raw.get("queries")
+        if mapping is None:
+            mapping = {}
+        if not isinstance(mapping, dict):
+            return nothing
+        folder = project.report.parent
+        known_files = {(folder / str(file)).resolve() for file in mapping.values()}
+        known_names = {str(name).strip().upper() for name in mapping}
+        added: list[dict[str, str]] = []
+        for path in sorted(folder.glob("*.sql"), key=lambda item: item.name.casefold()):
+            if path.resolve() in known_files or is_generated(path) or not path.name.casefold().startswith("q_"):
+                continue
+            name = path.stem[2:].upper()
+            if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,29}", name) or name in known_names:
+                continue
+            added.append({"name": name, "file": path.name})
+            known_names.add(name)
+        filters = [] if raw.get("reports_model") else self._new_filters(raw, mapping, folder, project)
+        if not added and not filters:
+            return nothing
+        what = [item["file"] for item in added] + [f":{item['name']}" for item in filters]
+        save_version(project.folder, "antes de agregar " + ", ".join(what))
+        for item in added:
+            mapping[item["name"]] = item["file"]
+        raw["queries"] = mapping
+        if filters:
+            parameters = raw.get("parameters") if isinstance(raw.get("parameters"), list) else []
+            constants = raw.get("constants") if isinstance(raw.get("constants"), dict) else {}
+            for item in filters:
+                parameters.append({"name": item["name"], "item": item["item"], "type": "VARCHAR2", "required": False})
+                constants.pop(item["name"], None)
+            raw["parameters"] = parameters
+            raw["constants"] = constants
+        project.report.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
+                                  newline="\n")
+        return {"queries": added, "parameters": filters}
+
+    @staticmethod
+    def _new_filters(raw: dict[str, Any], mapping: dict[str, Any], folder: Path,
+                     project: ProjectRef) -> list[dict[str, str]]:
+        """Los :BIND de las consultas que aún no son parámetros, con el Page Item que tendrían."""
+
+        from ..project import read_sql
+
+        parameters = raw.get("parameters") if isinstance(raw.get("parameters"), list) else []
+        declared = {str(entry.get("name", "")).upper() for entry in parameters if isinstance(entry, dict)}
+        items = [str(entry.get("item", "")) for entry in parameters if isinstance(entry, dict)]
+        page = next((match.group(1) for match in (re.match(r"^P(\d+|XX)_", item, re.I) for item in items) if match),
+                    None)
+        if page is None:
+            match = re.match(r"^P(\d+)\s", project.folder.name)
+            page = match.group(1) if match else PAGE_PLACEHOLDER
+        found: list[dict[str, str]] = []
+        for file in mapping.values():
+            path = (folder / str(file)).resolve()
+            if not path.is_file():
+                continue
+            try:
+                _sql, binds = read_sql(path, Diagnostics(strict=False))
+            except Exception:                       # un SQL a medio escribir no debe romper la vigilancia
+                continue
+            for bind in binds:
+                name = str(bind).upper()
+                if name in declared or name in {"APP_USER", "APP_ID", "APP_SESSION"}:
+                    continue
+                declared.add(name)
+                item = name[2:] if name.startswith("P_") and len(name) > 2 else name
+                found.append({"name": name, "item": f"P{page.upper()}_{item}"[:128], "file": path.name})
+        return found
 
     def marker_text(self, kind: str, query: str = "", column: str = "", mask: str = "") -> str:
         spec = spec_for(str(kind or "").upper())
@@ -1103,6 +1243,9 @@ class Workbench:
     def open_folder(self, opener: Callable[[str], Any] | None = None) -> None:
         (opener or os.startfile)(str(self._require().folder))
 
+
+# Los prompts de IA y demás documentos de la instalación (junto a src/).
+DOCS_DIR = Path(__file__).resolve().parents[3] / "docs"
 
 # Zonas del catálogo según dónde puede estar el cursor de Word.
 _CURSOR_ZONES = {"page": {"page"}, "body": {"body"},

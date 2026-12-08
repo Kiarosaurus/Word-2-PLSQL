@@ -284,7 +284,8 @@ def parrafo_texto(contenedor, contenido, alinear="L", tam=7, negrita=False, curs
 
 
 NOMBRE = r"[A-Za-z][A-Za-z0-9_$#]{0,29}(?:\.[A-Za-z][A-Za-z0-9_$#]{0,29})?"
-COLORES = {"alta": VERDE, "media": AMARILLO, "baja": ROJO, "nula": ROJO}
+COLORES = {"alta": VERDE, "media": AMARILLO, "baja": ROJO, "nula": ROJO,
+           "definido": NEGRO}           # definido: nombre ya acordado (reporte nuevo), sin color de confianza
 TIPOS_DATO = {"FIELD", "COLUMN", "SUM", "AVG", "COUNT", "LABEL"}
 TIPOS_ESTRUCTURA = {"TABLE_HEADER", "GROUP", "GROUP_REPEAT", "GROUP_HEADER", "GROUP_END",
                     "GROUP_END_NO_BREAK", "GROUP_BOTTOM"}          # y GROUP_END_N1, GROUP_END_N2...
@@ -293,7 +294,7 @@ MARCAS = {"KEEP", "KEEP_END", "REPORT_BOTTOM", "WRAP", "HIDE_EMPTY", "SHOW_EMPTY
 
 def _color(confianza):
     if confianza not in COLORES:
-        raise ValueError("Confianza: alta, media, baja o nula")
+        raise ValueError("Confianza: alta, media, baja, nula o definido")
     return COLORES[confianza]
 
 
