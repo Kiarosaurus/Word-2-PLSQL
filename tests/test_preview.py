@@ -10,7 +10,7 @@ from corporate_report_compiler.preview import (MODES, PT_TO_MM, WIDTHS_BOLD, WID
                                                _levels, element_count, render, text_width_mm)
 
 ROOT = Path(__file__).resolve().parents[1]
-DEMO = ROOT / "fixtures" / "academico" / "cuenta_academica" / "generado" / "cuenta_academica.report.json"
+DEMO = ROOT / "demo" / "generado" / "cuenta_academica.report.json"
 RPT_PDF = ROOT / "sql" / "modo_layout" / "rpt_pdf.pkb"
 
 

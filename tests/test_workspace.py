@@ -29,8 +29,8 @@ from corporate_report_compiler.workspace import (
 
 
 ROOT = Path(__file__).resolve().parents[1]
-TEMPLATE = ROOT / "templates" / "cuenta_academica_layout.docx"
-DEMO = ROOT / "fixtures" / "academico" / "cuenta_academica"
+TEMPLATE = ROOT / "demo" / "cuenta_academica.docx"
+DEMO = ROOT / "demo"
 EXAMPLE = DEMO / "generado" / "cuenta_academica.report.json"
 
 

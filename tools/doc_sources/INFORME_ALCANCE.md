@@ -94,7 +94,7 @@ El papel, los márgenes y la orientación salen del Word.
 
 ## 5. Contrato de autoría Word
 
-La plantilla usa marcadores `{{...}}` en textos y celdas. No existe lenguaje de programación en el DOCX. La plantilla de referencia `templates/cuenta_academica_layout.docx` muestra los más usados:
+La plantilla usa marcadores `{{...}}` en textos y celdas. No existe lenguaje de programación en el DOCX. La plantilla de referencia `demo/cuenta_academica.docx` muestra los más usados:
 
 ```
 {{REPORT_TITLE}}                                       <- título del reporte

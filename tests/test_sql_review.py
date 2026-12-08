@@ -136,7 +136,7 @@ class ReportCoherenceTests(unittest.TestCase):
         self.assertEqual(check_against_report(analyze_select("select cta, monto from t"), migrated), [])
 
     def test_expectations_come_from_the_compiled_layout(self) -> None:
-        report = ROOT / "fixtures" / "academico" / "cuenta_academica" / "generado" / "cuenta_academica.report.json"
+        report = ROOT / "demo" / "generado" / "cuenta_academica.report.json"
         if not report.exists():
             self.skipTest("Falta el proyecto demo")
         found = expectations(validate_project(report, strict=True).definition)

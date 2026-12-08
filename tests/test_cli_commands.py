@@ -14,7 +14,7 @@ from corporate_report_compiler.cli import EXIT_INVALID, EXIT_OK, EXIT_USAGE, mai
 from corporate_report_compiler.versions import list_versions
 
 ROOT = Path(__file__).resolve().parents[1]
-DEMO = ROOT / "fixtures" / "academico" / "cuenta_academica"
+DEMO = ROOT / "demo"
 
 
 def run(*argv) -> tuple[int, str, str]:

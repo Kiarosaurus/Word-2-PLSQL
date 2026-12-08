@@ -93,7 +93,7 @@ def project_docx(report: Path) -> Path | None:
 # Ejemplo de referencia: la ventana lo copia a proyectos/demo/ si falta, para que se pueda abrir y
 # modificar sin tocar el original (que usan las pruebas y la documentación).
 DEMO_ID = "demo/cuenta_academica"
-DEMO_SOURCE = Path(__file__).resolve().parents[3] / "fixtures" / "academico" / "cuenta_academica"
+DEMO_SOURCE = Path(__file__).resolve().parents[3] / "demo"
 
 
 DEMO_MARK = ".demo"        # huella de lo que se copió: si la copia sigue igual, se puede renovar
@@ -148,7 +148,7 @@ def ensure_demo(root: Path) -> None:
         if mine != copied and not (copied is None and mine in _OLD_DEMOS):
             return                                  # el usuario la cambió: es suya
     shutil.copytree(DEMO_SOURCE, target, dirs_exist_ok=True,
-                    ignore=shutil.ignore_patterns(".versiones", "_temporal", "__pycache__"))
+                    ignore=shutil.ignore_patterns(".versiones", "_temporal", "__pycache__", "README.md"))
     (target / DEMO_MARK).write_text(current, encoding="utf-8")
 
 

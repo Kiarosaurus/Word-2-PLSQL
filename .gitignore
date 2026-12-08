@@ -23,7 +23,7 @@ dist/
 wheels/
 tmp/
 
-# proyectos/: work data, never versioned (the synthetic example lives in fixtures/academico)
+# proyectos/: work data, never versioned (the synthetic demo lives in demo/)
 /proyectos/
 
 # Backups left by re-importing a DOCX into proyectos/<nombre>/ (older versions of the tool)

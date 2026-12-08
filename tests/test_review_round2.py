@@ -21,7 +21,7 @@ from corporate_report_compiler.project import skeleton_sql
 from corporate_report_compiler.versions import list_versions
 
 ROOT = Path(__file__).resolve().parents[1]
-DEMO = ROOT / "fixtures" / "academico" / "cuenta_academica"
+DEMO = ROOT / "demo"
 
 
 def run(argv: list[str]) -> tuple[int, str, str]:
@@ -213,7 +213,7 @@ class WindowTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name) / "proyectos"
-        shutil.copytree(ROOT / "fixtures" / "academico", self.root / "demo",
+        shutil.copytree(ROOT / "demo", self.root / "demo" / "cuenta_academica",
                         ignore=shutil.ignore_patterns(".versiones", "*.bak"))
         self.bench = Workbench(self.root)
 

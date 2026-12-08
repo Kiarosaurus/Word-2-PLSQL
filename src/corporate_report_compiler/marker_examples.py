@@ -28,7 +28,7 @@ from .preview import ALL, CELL, _Engine, _num
 
 
 # ------------------------------------------------------------------ datos de la demo (cuenta_academica)
-# Los mismos de fixtures/academico/cuenta_academica/datos_prueba.sql: una alumna con 48 cuotas desde abril de
+# Los mismos de demo/datos_prueba.sql: una alumna con 48 cuotas desde abril de
 # 2024 (las 4 primeras pagadas en caja), una transferencia que regulariza los 6 meses atrasados más antiguos
 # y 15 meses con pago atrasado. Así cada ejemplo es un recorte de la demo, con sus montos reales.
 def _periodo(numero: int) -> tuple[int, int]:

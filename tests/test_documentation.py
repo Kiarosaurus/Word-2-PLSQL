@@ -81,7 +81,7 @@ class ReadmeTests(unittest.TestCase):
                 self.assertTrue((ROOT / name).is_file())
 
     def test_every_readme_is_markdown(self) -> None:
-        for folder in ("", "sql", "fixtures/academico", "tools/doc_sources"):
+        for folder in ("", "sql", "demo", "tools/doc_sources"):
             with self.subTest(folder=folder):
                 self.assertTrue((ROOT / folder / "README.md").is_file())
         tracked = [path for path in ROOT.rglob("README*.docx")
@@ -89,7 +89,7 @@ class ReadmeTests(unittest.TestCase):
         self.assertEqual(tracked, [])
 
     def test_markdown_links_resolve(self) -> None:
-        for path in (ROOT / "README.md", ROOT / "sql" / "README.md", ROOT / "fixtures" / "academico" / "README.md",
+        for path in (ROOT / "README.md", ROOT / "sql" / "README.md", ROOT / "demo" / "README.md",
                      ROOT / "tools" / "doc_sources" / "README.md", MANUAL, ROOT / "docs" / "Guia_IA.md"):
             for target in re.findall(r"\]\(([^)\s]+)\)", path.read_text(encoding="utf-8")):
                 if re.match(r"https?://|#", target):
@@ -100,8 +100,7 @@ class ReadmeTests(unittest.TestCase):
 
 class TemplateTests(unittest.TestCase):
     def test_reference_templates_use_every_marker_kind(self) -> None:
-        for path in (ROOT / "templates" / "cuenta_academica_layout.docx",
-                     ROOT / "fixtures" / "academico" / "cuenta_academica" / "cuenta_academica.docx"):
+        for path in (ROOT / "demo" / "cuenta_academica.docx",):
             document = Document(str(path))
             nodes = [document.element.body]
             for section in document.sections:

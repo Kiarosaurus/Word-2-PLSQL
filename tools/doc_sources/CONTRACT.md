@@ -218,7 +218,7 @@ Consulte el [catálogo de diagnósticos](DIAGNOSTICOS.md).
 
 ### 11.1 Compilador local
 
-1. Validación sin errores de la demo `fixtures/academico/cuenta_academica`.
+1. Validación sin errores de la demo (carpeta `demo`).
 2. Compilación determinista: dos compilaciones producen archivos idénticos byte a byte.
 3. Compilación transaccional: un error conserva intacta la última salida válida.
 4. Los archivos generados se regeneran **automáticamente** al cambiar el Word.

@@ -40,7 +40,7 @@ class InferenceTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.folder = Path(self._tmp.name) / "proyectos" / "P71 - cuenta_academica"
-        shutil.copytree(ROOT / "fixtures" / "academico" / "cuenta_academica", self.folder,
+        shutil.copytree(ROOT / "demo", self.folder,
                         ignore=shutil.ignore_patterns(".versiones", "*.bak"))
         self.report = self.folder / "generado" / "cuenta_academica.report.json"
         self.docx = self.folder / "cuenta_academica.docx"
@@ -127,7 +127,7 @@ class ProposalTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder:
             copy = Path(folder) / "cuenta_academica"
-            shutil.copytree(ROOT / "fixtures" / "academico" / "cuenta_academica", copy,
+            shutil.copytree(ROOT / "demo", copy,
                             ignore=shutil.ignore_patterns(".versiones", "*.bak"))
             unmark_headers(copy / "cuenta_academica.docx")
             report = copy / "generado" / "cuenta_academica.report.json"

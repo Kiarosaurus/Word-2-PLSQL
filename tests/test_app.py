@@ -34,7 +34,7 @@ class AppTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name) / "proyectos"
-        shutil.copytree(ROOT / "fixtures" / "academico", self.root / "demo",
+        shutil.copytree(ROOT / "demo", self.root / "demo" / "cuenta_academica",
                         ignore=shutil.ignore_patterns(".versiones", "*.bak"))
         self.bench = Workbench(self.root)
 
@@ -125,9 +125,9 @@ class ServiceTests(AppTestCase):
 
     def test_new_project_from_word_opens_it_and_refuses_a_bad_page(self) -> None:
         with self.assertRaises(ServiceError):
-            self.bench.new_from_docx(str(ROOT / "templates" / "cuenta_academica_layout.docx"), "4x")
+            self.bench.new_from_docx(str(ROOT / "demo" / "cuenta_academica.docx"), "4x")
         source = Path(self._tmp.name) / "ventas.docx"
-        shutil.copy2(ROOT / "templates" / "cuenta_academica_layout.docx", source)
+        shutil.copy2(ROOT / "demo" / "cuenta_academica.docx", source)
         created = self.bench.new_from_docx(str(source), "42")
         self.assertTrue(created["created"], created["items"])
         self.assertEqual(created["project"]["id"], "P42 - ventas")          # la carpeta lleva la página

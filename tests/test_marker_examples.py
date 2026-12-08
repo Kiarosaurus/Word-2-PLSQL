@@ -12,7 +12,7 @@ from corporate_report_compiler.markers import catalog
 # Sin ejemplo: AUTO solo existe con el modelo de Oracle Reports; SHOW_EMPTY necesita una consulta padre
 # con Data Link, que el ejemplo no tiene.
 WITHOUT_EXAMPLE = {"AUTO", "SHOW_EMPTY"}
-DEMO = Path(__file__).resolve().parents[1] / "fixtures" / "academico" / "cuenta_academica"
+DEMO = Path(__file__).resolve().parents[1] / "demo"
 
 
 def pdf_part(html: str) -> str:

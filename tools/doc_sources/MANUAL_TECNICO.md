@@ -102,7 +102,7 @@ Reglas de la carpeta:
 - La compilación reemplaza únicamente `rpt_<nombre>.sql`, `apex_process.sql`, `generado\layout.json` y `generado\validation.json`.
 - Las rutas del `.report.json` no pueden salir de `proyectos\<nombre>\` (`PROJECT-005`).
 
-El proyecto de demostración `fixtures\academico\cuenta_academica\` sigue la misma organización; su documentación es `README.md`.
+El proyecto de demostración `demo` sigue la misma organización; su documentación es `README.md`.
 
 ```flujo
 # Figura 2. Cargar un DOCX en la carpeta de proyectos
@@ -332,7 +332,7 @@ La sección 13.1 detalla cada elemento que admite el Word: tablas de datos, grup
 
 Los identificadores se normalizan a mayúsculas y deben comenzar con una letra. Las opciones están en la sección 13.5, en el [catálogo de marcadores](MARCADORES.md) y en el comando `marcadores`.
 
-La plantilla de referencia `templates\cuenta_academica_layout.docx` (la misma de `fixtures\academico\cuenta_academica\`) usa todos los marcadores de un reporte hecho en Word; los ejemplos (?) de la paleta son recortes suyos. Solo faltan AUTO, SHOW_EMPTY y WRAP, propios de los reportes importados de Oracle Reports. Así se ven los más usados en Word (los comentarios a la derecha no forman parte del documento):
+La plantilla de referencia `demo\cuenta_academica.docx` usa todos los marcadores de un reporte hecho en Word; los ejemplos (?) de la paleta son recortes suyos. Solo faltan AUTO, SHOW_EMPTY y WRAP, propios de los reportes importados de Oracle Reports. Así se ven los más usados en Word (los comentarios a la derecha no forman parte del documento):
 
 ```
 Encabezado de Word:  {{FIELD:SISTEMA}}   ...   {{GENERATED_AT|DD/MM/YYYY}}
@@ -413,7 +413,7 @@ La plantilla usa `{{FIELD:ALUMNO.SEDE}}`; el ID puede seguir usándose como bind
 
 El archivo `nombre.report.json` relaciona el DOCX y las consultas. Se crea **automáticamente** con «Nuevo desde Word» a partir de los marcadores de la plantilla y luego puede editarse directamente con cualquier editor de texto. Vive en `proyectos\<nombre>\generado\`; sus rutas son relativas a ese archivo y deben permanecer dentro de `proyectos\<nombre>\`.
 
-El proyecto de la demostración es `fixtures\academico\cuenta_academica\generado\cuenta_academica.report.json`; la sección 13.2 lo explica clave por clave. Es JSON estricto: no admite comentarios ni una coma después del último elemento.
+El proyecto de la demostración es `demo\generado\cuenta_academica.report.json`; la sección 13.2 lo explica clave por clave. Es JSON estricto: no admite comentarios ni una coma después del último elemento.
 
 Límites que el compilador valida antes de generar PL/SQL:
 
@@ -757,7 +757,7 @@ Los nombres de Oracle Reports con tildes o eñes (`DEMOSTRACIÓN`, `CF_CONCLUSI�
 - Cada reporte tiene su package `RPT_<CÓDIGO>`, que usa los motores comunes `RPT_PDF` y `RPT_LAYOUT` (una sola copia por esquema).
 - Revise rendimiento y permisos del SQL antes de promover.
 
-La carpeta `fixtures\academico` contiene el proyecto completo `cuenta_academica`, con su documentación en `README.md`, que sirve como punto de partida; `templates` contiene su plantilla de referencia.
+La carpeta `demo` contiene la demo completa `cuenta_academica` (Word, proyecto, consultas y lo que genera la compilación), con su documentación en `README.md`; sirve como punto de partida.
 
 ## 13. Maquetación: varias tablas, grupos y migración desde Oracle Reports
 
@@ -806,7 +806,7 @@ Para un reporte que no existe en Oracle Reports, `docs\PROMPT_IA_NUEVO_REPORTE.t
 
 Se mantienen las restricciones de seguridad de la sección 4.4 (sin macros, campos de Word ni contenido externo). Las imágenes solo se admiten como marca del lugar de un archivo de Static Application Files (sección 13.9): el contenido de la imagen del Word nunca se usa. Se admiten celdas combinadas horizontal y verticalmente en tablas de maquetación. En tablas de datos, la combinación vertical puede ocupar filas estáticas de cabecera o de totales de una misma consulta, o títulos consecutivos del mismo grupo que se imprimen juntos. No puede cruzar una fila de detalle ni grupos distintos. Las filas que comparten una celda se mantienen juntas al paginar. No se admiten tablas anidadas. El texto se ajusta automáticamente al ancho de cada celda después de sustituir los marcadores; la fila crece para contenerlo, incluso si Word tenía una altura exacta. Las fuentes se imprimen como Helvetica; negrita, cursiva, subrayado y tachado sí se imprimen (cualquier tipo de subrayado sale como línea simple).
 
-Ejemplo comentado (extracto de `fixtures\academico\cuenta_academica\cuenta_academica.docx`, un ejemplo ficticio):
+Ejemplo comentado (extracto de `demo\cuenta_academica.docx`, un ejemplo ficticio):
 
 ```
 Encabezado de Word:  {{FIELD:SISTEMA}}         ...        {{GENERATED_AT|DD/MM/YYYY}}
@@ -879,7 +879,7 @@ El `.report.json` es JSON estricto: no admite comentarios ni una coma después d
 
 4. Pruebe con un usuario autorizado y con otro no autorizado (sección 10).
 
-El ejemplo ficticio `fixtures\academico\cuenta_academica` (estado de cuenta de un alumno de una academia de demostración) usa las tablas de prueba `PRUEBAP_ALUMNO*`; `fixtures\academico\cuenta_academica\datos_prueba.sql` las crea solo si no existen y nunca borra datos. Guarde el PDF que genera APEX como `fixtures\academico\cuenta_academica\ejemplo_cuenta_academica.pdf`: es el resultado de referencia.
+El ejemplo ficticio `demo` (estado de cuenta de un alumno de una academia de demostración) usa las tablas de prueba `PRUEBAP_ALUMNO*`; `demo\datos_prueba.sql` las crea solo si no existen y nunca borra datos. Guarde el PDF que genera APEX como `demo\ejemplo_cuenta_academica.pdf`: es el resultado de referencia.
 
 ### 13.4 Importar el Modelo de Datos de Oracle Reports
 

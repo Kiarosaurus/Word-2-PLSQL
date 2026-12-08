@@ -21,7 +21,7 @@ from corporate_report_compiler.review import make_revision
 from corporate_report_compiler.workspace import find_project_file
 
 ROOT = Path(__file__).resolve().parents[1]
-DEMO = ROOT / "fixtures" / "academico" / "cuenta_academica"
+DEMO = ROOT / "demo"
 RIGHT_QUOTE = chr(0x2019)       # ’, la comilla que Word pone al escribir '
 
 

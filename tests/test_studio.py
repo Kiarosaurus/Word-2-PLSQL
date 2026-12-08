@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def projects():
-    folder = ROOT / "fixtures" / "academico"
+    folder = ROOT / "demo"
     return sorted(folder.rglob("*.report.json"))
 
 
@@ -83,7 +83,7 @@ def test_rdf_word_uses_compact_operational_style_and_complete_markers(tmp_path):
 
 def test_reference_pdf_is_readable_when_present():
     # El PDF de referencia sale de APEX: se guarda después de instalar la demo en Oracle.
-    original = ROOT / "fixtures/academico/cuenta_academica/ejemplo_cuenta_academica.pdf"
+    original = ROOT / "demo/ejemplo_cuenta_academica.pdf"
     if not original.exists():
         pytest.skip("Falta el PDF de referencia: genérelo en APEX con la demo actual.")
     assert original.read_bytes().startswith(b"%PDF-")

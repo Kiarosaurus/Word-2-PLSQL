@@ -92,7 +92,7 @@ class ServiceWordTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name) / "proyectos"
-        shutil.copytree(ROOT / "fixtures" / "academico", self.root / "demo",
+        shutil.copytree(ROOT / "demo", self.root / "demo" / "cuenta_academica",
                         ignore=shutil.ignore_patterns(".versiones", "*.bak"))
         self.bench = Workbench(self.root)
         self.word = FakeWord()
@@ -262,7 +262,7 @@ class RealWordTests(unittest.TestCase):
         try:
             with tempfile.TemporaryDirectory() as folder:
                 docx = Path(folder) / "cuenta_academica.docx"
-                shutil.copy(ROOT / "fixtures" / "academico" / "cuenta_academica" / "cuenta_academica.docx", docx)
+                shutil.copy(ROOT / "demo" / "cuenta_academica.docx", docx)
                 document = app.Documents.Open(str(docx))
                 link = WordLink(connect=lambda: app, same_thread=True)
                 locator = SourceLocator()

@@ -19,7 +19,7 @@ from corporate_report_compiler.project_names import (
 from corporate_report_compiler.workspace import folder_renames, import_docx
 
 ROOT = Path(__file__).resolve().parents[1]
-PLANTILLA = ROOT / "templates" / "cuenta_academica_layout.docx"
+PLANTILLA = ROOT / "demo" / "cuenta_academica.docx"
 
 
 def declare_item(report: Path, item: str) -> None:
@@ -221,7 +221,7 @@ class ClosingTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name) / "proyectos"
-        shutil.copytree(ROOT / "fixtures" / "academico", self.root / "demo",
+        shutil.copytree(ROOT / "demo", self.root / "demo" / "cuenta_academica",
                         ignore=shutil.ignore_patterns(".versiones", "*.bak"))
         self.bench = Workbench(self.root)
         self.word = WordStub()

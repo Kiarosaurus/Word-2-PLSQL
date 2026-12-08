@@ -2,7 +2,7 @@
 
 ## Propósito
 
-Esta lista verifica que `templates\cuenta_academica_layout.docx` (la misma plantilla de `fixtures\academico\cuenta_academica\cuenta_academica.docx`) sea un ejemplo válido del contrato 1.0 y que su apariencia siga siendo estable al cambiar el generador. La plantilla es un dato de prueba del compilador, no un documento que se carga en Oracle APEX.
+Esta lista verifica que `demo\cuenta_academica.docx` sea un ejemplo válido del contrato 1.0 y que su apariencia siga siendo estable al cambiar el generador. La plantilla es un dato de prueba del compilador, no un documento que se carga en Oracle APEX.
 
 ## Generación reproducible
 
@@ -20,13 +20,12 @@ QA | Confirmar los cambios | plantilla, demo recompilada y documentación
 1. Desde la raíz del proyecto, con el entorno `.venv` preparado:
 
 ```
-# Escribe fixtures\academico\cuenta_academica\cuenta_academica.docx y templates\cuenta_academica_layout.docx
+# Escribe demo\cuenta_academica.docx
 .\.venv\Scripts\python.exe tools\generate_layout_template.py
 ```
 
-2. Confirmar con `git status` que ninguno de los dos `.docx` cambió: el generador fija fechas y orden del ZIP para que el resultado sea idéntico byte a byte.
-3. `fixtures\academico\cuenta_academica\cuenta_academica.docx` debe ser idéntico a `templates\cuenta_academica_layout.docx`.
-4. Solo si se cambió el generador a propósito, confirmar los nuevos `.docx`, recompilar la demo y repetir esta lista completa.
+2. Confirmar con `git status` que el `.docx` no cambió: el generador fija fechas y orden del ZIP para que el resultado sea idéntico byte a byte.
+3. Solo si se cambió el generador a propósito, confirmar el nuevo `.docx`, recompilar la demo y repetir esta lista completa.
 
 ## Inspección estructural
 
@@ -42,7 +41,7 @@ Comprobar con el lector del propio compilador y, cuando sea necesario, inspeccio
 
 ## Compilación esperada
 
-Compilar `fixtures\academico\cuenta_academica` y verificar:
+Compilar `demo` y verificar:
 
 - el diagnóstico no contiene errores;
 - `git status` no muestra cambios en `rpt_cuenta_academica.sql`, `apex_process.sql`, `generado\layout.json` ni `generado\validation.json` (la prueba `test_example_outputs_match_a_fresh_compilation` lo comprueba);
@@ -51,7 +50,7 @@ Compilar `fixtures\academico\cuenta_academica` y verificar:
 
 ## Vista previa e inspección visual
 
-Abrir la vista previa de la demo (pestaña Vista previa o `vista-previa --project fixtures\academico\cuenta_academica --abrir`) en los modos normal, estrés y extremo. Confirmar:
+Abrir la vista previa de la demo (pestaña Vista previa o `vista-previa --project demo --abrir`) en los modos normal, estrés y extremo. Confirmar:
 
 - tamaño de página y márgenes correctos;
 - encabezado y pie en cada hoja, con el número de página;

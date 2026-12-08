@@ -38,8 +38,8 @@ Desde la raíz del proyecto, en Windows 11, con Python 3.13.2 y python-docx 1.2.
 | compileall | sin errores |
 | --version | apex-report-compiler 1.0.0 |
 | Validación del ejemplo | 0 errores, 0 advertencias, sin escribir archivos |
-| Compilación del ejemplo, dos veces | los artefactos son idénticos byte a byte entre sí y con los versionados en fixtures/academico/cuenta_academica |
-| Generador de plantillas | reproduce templates/cuenta_academica_layout.docx byte a byte |
+| Compilación del ejemplo, dos veces | los artefactos son idénticos byte a byte entre sí y con los versionados en demo |
+| Generador de plantillas | reproduce demo/cuenta_academica.docx byte a byte |
 | ZIP de entrega | pruebas y compilación del ejemplo correctas desde una extracción limpia; SHA-256 en el archivo .sha256 adjunto |
 
 Pruebas nuevas:

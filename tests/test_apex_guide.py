@@ -10,7 +10,7 @@ from corporate_report_compiler.gui import _format_result, default_output
 
 
 ROOT = Path(__file__).resolve().parents[1]
-EXAMPLE = ROOT / "fixtures" / "academico" / "cuenta_academica" / "generado" / "cuenta_academica.report.json"
+EXAMPLE = ROOT / "demo" / "generado" / "cuenta_academica.report.json"
 
 
 class ApexGuideTests(unittest.TestCase):

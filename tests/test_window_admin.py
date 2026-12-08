@@ -21,7 +21,7 @@ class AdminTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name) / "proyectos"
-        shutil.copytree(ROOT / "fixtures" / "academico" / "cuenta_academica", self.root / "P71 - cuenta_academica",
+        shutil.copytree(ROOT / "demo", self.root / "P71 - cuenta_academica",
                         ignore=shutil.ignore_patterns(".versiones", "*.bak"))
         self.bench = Workbench(self.root)
         self.bench.open("P71 - cuenta_academica")

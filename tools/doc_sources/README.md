@@ -10,13 +10,13 @@ El [inicio del repositorio](../../README.md) ofrece el manual ilustrado y la gu�
 | Mantener recursos de IA | [Guía de contexto](../../docs/Guia_IA.md), [prompt de migración](../../docs/PROMPT_IA_PLANTILLA.txt) y [fuente del prompt nuevo](PROMPT_NUEVO_REPORTE.base.txt) |
 | Preparar el esquema y verificar el motor | [Instalación y objetos](../../sql/README.md), [rendimiento](RENDIMIENTO.md) y [control de calidad](TEMPLATE_QA.md) |
 | Consultas de migración y solución rápida | [Preguntas frecuentes](FAQ_MIGRACION_REPORTS.md), [solución rápida](VEO_X_HAGO_Y.md) y [primer recorrido](GUIA_15_MINUTOS.md) |
-| Studio, ejemplos y liberación | [Studio](../../docs/STUDIO_V1.md), [ejemplos de prueba](../../fixtures/academico/README.md) y [revisión de liberación](RELEASE_REVIEW.md) |
+| Studio, ejemplos y liberación | [Studio](../../docs/STUDIO_V1.md), [demo](../../demo/README.md) y [revisión de liberación](RELEASE_REVIEW.md) |
 
 ## Regeneración
 
 La documentación se lee y se mantiene en Markdown. Ejecute `python tools/build_documentation.py` desde la raíz para actualizar el catálogo de marcadores y los diagnósticos, que se generan desde el código. Si hace falta entregar el manual en Word, `python tools/build_documentation.py --word` lo convierte a `deliverables/Manual_de_uso.docx`: el índice se arma con los títulos numerados y las marcas `<!-- word:pagina -->`, y el diagrama `mermaid` se dibuja con una tabla. Revise que las capturas de `docs/capturas_manual/` coincidan con el programa.
 
-Ejecute `python tools/build_prompts.py` si cambia el texto compartido entre los dos prompts. Para generar la plantilla de pruebas, ejecute `python tools/generate_layout_template.py`. Los datos sintéticos versionados se encuentran en `fixtures/academico/` y las verificaciones de Oracle, en `sql/modo_layout/verificacion/`.
+Ejecute `python tools/build_prompts.py` si cambia el texto compartido entre los dos prompts. Para generar el Word de la demo, ejecute `python tools/generate_layout_template.py`. La demo versionada está en `demo` y las verificaciones de Oracle, en `sql/modo_layout/verificacion/`.
 
 ## Auditoría y separación de proyectos
 
