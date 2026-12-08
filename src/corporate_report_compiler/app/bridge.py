@@ -388,6 +388,10 @@ class Api:
         return self._workbench.marker_palette()
 
     @_guard
+    def marker_example(self, kind: str) -> dict[str, Any]:
+        return self._workbench.marker_example(kind)
+
+    @_guard
     def word_marker(self, kind: str, query: str = "", column: str = "", mask: str = "",
                     force: bool = False) -> dict[str, Any]:
         return self._workbench.word_insert_marker(kind, query, column, mask, force=bool(force))

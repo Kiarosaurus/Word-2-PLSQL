@@ -26,6 +26,7 @@ from ..project import project_template
 from ..preview import MODES as PREVIEW_MODES, render as render_preview
 from ..project_names import ProjectNameError, find_folder, page_part, parse_folder, rename_folder
 from ..markers import catalog as marker_catalog, format_marker, spec_for, zone_text
+from ..marker_examples import example as marker_example, kinds as example_kinds
 from ..source_map import describe_origin
 from ..review import describe_fix
 from ..sql_review import (
@@ -974,13 +975,24 @@ class Workbench:
         catalog = [spec for spec in marker_catalog()
                    if not spec.get("hidden") and (spec["kind"] != "AUTO" or model)
                    and spec["kind"] not in _FOLDED]
+        examples = set(example_kinds())
         for spec in catalog:
             spec["insert_pair"] = _pairable(spec)
+            spec["example"] = spec["kind"] in examples
             if spec["kind"] in _POPUPS:
                 spec["popup"] = _POPUPS[spec["kind"]]
         # Lo que abre va antes de lo que cierra (GROUP … GROUP_END_BREAK, KEEP … KEEP_END).
         catalog.sort(key=lambda spec: _PALETTE_RANK.get(spec["kind"], len(_PALETTE_RANK)))
         return {"project": project.id, "catalog": catalog, "queries": self._query_columns()}
+
+    @staticmethod
+    def marker_example(kind: str) -> dict[str, str]:
+        """Ejemplo de un marcador: el fragmento de Word y el recorte del PDF, con su descripción."""
+
+        try:
+            return marker_example(kind)
+        except KeyError:
+            raise ServiceError(f"El marcador {kind} todavía no tiene ejemplo.") from None
 
     def group_end_options(self) -> dict[str, Any]:
         """Grupos y cierres que ya están en las tablas del Word guardado, con los cierres que les corresponden."""

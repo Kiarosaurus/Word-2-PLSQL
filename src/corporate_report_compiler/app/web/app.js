@@ -809,7 +809,7 @@ function renderMarkers() {
         continue;
       }
       box.append(el("div", { class: `mk-row${shown.ready ? "" : " unready"}` },
-        el("code", {}, shown.text),
+        el("span", { class: "mk-name" }, el("code", {}, shown.text), exampleButton(spec)),
         el("span", { class: "summary" }, spec.summary, notes ? el("span", { class: "mk-notes" }, notes) : null),
         el("span", { class: "actions" },
           el("button", { class: "link", title: "Copiar el marcador", onclick: () => run(async () => {
@@ -825,6 +825,46 @@ function renderMarkers() {
             "Insertar"))));
     }
   }
+}
+
+// ------------------------------------------------------------------ ejemplo de un marcador (?)
+// El ejemplo lo dibuja el compilador con su lector y su motor de vista previa: el recorte del PDF es
+// lo que imprime el reporte. Llega como HTML con sus estilos y se monta en una raíz Shadow DOM.
+function exampleButton(spec) {
+  if (!spec.example) return null;
+  return el("button", { class: "mk-example", title: "Ver un ejemplo: cómo se escribe en el Word y cómo sale en el PDF",
+                        "aria-label": `Ejemplo de ${spec.kind}`, onclick: () => run(() => openExample(spec.kind)) }, "?");
+}
+
+// El Word y el PDF a la misma escala, la mayor que entre en su panel (como si se vieran al mismo zoom).
+function fitExample(root) {
+  const boxes = Array.from(root.querySelectorAll(".fit"));
+  boxes.forEach((box) => { box.style.zoom = 1; });
+  const room = Math.min(...boxes.map((box) => box.parentElement.clientWidth - 30));
+  if (room < 80) return;
+  const scale = Math.min(1.4, ...boxes.map((box) => room / Math.max(box.offsetWidth, 1)));
+  boxes.forEach((box) => { box.style.zoom = Math.max(scale, 0.4); });
+}
+
+async function openExample(kind) {
+  const data = await call("marker_example", kind);
+  const stage = el("div", { class: "example-stage" });
+  const root = stage.attachShadow({ mode: "open" });
+  root.innerHTML = data.html;
+  const refit = () => fitExample(root);
+  $("modal").classList.add("example");
+  const shown = openPopup(data.title, () => [
+    el("p", { class: "example-lead" }, data.description),
+    stage,
+    el("div", { class: "example-notes" },
+      el("div", {}, el("h3", {}, "Cuándo usarlo"), el("p", {}, data.use)),
+      el("div", {}, el("h3", {}, "Error frecuente"), el("p", {}, data.mistake))),
+  ]);
+  requestAnimationFrame(refit);
+  window.addEventListener("resize", refit);
+  await shown;
+  window.removeEventListener("resize", refit);
+  $("modal").classList.remove("example");
 }
 
 async function insertMarker(spec) {
