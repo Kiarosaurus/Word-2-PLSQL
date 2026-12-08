@@ -6,7 +6,7 @@ Cada problema que informa el compilador tiene un código. Aquí está qué signi
 
 La columna «Manual» es la sección del Manual de uso que lo explica con más detalle.
 
-## LAYOUT-TOKEN: Marcadores del Word (modo layout)
+## LAYOUT-TOKEN: Marcadores del Word
 
 Si el código no indica otra cosa: Corrija el marcador en el Word; la pestaña Insertar de la ventana los escribe bien.
 
@@ -24,7 +24,7 @@ Si el código no indica otra cosa: Corrija el marcador en el Word; la pestaña I
 | LAYOUT-TOKEN-010 | AUTO no pudo decidir si es FIELD, COLUMN o SUM. | Escriba FIELD, COLUMN o SUM en lugar de AUTO. | 11 |
 | LAYOUT-TOKEN-011 | Marcador escrito con una sola llave. | Escríbalo con dos llaves a cada lado. | 13.5 |
 
-## LAYOUT-PROJECT: Proyecto en modo layout (.report.json)
+## LAYOUT-PROJECT: Proyecto (.report.json)
 
 Si el código no indica otra cosa: Corrija esa propiedad en el .report.json (el mensaje dice cuál y qué valor admite).
 
@@ -90,7 +90,7 @@ Si el código no indica otra cosa: Corrija esa propiedad en el .report.json (el 
 | LAYOUT-DBLINK-002 | Una función se usa sin DB link mientras el resto del reporte usa uno. | Asígnele el DB link, o agréguela a local_objects si es local a propósito. | 11 |
 | LAYOUT-DBLINK-003 | Una llamada SRW tiene DB link. | Quite el @… en generado/codigo_reports: SRW es de Oracle Reports y el compilador lo convierte. | 11 |
 
-## LAYOUT-TABLE: Tablas del Word (modo layout)
+## LAYOUT-TABLE: Tablas del Word
 
 | Código | Qué significa | Qué hacer | Manual |
 |---|---|---|---|
@@ -162,68 +162,33 @@ Si el código no indica otra cosa: Agregue la marca propuesta (o use --corregir)
 | LAYOUT-BORDER-001 | Estilo de borde no admitido; se imprime continuo. | Lo que indica el mensaje. | 13.8 |
 | LAYOUT-BORDER-002 | Color de borde inválido; se imprime negro. | Lo que indica el mensaje. | 13.8 |
 
-## LAYOUT-STYLE: Fuentes y formato (modo layout)
+## LAYOUT-STYLE: Fuentes y formato
 
 | Código | Qué significa | Qué hacer | Manual |
 |---|---|---|---|
 | LAYOUT-STYLE-001 | Fuente no reconocida; se imprime como Helvetica. | Lo que indica el mensaje. | 13.1 |
 
-## LAYOUT-STRUCT: Estructura del Word (modo layout)
+## LAYOUT-STRUCT: Estructura del Word (contenido)
 
 | Código | Qué significa | Qué hacer | Manual |
 |---|---|---|---|
 | LAYOUT-STRUCT-001 | Estructura de Word no admitida. | Lo que indica el mensaje. | 13.1 |
 | LAYOUT-STRUCT-002 | La plantilla no tiene ninguna tabla de datos. | Lo que indica el mensaje. | 13.1 |
 
-## DOCX-STRUCT: Estructura del Word (modo simple)
+## DOCX-STRUCT: Estructura del Word
 
 | Código | Qué significa | Qué hacer | Manual |
 |---|---|---|---|
 | DOCX-STRUCT-001 | Word no pudo abrir la plantilla. | Abra el Word, guárdelo de nuevo como «Documento de Word (.docx)» (Archivo › Guardar como) y vuelva a validar. | 4.1 |
 | DOCX-STRUCT-002 | La plantilla no tiene una sola sección de Word o le faltan sus propiedades. | Quite los saltos de sección (Disposición › Saltos) para que quede una sola sección. | 4.1 |
 | DOCX-STRUCT-003 | Encabezado o pie distinto en la primera página. | Desmarque «Primera página diferente» en Encabezado y pie de página. | 4.1 |
-| DOCX-STRUCT-004 | Encabezado o pie distinto en las páginas pares. | Desmarque «Páginas pares e impares diferentes». | 4.1 |
-| DOCX-STRUCT-005 | El encabezado de Word tiene contenido en el modo simple. | Deje vacío el encabezado de Word y escriba el título en el párrafo anterior a la tabla. | 4.1 |
-| DOCX-STRUCT-006 | El modo simple necesita exactamente una tabla principal. | Deje una sola tabla, o use el modo layout para varias tablas. | 13 |
-| DOCX-STRUCT-007 | Falta el párrafo de encabezado antes de la tabla, o hay más de uno. | Lo que indica el mensaje. | 4.1 |
-| DOCX-STRUCT-008 | Hay contenido después de la tabla en el modo simple. | Quite ese contenido o use el modo layout. | 13 |
-| DOCX-STRUCT-009 | El pie de página tiene más de un párrafo con contenido. | Lo que indica el mensaje. | 4.1 |
-| DOCX-STRUCT-010 | El encabezado supera 4000 bytes. | Acorte el texto del encabezado. | 4.1 |
-| DOCX-STRUCT-011 | El pie supera 4000 bytes. | Acorte el texto del pie. | 4.1 |
-| DOCX-STRUCT-012 | Estructura no admitida en el cuerpo, el encabezado o el pie. | Lo que indica el mensaje. | 4.1 |
 
 ## DOCX-STYLE: Formato del Word
 
 | Código | Qué significa | Qué hacer | Manual |
 |---|---|---|---|
-| DOCX-STYLE-001 | No se pudo saber la fuente del texto; se imprime con Helvetica. | Lo que indica el mensaje. | 4.3 |
-| DOCX-STYLE-002 | Fuente no compatible; se imprime con Helvetica. | Use Arial, Helvetica, Times o Courier si quiere controlar cómo se ve. | 4.3 |
-| DOCX-STYLE-003 | Un formato del Word no se puede reproducir y se ignora. | Lo que indica el mensaje. | 4.3 |
-| DOCX-STYLE-004 | Formato mixto en una zona que APEX imprime con un solo estilo. | Aplique un solo formato a toda la zona. | 4.3 |
-| DOCX-STYLE-005 | Estilos mixtos en una zona que APEX imprime con un solo estilo. | Aplique un solo formato a toda la zona. | 4.3 |
-| DOCX-STYLE-006 | Los fondos de la tabla no son uniformes. | Lo que indica el mensaje. | 4.3 |
 | DOCX-STYLE-010 | Falta el tamaño de página o está fuera de 10 a 1000 mm. | Revise Disposición › Tamaño en Word. | 4.3 |
 | DOCX-STYLE-011 | Tamaño de fuente o márgenes fuera de lo admitido. | Lo que indica el mensaje. | 4.3 |
-| DOCX-STYLE-012 | Relleno con un color de tema. | Elija un color RGB en «Más colores…». | 4.3 |
-| DOCX-STYLE-013 | Borde con un color de tema. | Elija un color RGB en «Más colores…». | 4.3 |
-| DOCX-STYLE-014 | Los bordes de la tabla no usan el mismo grosor y color. | Lo que indica el mensaje. | 4.3 |
-| DOCX-STYLE-015 | El modo simple imprime los bordes continuos. | Si necesita bordes punteados o dobles, use el modo layout. | 13.8 |
-
-## DOCX-TABLE: Tabla del Word (modo simple)
-
-| Código | Qué significa | Qué hacer | Manual |
-|---|---|---|---|
-| DOCX-TABLE-001 | La tabla del modo simple no tiene exactamente dos filas. | Deje una fila de títulos y una fila con {{COLUMN:...}}. | 4.1 |
-| DOCX-TABLE-002 | Las dos filas de la tabla no tienen la misma cantidad de celdas. | Lo que indica el mensaje. | 4.1 |
-| DOCX-TABLE-003 | Celdas combinadas en el modo simple. | Separe las celdas o use el modo layout. | 4.1 |
-| DOCX-TABLE-004 | La celda de datos tiene algo más que {{COLUMN:ALIAS}}. | Lo que indica el mensaje. | 4.1 |
-| DOCX-TABLE-005 | Tabla dentro de otra tabla. | Saque la tabla interior. | 4.1 |
-| DOCX-TABLE-006 | Una celda tiene más de un párrafo con contenido. | Lo que indica el mensaje. | 4.1 |
-| DOCX-TABLE-007 | El título de una columna no es texto literal. | Lo que indica el mensaje. | 4.1 |
-| DOCX-TABLE-008 | Una columna está repetida. | Lo que indica el mensaje. | 4.1 |
-| DOCX-TABLE-009 | El título de una columna supera 255 bytes. | Lo que indica el mensaje. | 4.1 |
-| DOCX-TABLE-010 | La tabla tiene más de 50 columnas. | Lo que indica el mensaje. | 4.1 |
-| DOCX-TABLE-011 | Un título de columna está vacío. | Lo que indica el mensaje. | 4.1 |
 
 ## SQL-REV: Revisión del SQL
 
@@ -261,24 +226,6 @@ Si el código no indica otra cosa: Corrija la consulta en su archivo .sql (pesta
 | SQL-013 | Sustitución &ITEM. de APEX. | Reemplácela por un bind :NOMBRE mapeado. | 11 |
 | SQL-014 | INTO o FOR UPDATE en la consulta. | Lo que indica el mensaje. | 5 |
 | SQL-015 | &NOMBRE. dentro de un literal o comentario se imprime tal cual. | Lo que indica el mensaje. | 5 |
-| SQL-020 | Bind sin mapeo en 'bindings'. | Agréguelo a 'bindings'. | 6.1 |
-| SQL-021 | Mapeo de un bind que la consulta no usa. | Quítelo de 'bindings'. | 6.1 |
-
-## TOKEN: Marcadores del Word (modo simple)
-
-Si el código no indica otra cosa: Corrija el marcador en el Word.
-
-| Código | Qué significa | Qué hacer | Manual |
-|---|---|---|---|
-| TOKEN-001 | Nombre de marcador inválido. | Lo que indica el mensaje. | 4.2 |
-| TOKEN-002 | Marcador no permitido en ese lugar. | Lo que indica el mensaje. | 4.2 |
-| TOKEN-003 | Marcador desconocido o mal formado. | Lo que indica el mensaje. | 4.2 |
-| TOKEN-004 | Llaves de marcador sin cerrar o sobrantes. | Lo que indica el mensaje. | 4.2 |
-| TOKEN-005 | FIELD con un nombre reservado. | Escriba {{APP_USER}} (u otro reservado) sin FIELD:. | 11 |
-| TOKEN-006 | Marcador sin completar. | Escriba el nombre después de los dos puntos. | 11 |
-| TOKEN-010 | El encabezado no tiene {{REPORT_TITLE}} exactamente una vez. | Lo que indica el mensaje. | 4.2 |
-| TOKEN-020 | {{FIELD:NOMBRE}} sin entrada en 'fields'. | Agregue la entrada en 'fields'. | 11 |
-| TOKEN-021 | Entrada de 'fields' que el Word ya no usa. | Quítela de 'fields'. | 11 |
 
 ## PROJECT: Archivo de proyecto (.report.json)
 
@@ -292,84 +239,6 @@ Si el código no indica otra cosa: Corrija esa propiedad en el .report.json (el 
 | PROJECT-004 | Falta una propiedad obligatoria. | Lo que indica el mensaje. | 6 |
 | PROJECT-005 | Una ruta sale de la carpeta del proyecto. | Mantenga la plantilla en ../<nombre>.docx y el SQL en generado\. | 11 |
 | PROJECT-006 | No existe un archivo que indica el proyecto. | Lo que indica el mensaje. | 6 |
-| PROJECT-010 | 'bindings' no es una lista. | Lo que indica el mensaje. | 6.1 |
-| PROJECT-011 | Un bind no es un objeto. | Lo que indica el mensaje. | 6.1 |
-| PROJECT-012 | Bind repetido. | Lo que indica el mensaje. | 6.1 |
-| PROJECT-013 | Page Item de un bind inválido. | Use P<página>_NOMBRE o P0_NOMBRE. | 6.1 |
-| PROJECT-014 | Tipo de bind no admitido. | Lo que indica el mensaje. | 6.1 |
-| PROJECT-015 | Bind sin format_mask. | Lo que indica el mensaje. | 6.1 |
-| PROJECT-016 | 'required' no es true o false. | Lo que indica el mensaje. | 6.1 |
-| PROJECT-017 | Bind con nombre reservado de APEX. | Renombre el bind o use {{APP_USER}}. | 11 |
-| PROJECT-030 | 'fields' no es una lista. | Lo que indica el mensaje. | 6.2 |
-| PROJECT-031 | Un campo no es un objeto. | Lo que indica el mensaje. | 6.2 |
-| PROJECT-032 | Campo reservado mapeado. | Lo que indica el mensaje. | 6.2 |
-| PROJECT-033 | Campo repetido. | Lo que indica el mensaje. | 6.2 |
-| PROJECT-034 | Origen de campo no admitido. | Lo que indica el mensaje. | 6.2 |
-| PROJECT-035 | Page Item de un campo inválido. | Lo que indica el mensaje. | 6.2 |
-| PROJECT-036 | Tipo de campo no admitido. | Lo que indica el mensaje. | 6.2 |
-| PROJECT-037 | Contexto de campo no admitido. | Lo que indica el mensaje. | 6.2 |
-| PROJECT-038 | Campo de sistema no admitido. | Lo que indica el mensaje. | 6.2 |
-| PROJECT-039 | El valor constante no es texto ni número. | Lo que indica el mensaje. | 6.2 |
-| PROJECT-040 | 'excluded_columns' no es una lista. | Lo que indica el mensaje. | 6.3 |
-| PROJECT-041 | Exclusión de columna inválida. | Lo que indica el mensaje. | 6.3 |
-| PROJECT-042 | Se excluye una columna que la plantilla no tiene. | Lo que indica el mensaje. | 6.3 |
-| PROJECT-043 | Se excluyen todas las columnas. | Lo que indica el mensaje. | 6.3 |
-| PROJECT-044 | 'columns' no es una lista. | Lo que indica el mensaje. | 6 |
-| PROJECT-045 | Una configuración de columna no es un objeto. | Lo que indica el mensaje. | 6 |
-| PROJECT-046 | La columna no existe en la plantilla. | Lo que indica el mensaje. | 6 |
-| PROJECT-047 | Configuración de columna repetida. | Lo que indica el mensaje. | 6 |
-| PROJECT-048 | Alineación no admitida. | Lo que indica el mensaje. | 6 |
-| PROJECT-049 | format_mask no es texto ni null. | Lo que indica el mensaje. | 6 |
-| PROJECT-050 | 'column_widths' no es una lista. | Lo que indica el mensaje. | 6.4 |
-| PROJECT-051 | Un ancho no es un objeto. | Lo que indica el mensaje. | 6.4 |
-| PROJECT-052 | Ancho de una columna que no existe. | Lo que indica el mensaje. | 6.4 |
-| PROJECT-053 | Ancho repetido. | Lo que indica el mensaje. | 6.4 |
-| PROJECT-054 | Modo de ancho no admitido. | Lo que indica el mensaje. | 6.4 |
-| PROJECT-055 | AUTO con 'value'. | Lo que indica el mensaje. | 6.4 |
-| PROJECT-056 | El ancho no es un número. | Lo que indica el mensaje. | 6.4 |
-| PROJECT-057 | FIXED_PERCENT fuera de 1 a 95. | Lo que indica el mensaje. | 6.4 |
-| PROJECT-058 | WEIGHT fuera de rango. | Lo que indica el mensaje. | 6.4 |
-| PROJECT-059 | Más de una columna AUTO. | Lo que indica el mensaje. | 6.4 |
-| PROJECT-060 | Los FIXED_PERCENT suman 99 o más. | Lo que indica el mensaje. | 6.4 |
-| PROJECT-070 | Versión de esquema no compatible. | Lo que indica el mensaje. | 6 |
-| PROJECT-071 | Título vacío. | Lo que indica el mensaje. | 6 |
-| PROJECT-072 | file_name con caracteres no admitidos. | Lo que indica el mensaje. | 6 |
-| PROJECT-073 | 'max_rows' ya no se usa. | Quítelo del .report.json. | 6 |
-| PROJECT-074 | orientation no admitida. | Lo que indica el mensaje. | 6 |
-| PROJECT-075 | Page Item inválido. | Lo que indica el mensaje. | 6 |
-| PROJECT-076 | 'paper_size' no forma parte del contrato. | Quítelo: el tamaño sale del Word. | 6 |
-| PROJECT-077 | 'auto_reserve_pct' no forma parte del contrato. | Quítelo. | 6 |
-| PROJECT-078 | 'binds' está obsoleto. | Renómbrelo a 'bindings'. | 6 |
-| PROJECT-079 | 'exclude_columns' está obsoleto. | Renómbrelo a 'excluded_columns'. | 6 |
-| PROJECT-080 | 'style_overrides' no es un objeto. | Lo que indica el mensaje. | 6 |
-| PROJECT-081 | Zona de estilo no admitida. | Lo que indica el mensaje. | 6 |
-| PROJECT-082 | Un estilo no es un objeto. | Lo que indica el mensaje. | 6 |
-| PROJECT-083 | Propiedad de estilo no admitida. | Lo que indica el mensaje. | 6 |
-| PROJECT-084 | Color de estilo inválido. | Lo que indica el mensaje. | 6 |
-| PROJECT-085 | Fuente de estilo no admitida. | Lo que indica el mensaje. | 6 |
-| PROJECT-086 | Peso de fuente no admitido. | Lo que indica el mensaje. | 6 |
-| PROJECT-087 | Alineación de estilo no admitida. | Lo que indica el mensaje. | 6 |
-| PROJECT-088 | Valor de estilo no numérico. | Lo que indica el mensaje. | 6 |
-| PROJECT-089 | Borde fuera de 0 a 5 puntos. | Lo que indica el mensaje. | 6 |
-| PROJECT-090 | Tamaño de fuente fuera de rango. | Lo que indica el mensaje. | 6 |
-| PROJECT-092 | Propiedad de proyecto no admitida. | Lo que indica el mensaje. | 6 |
-| PROJECT-093 | El título no está centrado. | Lo que indica el mensaje. | 6 |
-| PROJECT-094 | Una propiedad de un bind no es texto. | Lo que indica el mensaje. | 6.1 |
-| PROJECT-095 | Una propiedad de un campo no es texto. | Lo que indica el mensaje. | 6.2 |
-| PROJECT-096 | Una exclusión no es texto. | Lo que indica el mensaje. | 6.3 |
-| PROJECT-097 | Una propiedad de columna no es texto. | Lo que indica el mensaje. | 6 |
-| PROJECT-098 | Una propiedad de ancho no es texto. | Lo que indica el mensaje. | 6.4 |
-| PROJECT-099 | Una propiedad de estilo no es texto. | Lo que indica el mensaje. | 6 |
-| PROJECT-100 | El título supera 255 bytes. | Lo que indica el mensaje. | 6 |
-| PROJECT-101 | file_name supera 180 caracteres. | Lo que indica el mensaje. | 6 |
-| PROJECT-102 | orientation reemplaza la orientación del Word. | Lo que indica el mensaje. | 6 |
-| PROJECT-103 | Una propiedad no es texto. | Lo que indica el mensaje. | 6 |
-| PROJECT-104 | El encabezado con el título supera 4000 bytes. | Lo que indica el mensaje. | 6 |
-| PROJECT-105 | Se usan a la vez una propiedad y su alias obsoleto. | Deje solo la propiedad actual. | 6 |
-| PROJECT-106 | Se usan a la vez una propiedad y su alias obsoleto. | Deje solo la propiedad actual. | 6 |
-| PROJECT-107 | Se usan a la vez style_overrides.title y 'header'. | Deje solo 'title'. | 6 |
-| PROJECT-108 | style_overrides.header está obsoleto. | Renómbrelo a 'title'. | 6 |
-| PROJECT-109 | style_overrides.table_body.alignment no tiene efecto. | Use 'columns'. | 6 |
 | PROJECT-110 | La consulta sigue siendo el esqueleto que crea la carga del Word. | Pegue el SELECT real y conserve como alias las columnas que usa el Word. | 7 |
 
 ## OOXML: Contenido no admitido en el Word
@@ -427,23 +296,10 @@ Si el código no indica otra cosa: Cierre el Word y cualquier programa que tenga
 | IO-011 | Falta el Word del proyecto o no se pudo leer. | Ponga el Word en la carpeta del proyecto con el nombre que indica «template». | 7 |
 | IO-012 | No se guardó la versión base del SQL migrado. | Lo que indica el mensaje. | 3.3.1 |
 
-## EMIT: Verificación de lo generado
-
-Si el código no indica otra cosa: Es un error interno del compilador: repita con --debug y guarde la salida.
-
-| Código | Qué significa | Qué hacer | Manual |
-|---|---|---|---|
-| EMIT-001 | Un archivo generado quedó incompleto. | Lo que indica el mensaje. | 7 |
-| EMIT-002 | No se pudo verificar lo generado. | Lo que indica el mensaje. | 7 |
-| EMIT-003 | template.json no coincide con lo compilado. | Lo que indica el mensaje. | 7 |
-| EMIT-004 | validation.json no confirmó la compilación. | Lo que indica el mensaje. | 7 |
-| EMIT-005 | apex_process.sql no llama a DOWNLOAD_QUERY. | Lo que indica el mensaje. | 7 |
-
 ## GUIDE: Crear o volver a cargar un proyecto
 
 | Código | Qué significa | Qué hacer | Manual |
 |---|---|---|---|
-| GUIDE-001 | El archivo ya existe y no se sobrescribe. | Lo que indica el mensaje. | 7 |
 | GUIDE-002 | Ya existe un proyecto con ese nombre. | Confirme en la ventana («Volver a cargar el Word») o use --replace; antes se guarda una versión. | 11 |
 
 ## REPORTS: Lectura del .rdf o .xml de Oracle Reports

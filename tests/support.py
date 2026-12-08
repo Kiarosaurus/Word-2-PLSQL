@@ -39,6 +39,7 @@ private_project_test = unittest.skipUnless(
 )
 
 
+QUERY = "Q"                 # consulta de los proyectos de prueba (generado por make_valid_project)
 DEFAULT_COLUMNS: tuple[tuple[str, str], ...] = (
     ("DNI", "VDNI"),
     ("Nombre completo", "VNOM"),
@@ -133,7 +134,7 @@ def build_valid_docx(
     font: str = "Arial",
     split_placeholder_runs: bool = False,
 ) -> Path:
-    """Build a minimal template conforming to contract 1.0."""
+    """Plantilla mínima del modo layout: título, una tabla de datos de la consulta Q y pie."""
 
     columns = tuple(columns)
     document = Document()
@@ -174,7 +175,7 @@ def build_valid_docx(
         body_cell.text = ""
         body_paragraph = body_cell.paragraphs[0]
         body_paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
-        marker = f"{{{{COLUMN:{alias}}}}}"
+        marker = f"{{{{COLUMN:{QUERY}.{alias}}}}}"
         if split_placeholder_runs:
             split_at = max(2, len(marker) // 2)
             for fragment in (marker[:split_at], marker[split_at:]):
@@ -214,7 +215,7 @@ def write_project(
     project_overrides: dict | None = None,
     include_field: bool = True,
 ) -> Path:
-    """Write a valid project JSON and SQL next to a template."""
+    """Escribe el .report.json (modo layout) y la consulta junto a la plantilla."""
 
     directory.mkdir(parents=True, exist_ok=True)
     columns = tuple(columns)
@@ -229,43 +230,15 @@ def write_project(
     query_path.write_text(query + "\n", encoding="utf-8")
 
     project = {
-        "schema": "corporate-report-project/1.0",
+        "schema": "corporate-layout-project/1.0",
         "report_id": "PERSONAS",
         "template": template_name,
-        "query_file": query_path.name,
         "title": "Relación de personas",
         "file_name": "personas",
-        "bindings": [
-            {
-                "name": "P_DNI",
-                "item": "P42_DNI",
-                "type": "VARCHAR2",
-                "required": False,
-            }
-        ],
-        "fields": (
-            [
-                {
-                    "name": "OFFICE_NAME",
-                    "source": "ITEM",
-                    "item": "P42_OFFICE_NAME",
-                    "type": "VARCHAR2",
-                }
-            ]
-            if include_field
-            else []
-        ),
-        "excluded_columns": [],
-        "column_widths": [
-            (
-                {"column": alias, "mode": "FIXED_PERCENT", "value": 14}
-                if index == 0 and len(columns) > 1
-                else {"column": alias, "mode": "AUTO"}
-                if index == min(1, len(columns) - 1)
-                else {"column": alias, "mode": "WEIGHT", "value": 1}
-            )
-            for index, (_heading, alias) in enumerate(columns)
-        ],
+        "package": "RPT_PERSONAS",
+        "parameters": [{"name": "P_DNI", "item": "P42_DNI", "type": "VARCHAR2", "required": False}],
+        "queries": {QUERY: query_path.name},
+        "constants": {"OFFICE_NAME": "Oficina central"} if include_field else {},
     }
     if project_overrides:
         project.update(project_overrides)

@@ -15,20 +15,20 @@ REQUIRED = {
         "Always",
         "Submit Page",
         "When Button Pressed",
-        "P0_REPORT_FORMAT",
+        "RPT_LAYOUT",
         "Compilador de reportes APEX",
         "Nuevo desde Word",
         "SQL-013",
         "automáticamente",
-        "{{FIELD:UNIDAD}}",
+        "{{FIELD:ALUMNO.NOMBRE}}",
     ),
     "deliverables/Informe_de_alcance_y_limitaciones.docx": ("chr(38)", "bytes UTF-8"),
     "docs/CONTRACT.docx": ("bytes UTF-8", "ecuaciones", "nombres reservados", "chr(38)", "automáticamente"),
     "docs/RELEASE_REVIEW.docx": ("GO para empaquetado", "Reload on Submit"),
-    "docs/TEMPLATE_QA.docx": ("templates", "{{FIELD:UNIDAD}}"),
+    "docs/TEMPLATE_QA.docx": ("templates", "estado_cuenta_layout.docx"),
     "README.docx": ("Abrir compilador.bat", "automáticamente"),
-    "sql/README.docx": ("Reload on Submit", "-20173"),
-    "proyectos/demo/README.docx": ("generado", "{{FIELD:UNIDAD}}", ".versiones", "estado_cuenta", "P71_COD_ALUMNO"),
+    "sql/README.docx": ("Reload on Submit", "AUTHID CURRENT_USER"),
+    "proyectos/demo/README.docx": ("generado", "{{FIELD:SISTEMA}}", ".versiones", "estado_cuenta", "P71_COD_ALUMNO"),
 }
 # Nombres de entregas previas: la documentación describe solo la versión actual.
 FORBIDDEN = (
@@ -41,12 +41,15 @@ FORBIDDEN = (
     "exclude_columns",
     "alias obsoleto",
     "{{VALUE:",
+    "PKG_CORPORATE_REPORTS",
+    "modo simple",
+    "template.json",
+    "entidades",
 )
-MARKERS = ("{{REPORT_TITLE}}", "{{FIELD:", "{{COLUMN:", "{{APP_USER}}", "{{GENERATED_AT")  # con o sin máscara
+MARKERS = ("{{REPORT_TITLE}}", "{{FIELD:", "{{COLUMN:", "{{SUM:", "{{PAGE}}", "{{PAGES}}", "{{APP_USER}}",
+           "{{GENERATED_AT")  # con o sin máscara
 TEMPLATES = (
-    "templates/entidades_portrait.docx",
-    "templates/entidades_landscape.docx",
-    "proyectos/demo/entidades/entidades.docx",
+    "templates/estado_cuenta_layout.docx",
     "proyectos/demo/estado_cuenta/estado_cuenta.docx",
 )
 

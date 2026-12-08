@@ -109,7 +109,9 @@ def load_layout_project(path: Path, diagnostics: Diagnostics) -> tuple[LayoutPro
     if raw is None:
         return None, None
     if raw.get("schema") != LAYOUT_SCHEMA:
-        diagnostics.error("LAYOUT-PROJECT-001", f"'schema' debe ser {LAYOUT_SCHEMA}.")
+        diagnostics.error("LAYOUT-PROJECT-001", f"'schema' debe ser {LAYOUT_SCHEMA}.",
+                          suggestion="Si el proyecto es del antiguo modo simple (ya retirado), vuelva a cargar su Word: "
+                                     "se crea como proyecto layout.")
         return None, None
     for key in sorted(set(raw) - ALLOWED_KEYS):
         diagnostics.error("LAYOUT-PROJECT-002", f"Propiedad desconocida: {key}.")
@@ -1050,9 +1052,17 @@ def compile_layout_project(project_path: Path, output_directory: Path, *, strict
     destinations = {"apex_process.sql": upload_dir, package_file: upload_dir}
     sources = {result.project_path.resolve()}
     sources |= {Path(project_path).parent.joinpath(q["file"]).resolve() for q in definition["queries"].values()}
+    if output.exists() and not output.is_dir():
+        result.diagnostics.error("IO-001", "La ruta de salida existe y no es una carpeta.", location=str(output))
+        return replace(result, definition=None)
     for name in (*LAYOUT_ARTIFACTS, package_file):
-        if (destinations.get(name, output) / name).resolve() in sources:
+        destination = destinations.get(name, output) / name
+        if destination.resolve() in sources:
             result.diagnostics.error("IO-003", f"La salida sobrescribiría un archivo fuente: {name}.")
+        elif destination.exists() and not destination.is_file():
+            # Sin esta comprobación, la publicación movería la carpeta al respaldo y la borraría.
+            result.diagnostics.error("IO-001", f"La ruta de salida {name} existe y no es un archivo.",
+                                     location=str(destination))
     if result.diagnostics.has_errors:
         return replace(result, definition=None)
     output.parent.mkdir(parents=True, exist_ok=True)

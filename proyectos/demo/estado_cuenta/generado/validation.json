@@ -1,6 +1,35 @@
 {
   "valid": true,
   "errors": 0,
-  "warnings": 0,
-  "diagnostics": []
+  "warnings": 4,
+  "diagnostics": [
+    {
+      "code": "LAYOUT-INFER-002",
+      "severity": "WARNING",
+      "message": "Las filas 1 y 2 de la tabla CAJA no tienen marca: se tomaron como títulos que se repiten arriba de cada hoja. El reporte sale bien; solo falta dejarlo escrito en el Word.",
+      "location": "Cuerpo, tabla 2, fila 1",
+      "suggestion": "Si es lo que quiere, agregue {{PAGE_HEADER:CAJA}} al inicio de la fila 1. Si los títulos deben salir una sola vez, use {{TABLE_HEADER:CAJA}}. Corrección propuesta: {{PAGE_HEADER:CAJA}}PAGOS REGISTRADOS EN CAJA."
+    },
+    {
+      "code": "LAYOUT-INFER-002",
+      "severity": "WARNING",
+      "message": "Las filas 1 y 2 de la tabla CUOTAS no tienen marca: se tomaron como títulos que se repiten arriba de cada hoja. El reporte sale bien; solo falta dejarlo escrito en el Word.",
+      "location": "Cuerpo, tabla 3, fila 1",
+      "suggestion": "Si es lo que quiere, agregue {{PAGE_HEADER:CUOTAS}} al inicio de la fila 1. Si los títulos deben salir una sola vez, use {{TABLE_HEADER:CUOTAS}}. Corrección propuesta: {{PAGE_HEADER:CUOTAS}}CUOTAS POR PAGAR."
+    },
+    {
+      "code": "LAYOUT-INFER-002",
+      "severity": "WARNING",
+      "message": "Las filas 1 y 2 de la tabla TRANSFERENCIAS no tienen marca: se tomaron como títulos que se repiten arriba de cada hoja. El reporte sale bien; solo falta dejarlo escrito en el Word.",
+      "location": "Cuerpo, tabla 4, fila 1",
+      "suggestion": "Si es lo que quiere, agregue {{PAGE_HEADER:TRANSFERENCIAS}} al inicio de la fila 1. Si los títulos deben salir una sola vez, use {{TABLE_HEADER:TRANSFERENCIAS}}. Corrección propuesta: {{PAGE_HEADER:TRANSFERENCIAS}}PAGOS POR TRANSFERENCIA BANCARIA."
+    },
+    {
+      "code": "LAYOUT-INFER-002",
+      "severity": "WARNING",
+      "message": "Las filas 1 y 2 de la tabla ATRASOS no tienen marca: se tomaron como títulos que se repiten arriba de cada hoja. El reporte sale bien; solo falta dejarlo escrito en el Word.",
+      "location": "Cuerpo, tabla 5, fila 1",
+      "suggestion": "Si es lo que quiere, agregue {{PAGE_HEADER:ATRASOS}} al inicio de la fila 1. Si los títulos deben salir una sola vez, use {{TABLE_HEADER:ATRASOS}}. Corrección propuesta: {{PAGE_HEADER:ATRASOS}}MESES CON PAGO ATRASADO."
+    }
+  ]
 }

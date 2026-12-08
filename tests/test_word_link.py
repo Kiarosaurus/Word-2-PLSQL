@@ -105,7 +105,6 @@ class ServiceWordTests(unittest.TestCase):
     def test_palette_lists_the_markers_and_the_columns_of_each_query(self) -> None:
         palette = self.bench.marker_palette()
         kinds = {spec["kind"] for spec in palette["catalog"]}
-        self.assertEqual(palette["mode"], "layout")
         self.assertTrue({"COLUMN", "SUM", "GROUP", "KEEP"} <= kinds)
         self.assertIn("NOMBRE", palette["queries"]["ALUMNO"])
 

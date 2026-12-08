@@ -190,13 +190,6 @@ class EngineTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             render(grouped_definition(), "otro")
 
-    def test_simple_mode_report(self) -> None:
-        definition = {"report": {"title": "LISTA"}, "query": {"sql": ""},
-                      "columns": [{"name": "NOMBRE", "heading": "Nombre"}, {"name": "MONTO", "heading": "Monto"}]}
-        page = render(definition, "normal")
-        self.assertIn("<th>Nombre</th>", page)
-        self.assertEqual(page.count('data-role="detail"'), 8)
-
     def test_demo_project(self) -> None:
         if not DEMO.exists():
             self.skipTest("Falta el proyecto demo")

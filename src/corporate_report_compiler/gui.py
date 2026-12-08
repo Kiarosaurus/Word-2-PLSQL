@@ -10,7 +10,6 @@ from threading import Thread
 from time import monotonic
 
 from .apex_guide import (
-    PAGE_PLACEHOLDER,
     build_apex_guide,
     build_detailed_instructions,
     build_paste_instructions,
@@ -18,6 +17,7 @@ from .apex_guide import (
 )
 from .compiler import CompilationResult, compile_project, validate_project
 from .workspace import (
+    PAGE_PLACEHOLDER,
     change_page,
     current_page,
     page_items,
@@ -118,7 +118,7 @@ def _placeholder_locations(project_path: Path | None) -> list[str]:
         except ValueError:
             shown = str(path)
         lines.append(f"  {shown}:{number}  " + ", ".join(items))
-    return lines + ["  (apex_process.sql y layout.json/template.json se rehacen desde el .report.json al Compilar.)"]
+    return lines + ["  (apex_process.sql y layout.json se rehacen desde el .report.json al Compilar.)"]
 
 
 def _page_items_summary(project_path: Path | None) -> list[str]:
@@ -133,15 +133,12 @@ def _page_items_summary(project_path: Path | None) -> list[str]:
     if not isinstance(raw, dict):
         return []
     items: list[tuple[str, str]] = []                 # (item, descripción)
-    for entry in raw.get("parameters") or raw.get("bindings") or []:
+    for entry in raw.get("parameters") or []:
         if isinstance(entry, dict) and entry.get("item"):
-            name = entry.get("name") or entry.get("bind") or ""
+            name = entry.get("name") or ""
             kind = str(entry.get("type") or "VARCHAR2").upper()
             kind += " obligatorio" if entry.get("required") else ""
             items.append((str(entry["item"]).upper(), f"{kind}  -> :{str(name).upper()}"))
-    for key, label in (("format_item", "formato PDF/XLSX"), ("orientation_item", "orientación")):
-        if raw.get(key):
-            items.append((str(raw[key]).upper(), label))
     pages = sorted({match.group(1) for item, _ in items if (match := re.match(r"P(\d+|XX)_", item))},
                    key=lambda page: (page == "0", page))
     main = [page for page in pages if page != "0"]
@@ -892,7 +889,7 @@ class CompilerApplication:
                               extra=("Instrucciones APEX detalladas", self._instructions))
 
     def _instructions(self) -> None:
-        """Ventana con los pasos detallados de APEX para el proyecto actual (simple o layout)."""
+        """Ventana con los pasos detallados de APEX para el proyecto actual."""
 
         path = self._path_or_message()
         if path is None:

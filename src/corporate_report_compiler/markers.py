@@ -1,7 +1,7 @@
 """Catálogo único de los marcadores que se escriben en el Word.
 
-Es la única declaración de la gramática de los marcadores: el lector del Word
-(modo simple y modo layout), la vista previa y la interfaz (paleta para
+Es la única declaración de la gramática de los marcadores: el lector del Word,
+la vista previa y la interfaz (paleta para
 insertar marcadores) leen de aquí. Para agregar o cambiar un marcador se edita
 este archivo; los patrones de reconocimiento se derivan de él.
 
@@ -14,7 +14,7 @@ Cada marcador indica:
     ``query``      CONSULTA (o CONSULTA.COLUMNA): ``{{TABLE_HEADER:Q}}``.
     ``condition``, ``columns``, ``widths``, ``table``: sintaxis propia de la directiva.
 - ``mask``: si admite formato después de ``|`` (``no``, ``optional``, ``required``).
-- ``zones``: dónde se admite en modo layout (``None``: en cualquier lugar). Las zonas son las
+- ``zones``: dónde se admite (``None``: en cualquier lugar). Las zonas son las
   del lector: ``page`` (encabezado/pie de Word), ``body`` (párrafo del cuerpo), ``cell``
   (tabla sin fila de detalle), ``data-header``, ``data-group``, ``data-body`` (fila que se
   repite), ``data-footer`` y ``group-bottom`` (tabla {{GROUP_BOTTOM:...}}).
@@ -47,11 +47,7 @@ def straight_quotes(text: str) -> str:
     return TOKEN_PATTERN.sub(lambda match: "{{" + match.group(1).translate(QUOTES) + "}}", text)
 
 
-SIMPLE = frozenset({"simple"})
-LAYOUT = frozenset({"layout"})
-BOTH = frozenset({"simple", "layout"})
-
-# Zonas del modo layout (ver el docstring del módulo).
+# Zonas del lector (ver el docstring del módulo).
 _DATA_STATIC = frozenset({"data-header", "data-group", "data-footer"})
 
 
@@ -64,7 +60,6 @@ class MarkerSpec:
     argument: str = "none"
     mask: str = "no"
     zones: frozenset[str] | None = None
-    modes: frozenset[str] = LAYOUT
     printed: bool = True
     base: str | None = None              # tipo con que se valida (AVG -> SUM); None: el propio
     regex: str | None = None             # fragmento del patrón; None: el propio nombre
@@ -86,7 +81,7 @@ class MarkerSpec:
             "kind": self.kind, "category": self.category, "summary": self.summary, "example": self.example,
             "argument": self.argument, "mask": self.mask,
             "zones": sorted(self.zones) if self.zones is not None else None,
-            "modes": sorted(self.modes), "printed": self.printed, "pair": self.pair, "grammar": self.grammar,
+            "printed": self.printed, "pair": self.pair, "grammar": self.grammar,
             "hidden": self.hidden, "row_directive": self.row_directive,
             "argument_help": argument_help(self), "zone_text": zone_text(self),
         }
@@ -96,21 +91,20 @@ class MarkerSpec:
 CATALOG: tuple[MarkerSpec, ...] = (
     MarkerSpec("PAGE", "página", "Número de la página actual.", "{{PAGE}}", zones=frozenset({"page"})),
     MarkerSpec("PAGES", "página", "Cantidad total de páginas.", "{{PAGE}} DE {{PAGES}}", zones=frozenset({"page"})),
-    MarkerSpec("REPORT_TITLE", "sistema", "Título del reporte (title del proyecto).", "{{REPORT_TITLE}}",
-               modes=BOTH),
-    MarkerSpec("APP_USER", "sistema", "Usuario de APEX que genera el reporte.", "{{APP_USER}}", modes=BOTH),
+    MarkerSpec("REPORT_TITLE", "sistema", "Título del reporte (title del proyecto).", "{{REPORT_TITLE}}"),
+    MarkerSpec("APP_USER", "sistema", "Usuario de APEX que genera el reporte.", "{{APP_USER}}"),
     MarkerSpec("GENERATED_AT", "sistema", "Fecha y hora de generación.", "{{GENERATED_AT|DD/MM/YYYY}}",
-               mask="optional", modes=BOTH),
+               mask="optional"),
     MarkerSpec("AUTO", "valor", "Campo del RDF: el compilador decide si es FIELD, COLUMN o SUM según la fila.",
                "{{AUTO:F_NOMBRE}}", argument="name", mask="optional", reports_name=True, value=True),
     MarkerSpec("FIELD", "valor", "Un valor aislado: parámetro, constante o primera fila de una consulta.",
-               "{{FIELD:CONSULTA.COLUMNA}}", argument="name", mask="optional", modes=BOTH,
+               "{{FIELD:CONSULTA.COLUMNA}}", argument="name", mask="optional",
                reports_name=True, value=True),
     MarkerSpec("LABEL", "valor", "Rótulo que solo aparece si la columna tiene valor.",
                "{{LABEL:CONSULTA.COLUMNA|Observación:}}", argument="name", mask="required"),
     MarkerSpec("COLUMN", "valor", "Valor de cada registro: la fila que lo contiene se repite por registro.",
                "{{COLUMN:CONSULTA.COLUMNA}}", argument="qualified", mask="optional",
-               zones=frozenset({"data-body", "data-group"}), modes=BOTH, reports_name=True, value=True),
+               zones=frozenset({"data-body", "data-group"}), reports_name=True, value=True),
     MarkerSpec("SUM", "total", "Suma de la columna en la tabla, el grupo que se abre o el que se cierra.",
                "{{SUM:CONSULTA.COLUMNA|FM999G999G990D00}}", argument="qualified", mask="optional",
                zones=_DATA_STATIC, reports_name=True, value=True),
@@ -245,9 +239,9 @@ def _kinds(predicate) -> list[MarkerSpec]:
     return [spec for spec in CATALOG if spec.grammar == "marker" and predicate(spec)]
 
 
-# {{TIPO[:NOMBRE][|FORMATO]}} del modo layout (sobre el texto interior, en mayúsculas).
+# {{TIPO[:NOMBRE][|FORMATO]}} (sobre el texto interior, en mayúsculas).
 MARKER_PATTERN = re.compile(
-    rf"^(?P<kind>{_alternation(_kinds(lambda spec: 'layout' in spec.modes))})"
+    rf"^(?P<kind>{_alternation(_kinds(lambda spec: True))})"
     rf"(?::(?P<name>{IDENT}(?:\.{IDENT})?))?(?:\|(?P<mask>[^{{}}|]{{1,60}}))?$"
 )
 # Con el RDF: el nombre del campo de Reports sin la consulta ({{COLUMN:F_115}}).
@@ -271,9 +265,6 @@ VALUE_PATTERN = re.compile(
     rf"\{{\{{({_alternation(_kinds(lambda spec: spec.value))}):"
     rf"([A-Z][A-Z0-9_$#]*(?:\.[A-Z][A-Z0-9_$#]*)?)(?:\|([^{{}}]+))?\}}\}}"
 )
-# Marcadores sin argumento del modo simple ({{REPORT_TITLE}}, {{APP_USER}}, {{GENERATED_AT}}).
-SIMPLE_BUILTINS = frozenset(spec.kind for spec in CATALOG
-                            if "simple" in spec.modes and spec.argument == "none")
 
 # Directivas con sintaxis propia.
 #   {{SHOW_IF:Q.A, Q.B}} en la fila de detalle: la fila se imprime si alguna columna es <> 0.
@@ -340,10 +331,10 @@ def format_marker(kind: str, name: str | None = None, mask: str | None = None) -
     return "{{" + text + "}}"
 
 
-def catalog(mode: str = "layout") -> list[dict[str, Any]]:
-    """Los marcadores de un modo, para la paleta de la interfaz y la documentación."""
+def catalog() -> list[dict[str, Any]]:
+    """Los marcadores, para la paleta de la interfaz y la documentación."""
 
-    return [spec.to_dict() for spec in CATALOG if mode in spec.modes]
+    return [spec.to_dict() for spec in CATALOG]
 
 
 # ------------------------------------------------------------------ marcadores mal escritos

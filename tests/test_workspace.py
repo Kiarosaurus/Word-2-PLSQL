@@ -29,8 +29,17 @@ from corporate_report_compiler.workspace import (
 
 
 ROOT = Path(__file__).resolve().parents[1]
-TEMPLATE = ROOT / "templates" / "entidades_portrait.docx"
-EXAMPLE = ROOT / "proyectos" / "demo" / "entidades" / "generado" / "entidades.report.json"
+TEMPLATE = ROOT / "templates" / "estado_cuenta_layout.docx"
+DEMO = ROOT / "proyectos" / "demo" / "estado_cuenta"
+EXAMPLE = DEMO / "generado" / "estado_cuenta.report.json"
+
+
+def add_parameters(project: Path, *entries: dict) -> None:
+    """Agrega parámetros al .report.json, como lo haría la persona al declarar un filtro."""
+
+    raw = json.loads(project.read_text(encoding="utf-8"))
+    raw["parameters"] = list(raw.get("parameters") or []) + list(entries)
+    project.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 class ImportDocxTests(unittest.TestCase):
@@ -45,72 +54,75 @@ class ImportDocxTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.temporary.cleanup()
 
+    def demo_copy(self) -> Path:
+        """Copia de la demo estado_cuenta (parámetro P_COD_ALUMNO en el Page Item P71_COD_ALUMNO)."""
+
+        folder = self.projects / "estado_cuenta"
+        shutil.copytree(DEMO, folder)
+        return folder / "generado" / "estado_cuenta.report.json"
+
     def test_reimport_proposes_previous_page_and_lists_pending_placeholders(self) -> None:
         self.assertIsNone(existing_page(self.source, self.projects))
-        import_docx(self.source, projects_root=self.projects)
-        folder = self.projects / "ventas"
-        found = page_placeholder_locations(folder)
+        result = import_docx(self.source, projects_root=self.projects)
+        project = result.paths.project
+        add_parameters(project, {"name": "P_COD", "item": "PXX_COD", "type": "VARCHAR2"})
+        found = page_placeholder_locations(result.paths.project_dir)
         self.assertTrue(found)
         self.assertTrue(all(path.name == "ventas.report.json" for path, _line, _items in found), found)
         self.assertTrue(all(item.startswith("PXX_") for _path, _line, items in found for item in items))
 
-        import_docx(self.source, projects_root=self.projects, page="42", replace=True)
+        self.assertIsNone(change_page(project, "42").error)
         self.assertEqual(existing_page(self.source, self.projects), "42")
-        self.assertEqual(page_placeholder_locations(folder), [])     # las copias .bak no cuentan
+        self.assertEqual(page_placeholder_locations(result.paths.project_dir), [])
 
     def test_change_page_renames_declared_items_everywhere(self) -> None:
-        result = import_docx(self.source, projects_root=self.projects, page="30")
-        project = result.paths.project
+        project = self.demo_copy()
         compiled = compile_project(project, project.parent, process_directory=project.parent.parent)
         self.assertTrue(compiled.valid, compiled.diagnostics.to_dict())
         process = project.parent.parent / "apex_process.sql"
-        self.assertIn("P30_", process.read_text(encoding="utf-8"))
-        self.assertEqual(current_page(project), "30")
-        raw = json.loads(project.read_text(encoding="utf-8"))
-        raw["format_item"] = "P0_REPORT_FORMAT"                                       # página global
-        project.write_text(json.dumps(raw, indent=2), encoding="utf-8")
+        self.assertIn("P71_", process.read_text(encoding="utf-8"))
+        self.assertEqual(current_page(project), "71")
+        add_parameters(project, {"name": "P_EMPRESA", "item": "P0_EMPRESA", "type": "VARCHAR2"})  # página global
 
         change = change_page(project, "40")
         self.assertIsNone(change.error)
-        self.assertEqual(change.old, "30")
+        self.assertEqual(change.old, "71")
         self.assertTrue(all(new.startswith("P40_") for new in change.renamed.values()))
         self.assertEqual(current_page(project), "40")
         for path in (project, process):
             text = path.read_text(encoding="utf-8")
-            self.assertNotIn("P30_", text)
+            self.assertNotIn("P71_", text)
             self.assertIn("P40_", text)
-        self.assertIn("P0_", project.read_text(encoding="utf-8"))                      # formato/orientación
+        self.assertIn("P0_EMPRESA", project.read_text(encoding="utf-8"))
         self.assertTrue(validate_project(project).valid)
 
         self.assertIsNotNone(change_page(project, "40").error)                         # ya está en 40
         self.assertIsNotNone(change_page(project, "abc").error)
 
     def test_rename_items_one_by_one(self) -> None:
-        result = import_docx(self.source, projects_root=self.projects, page="30")
-        project = result.paths.project
+        project = self.demo_copy()
+        add_parameters(project, {"name": "P_ANIO", "item": "P71_ANIO", "type": "NUMBER"})
         items = page_items(project)
-        names = [item.item for item in items]
-        self.assertIn("P30_VDNI", names)
-        self.assertTrue(any(item.use.startswith(":F_VDNI") for item in items), items)
-        self.assertTrue(any(item.use.startswith("{{FIELD:") for item in items), items)
+        self.assertEqual([item.item for item in items], ["P71_COD_ALUMNO", "P71_ANIO"])
+        self.assertEqual(items[0].use, ":P_COD_ALUMNO (VARCHAR2)")
 
-        change = rename_items(project, {"P30_VDNI": "p30_dni", "P30_VNOM": "P31_NOMBRE"})
+        change = rename_items(project, {"P71_COD_ALUMNO": "p71_alumno", "P71_ANIO": "P72_ANIO"})
         self.assertIsNone(change.error)
-        self.assertEqual(change.renamed, {"P30_VDNI": "P30_DNI", "P30_VNOM": "P31_NOMBRE"})
+        self.assertEqual(change.renamed, {"P71_COD_ALUMNO": "P71_ALUMNO", "P71_ANIO": "P72_ANIO"})
         text = project.read_text(encoding="utf-8")
-        self.assertIn('"P30_DNI"', text)
-        self.assertIn('"P31_NOMBRE"', text)
-        self.assertNotIn("P30_VDNI", text)
+        self.assertIn('"P71_ALUMNO"', text)
+        self.assertIn('"P72_ANIO"', text)
+        self.assertNotIn("P71_COD_ALUMNO", text)
         self.assertTrue(validate_project(project).valid)
 
-        swap = rename_items(project, {"P30_DNI": "P31_NOMBRE", "P31_NOMBRE": "P30_DNI"})   # intercambio
+        swap = rename_items(project, {"P71_ALUMNO": "P72_ANIO", "P72_ANIO": "P71_ALUMNO"})   # intercambio
         self.assertIsNone(swap.error)
-        self.assertIn('"P31_NOMBRE"', project.read_text(encoding="utf-8"))
+        self.assertIn('"P72_ANIO"', project.read_text(encoding="utf-8"))
 
-        self.assertIn("mismo nombre", rename_items(project, {"P30_DNI": "P31_NOMBRE"}).error)
-        self.assertIn("no es un nombre", rename_items(project, {"P30_DNI": "30_DNI"}).error)
+        self.assertIn("mismo nombre", rename_items(project, {"P71_ALUMNO": "P72_ANIO"}).error)
+        self.assertIn("no es un nombre", rename_items(project, {"P71_ALUMNO": "71_DNI"}).error)
         self.assertIn("no es un Page Item", rename_items(project, {"P99_NADA": "P99_X"}).error)
-        self.assertIn("No hay cambios", rename_items(project, {"P30_DNI": "P30_DNI"}).error)
+        self.assertIn("No hay cambios", rename_items(project, {"P71_ALUMNO": "P71_ALUMNO"}).error)
 
     def test_page_items_explain_project_defaults_and_rdf_initial_values(self) -> None:
         generated = self.projects / "valores" / "generado"
@@ -140,6 +152,7 @@ class ImportDocxTests(unittest.TestCase):
 
     def test_change_page_from_placeholder(self) -> None:
         result = import_docx(self.source, projects_root=self.projects)
+        add_parameters(result.paths.project, {"name": "P_COD", "item": "PXX_COD", "type": "VARCHAR2"})
         self.assertEqual(current_page(result.paths.project), "XX")
         change = change_page(result.paths.project, "42")
         self.assertIsNone(change.error)
@@ -150,7 +163,7 @@ class ImportDocxTests(unittest.TestCase):
         import_docx(self.source, projects_root=self.projects)
         import_docx(self.source, projects_root=self.projects, page="42", replace=True)    # guarda una versión
         folder = self.projects / "ventas"
-        (folder / "generado" / "ventas.sql.bak").write_text("--", encoding="utf-8")      # de la herramienta anterior
+        (folder / "generado" / "q_alumno.sql.bak").write_text("--", encoding="utf-8")    # de la herramienta anterior
         (folder / ".generado-abcd1234").mkdir()                                          # compilación cortada
         (folder / ".versiones" / ".nueva-abcd1234").mkdir()                              # versión cortada
         conversion = self.projects / "_temporal" / "rwconverter" / "pfr-xyz"
@@ -180,33 +193,34 @@ class ImportDocxTests(unittest.TestCase):
         result = import_docx(self.source, projects_root=self.projects, page="42")
 
         self.assertFalse(result.diagnostics.has_errors, result.diagnostics.to_dict())
-        folder = self.projects / "ventas"
+        folder = result.paths.project_dir
         self.assertEqual((folder / "ventas.docx").read_bytes(), self.source.read_bytes())
-        self.assertTrue((folder / "generado" / "ventas.sql").is_file())
-        project = json.loads((folder / "generado" / "ventas.report.json").read_text(encoding="utf-8"))
+        project = json.loads(result.paths.project.read_text(encoding="utf-8"))
+        self.assertEqual(project["schema"], "corporate-layout-project/1.0")
         self.assertEqual(project["template"], "../ventas.docx")
-        self.assertEqual(project["query_file"], "ventas.sql")
-        self.assertIn({"name": "UNIDAD", "source": "ITEM", "item": "P42_UNIDAD", "type": "VARCHAR2"}, project["fields"])
-        self.assertTrue(validate_project(folder / "generado" / "ventas.report.json").valid)
+        self.assertEqual(project["queries"]["ALUMNO"], "q_alumno.sql")
+        self.assertTrue((folder / "generado" / "q_alumno.sql").is_file())
+        self.assertIn("SISTEMA", project["constants"])
+        self.assertTrue(validate_project(result.paths.project).valid)
 
     def test_compile_splits_upload_file_from_generated_files(self) -> None:
-        import_docx(self.source, projects_root=self.projects, page="42")
-        project = self.projects / "ventas" / "generado" / "ventas.report.json"
+        result = import_docx(self.source, projects_root=self.projects, page="42")
+        project = result.paths.project
         output, process_directory = workspace_outputs(project)
 
-        result = compile_project(project, output, process_directory=process_directory)
+        compiled = compile_project(project, output, process_directory=process_directory)
 
-        self.assertTrue(result.valid, result.diagnostics.to_dict())
-        folder = self.projects / "ventas"
+        self.assertTrue(compiled.valid, compiled.diagnostics.to_dict())
+        folder = result.paths.project_dir
         self.assertEqual(
-            {path.relative_to(folder).as_posix() for path in result.artifacts},
-            {"apex_process.sql", "generado/template.json", "generado/validation.json"},
+            {path.relative_to(folder).as_posix() for path in compiled.artifacts},
+            {"apex_process.sql", "rpt_ventas.sql", "generado/layout.json", "generado/validation.json"},
         )
 
     def test_reupload_requires_replace_saves_a_version_and_keeps_other_files(self) -> None:
-        import_docx(self.source, projects_root=self.projects, page="42")
-        folder = self.projects / "ventas"
-        sql = folder / "generado" / "ventas.sql"
+        first = import_docx(self.source, projects_root=self.projects, page="42")
+        folder = first.paths.project_dir
+        sql = folder / "generado" / "q_alumno.sql"
         sql.write_text("select edited from dual\n", encoding="utf-8")
         notes = folder / "notas.txt"
         notes.write_text("no tocar", encoding="utf-8")
@@ -222,8 +236,8 @@ class ImportDocxTests(unittest.TestCase):
         self.assertFalse(result.diagnostics.has_errors, result.diagnostics.to_dict())
         version = result.version
         self.assertIsNotNone(version)
-        self.assertEqual(version.file("generado/ventas.sql").read_text(encoding="utf-8"), "select edited from dual\n")
-        self.assertNotEqual(sql.read_text(encoding="utf-8"), "select edited from dual\n")
+        self.assertEqual(version.file("generado/q_alumno.sql").read_text(encoding="utf-8"),
+                         "select edited from dual\n")
         self.assertTrue(version.file("generado/ventas.report.json").is_file())
         self.assertTrue(version.file("ventas.docx").is_file())
         self.assertEqual(list(folder.rglob("*.bak")), [])
@@ -231,14 +245,14 @@ class ImportDocxTests(unittest.TestCase):
         self.assertEqual(extra.read_text(encoding="utf-8"), "tampoco")
 
     def test_reimporting_the_copy_in_place_does_not_back_up_the_docx(self) -> None:
-        import_docx(self.source, projects_root=self.projects)
-        in_place = self.projects / "ventas" / "ventas.docx"
+        first = import_docx(self.source, projects_root=self.projects)
+        in_place = first.paths.docx
 
         self.assertNotIn(in_place, files_to_replace(in_place, self.projects))
         result = import_docx(in_place, projects_root=self.projects, replace=True)
 
         self.assertFalse(result.diagnostics.has_errors, result.diagnostics.to_dict())
-        self.assertFalse((self.projects / "ventas" / "generado" / "ventas.docx.bak").exists())
+        self.assertFalse((first.paths.generated_dir / "ventas.docx.bak").exists())
         self.assertTrue(in_place.is_file())
 
     @private_project_test
@@ -321,39 +335,34 @@ class ReportsNamesTests(unittest.TestCase):
 
 class LayoutTests(unittest.TestCase):
     def test_example_project_uses_the_layout(self) -> None:
-        folder = EXAMPLE.parent.parent
-        for name in ("entidades.docx", "apex_process.sql", "datos_prueba.sql"):
-            self.assertTrue((folder / name).is_file(), name)
-        # La guía común de las demos vive en proyectos/demo/, junto a ambos proyectos.
-        self.assertTrue((folder.parent / "README.docx").is_file())
-        self.assertTrue((folder.parent / "estado_cuenta" / "estado_cuenta.docx").is_file())
-        for name in ("entidades.sql", "entidades.report.json", "template.json", "validation.json"):
+        for name in ("estado_cuenta.docx", "apex_process.sql", "datos_prueba.sql", "rpt_estado_cuenta.sql"):
+            self.assertTrue((DEMO / name).is_file(), name)
+        # La guía de la demo vive en proyectos/demo/.
+        self.assertTrue((DEMO.parent / "README.docx").is_file())
+        for name in ("estado_cuenta.report.json", "layout.json", "validation.json"):
             self.assertTrue((EXAMPLE.parent / name).is_file(), name)
 
     def test_example_outputs_match_a_fresh_compilation(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            copy = Path(directory) / "entidades"
-            shutil.copytree(EXAMPLE.parent.parent, copy)
-            project = copy / "generado" / "entidades.report.json"
+            copy = Path(directory) / "estado_cuenta"
+            shutil.copytree(DEMO, copy)
+            project = copy / "generado" / "estado_cuenta.report.json"
             output, process_directory = workspace_outputs(project)
             result = compile_project(project, output, process_directory=process_directory)
             self.assertTrue(result.valid, result.diagnostics.to_dict())
-            for relative in ("apex_process.sql", "generado/template.json", "generado/validation.json"):
-                self.assertEqual(
-                    (copy / relative).read_bytes(),
-                    (EXAMPLE.parent.parent / relative).read_bytes(),
-                    relative,
-                )
+            for relative in ("apex_process.sql", "rpt_estado_cuenta.sql", "generado/layout.json",
+                             "generado/validation.json"):
+                self.assertEqual((copy / relative).read_bytes(), (DEMO / relative).read_bytes(), relative)
 
     def test_default_output_inside_generated_folder(self) -> None:
         self.assertEqual(default_output(EXAMPLE), EXAMPLE.parent)
 
     def test_paths_cannot_escape_the_project_folder(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            copy = Path(directory) / "proyectos" / "entidades"
-            shutil.copytree(EXAMPLE.parent.parent, copy)
-            shutil.copyfile(copy / "entidades.docx", Path(directory) / "proyectos" / "fuera.docx")
-            project = copy / "generado" / "entidades.report.json"
+            copy = Path(directory) / "proyectos" / "estado_cuenta"
+            shutil.copytree(DEMO, copy)
+            shutil.copyfile(copy / "estado_cuenta.docx", Path(directory) / "proyectos" / "fuera.docx")
+            project = copy / "generado" / "estado_cuenta.report.json"
             raw = json.loads(project.read_text(encoding="utf-8"))
             raw["template"] = "../../fuera.docx"
             project.write_text(json.dumps(raw), encoding="utf-8")

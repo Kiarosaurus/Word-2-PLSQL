@@ -472,7 +472,7 @@ def markdown_to_docx(source: Path, destination: Path, title: str, subtitle: str)
     document.core_properties.title = title
     document.core_properties.subject = subtitle
     document.core_properties.author = "Área de Informática"
-    document.core_properties.keywords = "Oracle APEX, reportes, Word, APEX_DATA_EXPORT"
+    document.core_properties.keywords = "Oracle APEX, reportes, Word, RPT_PDF, RPT_LAYOUT"
     document.save(destination)
 
 
@@ -492,11 +492,11 @@ DOCUMENTS = (
     ("README.md", "README.docx", "Compilador local Word → reportes Oracle APEX",
      "Guía de inicio · Versión 1.0"),
     ("SQL_README.md", "sql/README.docx", "Objetos de base de datos",
-     "Motores comunes del modo simple y del modo layout · Oracle APEX 24.2"),
+     "Motores comunes RPT_PDF y RPT_LAYOUT · Oracle APEX 24.2"),
     ("RENDIMIENTO.md", "docs/Informe_de_rendimiento.docx", "Informe de rendimiento del motor PDF",
-     "Modo layout · tiempo, memoria y tamaño del PDF · diciembre de 2026"),
-    ("EXAMPLES_README.md", "proyectos/demo/README.docx", "Proyectos de demostración",
-     "entidades (modo simple, página 70) y estado_cuenta (modo layout, página 71)"),
+     "Tiempo, memoria y tamaño del PDF · diciembre de 2026"),
+    ("EXAMPLES_README.md", "proyectos/demo/README.docx", "Proyecto de demostración",
+     "estado_cuenta (página 71)"),
     ("DIAGNOSTICOS.md", "docs/Catalogo_de_diagnosticos.docx", "Catálogo de diagnósticos",
      "Qué significa cada código y qué hacer · generado desde el compilador"),
     ("MARCADORES.md", "docs/Marcadores_en_una_pagina.docx", "Marcadores en una página",
@@ -506,7 +506,7 @@ DOCUMENTS = (
     ("VEO_X_HAGO_Y.md", "docs/Veo_X_hago_Y.docx", "Veo X → hago Y",
      "Síntomas frecuentes y qué hacer"),
     ("FAQ_MIGRACION_REPORTS.md", "docs/Preguntas_frecuentes_migracion.docx",
-     "Preguntas frecuentes de la migración", "Desde Oracle Reports al modo layout"),
+     "Preguntas frecuentes de la migración", "Desde Oracle Reports a APEX"),
 )
 
 # Documentos que se generan desde el código antes de convertirlos (nunca se editan a mano).

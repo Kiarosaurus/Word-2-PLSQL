@@ -130,7 +130,6 @@ input::placeholder { color: var(--faint); }
   font: 600 15px/1.25 var(--display); font-stretch: 87.5%;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.project-item .kind { color: var(--faint); font-size: 12px; }
 .project-item .state { grid-column: 2 / 4; color: var(--muted); font-size: 12px; white-space: normal; }
 .project-item .state.mismatch { color: var(--warning); }
 /* Estado del proyecto: marca de imprenta, no un punto de color suelto. */

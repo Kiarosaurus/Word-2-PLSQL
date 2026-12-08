@@ -79,8 +79,7 @@ def _markers_in(text: str) -> str:
 def _marker_row(spec: MarkerSpec) -> str:
     where = zone_text(spec) or "En cualquier lugar del Word."
     after = argument_help(spec) or ("No lleva." if spec.mask == "no" else "")
-    modes = "ambos" if {"layout", "simple"} <= set(spec.modes) else "layout"
-    return f"| {_code(spec.example)} | {_cell(spec.summary)} | {_cell(where)} | {_cell(after)} | {modes} |"
+    return f"| {_code(spec.example)} | {_cell(spec.summary)} | {_cell(where)} | {_cell(after)} |"
 
 
 def markers_markdown() -> str:
@@ -107,7 +106,7 @@ def markers_markdown() -> str:
         [name for name in by_category if name not in MARKER_ORDER]
     for category in order:
         lines += [f"## {category[:1].upper()}{category[1:]}", "",
-                  "| Marcador | Qué hace | Dónde va | Después de `:` o `\\|` | Modo |", "|---|---|---|---|---|"]
+                  "| Marcador | Qué hace | Dónde va | Después de `:` o `\\|` |", "|---|---|---|---|"]
         lines += [_marker_row(spec) for spec in by_category[category]]
         lines.append("")
     hidden = [spec for spec in CATALOG if spec.hidden]

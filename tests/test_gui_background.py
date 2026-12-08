@@ -121,7 +121,7 @@ def test_page_item_change_recompiles_into_the_custom_output(tmp_path, app):
     pump(app, lambda: not app._busy)
     assert app._last_result.valid, app.result.get("1.0", "end")
     assert app._last_process.parent == tmp_path / "custom"
-    assert '"item":"P94_DNI"' in app._last_process.read_text(encoding="utf-8")
+    assert ":P94_DNI" in app._last_process.read_text(encoding="utf-8")
     assert "Compilación automática correcta" in app.result.get("1.0", "end")
 
 

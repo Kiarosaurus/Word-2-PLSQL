@@ -1039,20 +1039,6 @@ def _marked(text: str) -> str:
     return out.replace(_OPEN, '<span class="v">').replace(_CLOSE, "</span>")
 
 
-def _simple(definition: dict[str, Any], mode: str) -> str:
-    """Modo tabla (APEX_DATA_EXPORT): título, columnas y filas de ejemplo; APEX decide el corte de hojas."""
-
-    columns = definition.get("columns", [])
-    sample = Sample("MAIN", mode, {"normal": 8, "estres": 60, "extremo": 200}[mode])
-    head = "".join(f"<th>{html.escape(str(col.get('heading', col.get('name', ''))))}</th>" for col in columns)
-    body = "".join('<tr data-role="detail">' + "".join(
-        f"<td>{html.escape(_format(sample.value(row, col.get('name', '')), None))}</td>" for col in columns) + "</tr>"
-        for row in range(sample.rows))
-    title = html.escape(str(definition.get("report", {}).get("title_value") or definition.get("report", {}).get("title", "")))
-    return (f'<div class="simple"><h1 class="simple-title">{title}</h1><table class="simple"><tbody>'
-            f'<tr data-role="head">{head}</tr>{body}</tbody></table></div>')
-
-
 def render(definition: dict[str, Any], mode: str = "normal", *, title: str = "") -> str:
     """HTML completo de la vista previa (sin recursos externos)."""
 
@@ -1060,13 +1046,8 @@ def render(definition: dict[str, Any], mode: str = "normal", *, title: str = "")
         raise ValueError(f"Modo de vista previa desconocido: {mode}")
     label = {"normal": "Datos normales", "estres": "Estrés: textos largos, números enormes, muchas filas",
              "extremo": "Extremo: 200 filas, palabras sin espacios, máximos dígitos, grupos de una fila"}[mode]
-    layout = definition.get("layout")
-    if not layout:
-        return (_PAGE.replace("__TITLE__", html.escape(title or "Vista previa")).replace("__MODE__", html.escape(label))
-                .replace("__SUMMARY__", "Modo tabla: APEX_DATA_EXPORT arma las hojas; aquí se ven las columnas y filas.")
-                .replace("__NOTE__", "").replace("__ERRORS__", "").replace("__MARGINS__", "")
-                .replace("__WIDTH__", "297")
-                .replace("__SHEETS__", _simple(definition, mode)))
+    if not definition.get("layout"):
+        raise ValueError("La definición no tiene layout: compile el proyecto para ver la vista previa.")
     engine = _Engine(definition, mode)
     try:
         result = engine.render()
@@ -1147,9 +1128,6 @@ _PAGE = """<!doctype html>
   body.marks .v { background: rgba(36, 80, 143, .14); }
   .overflow { border-top: 2px solid #b3261e; }
   .image { border: 1px dashed #8a8f96; color: #6b7076; font: 7pt Arial; padding: 1mm; overflow: hidden; }
-  .simple { background: #fff; margin: 0 auto; padding: 10mm; width: 277mm; font: 9pt Arial, sans-serif; }
-  .simple table { border-collapse: collapse; width: 100%; }
-  .simple th, .simple td { border: 1px solid #ccc; padding: 1mm 2mm; text-align: left; }
 </style></head>
 <body>
 <div class="bar"><b>__MODE__</b><span id="summary">__SUMMARY__</span>

@@ -18,7 +18,7 @@ from docx.shared import Mm
 from corporate_report_compiler.compiler import compile_project, validate_project
 from corporate_report_compiler.diagnostics import Diagnostics
 from corporate_report_compiler.layout_compiler import _layout_sql_json
-from corporate_report_compiler.layout_reader import is_layout_docx, read_layout_template
+from corporate_report_compiler.layout_reader import read_layout_template
 from corporate_report_compiler.reports_model import load_reports_model
 from corporate_report_compiler.workspace import import_docx, workspace_outputs
 
@@ -34,7 +34,7 @@ _spec.loader.exec_module(tool)
 def save(document: Document, path: Path) -> Path:
     raw = path.with_suffix(".raw.docx")
     document.save(raw)
-    tool._sample._normalize_docx_archive(raw, path)
+    tool._normalize_docx_archive(raw, path)
     raw.unlink()
     return path
 
@@ -86,7 +86,6 @@ class LayoutReaderTests(unittest.TestCase):
         diagnostics = Diagnostics(strict=True)
         template = read_layout_template(DEMO / "estado_cuenta.docx", diagnostics)
         self.assertIsNotNone(template, diagnostics.to_dict())
-        self.assertTrue(is_layout_docx(DEMO / "estado_cuenta.docx"))
         self.assertEqual(template.data_tables, ["CAJA", "CUOTAS", "TRANSFERENCIAS", "ATRASOS"])
         self.assertEqual({"SISTEMA", "MODULO", "CODIGO"}, template.fields)
         layout = template.layout
@@ -251,9 +250,6 @@ class LayoutReaderTests(unittest.TestCase):
             self.assertIn("-- comentable. Valor default: '5'", process)
             self.assertIn("p_mes => :P66_MES,", process)
             self.assertIn("-- comentable. Valor default: '01'", process)
-
-    def test_simple_templates_are_not_layout(self) -> None:
-        self.assertFalse(is_layout_docx(ROOT / "templates" / "entidades_portrait.docx"))
 
     def test_word_group_marker_repeats_static_row_without_printing_marker(self) -> None:
         document = base_document()
@@ -1193,7 +1189,6 @@ class LayoutReaderTests(unittest.TestCase):
         data_table(document, ["{{COLUMN:}}", "{{COLUMN:}}"], ["", "{{SUM:}}"])
         path = save(document, self.root / "ia.docx")
 
-        self.assertTrue(is_layout_docx(path))        # varias tablas: modo layout aunque falten nombres
         diagnostics = Diagnostics(strict=True)
         self.assertIsNone(read_layout_template(path, diagnostics))
         pending = [item for item in diagnostics.items if item.code == "LAYOUT-TOKEN-008"]
@@ -1360,7 +1355,6 @@ class LayoutProjectTests(unittest.TestCase):
 
         imported = import_docx(source, projects_root=self.copy.parent / "tickets", page="5")
         self.assertTrue(imported.written, imported.diagnostics.to_dict())
-        self.assertTrue(imported.layout)
         project = imported.paths.project
         raw = json.loads(project.read_text(encoding="utf-8"))
         self.assertEqual(raw["queries"], {})
@@ -1384,7 +1378,6 @@ class LayoutProjectTests(unittest.TestCase):
         source = save(document, self.copy.parent / "celda.docx")
         imported = import_docx(source, projects_root=self.copy.parent / "tickets", page="5")
         self.assertTrue(imported.written, imported.diagnostics.to_dict())
-        self.assertTrue(imported.layout)
         self.assertEqual(json.loads(imported.paths.project.read_text(encoding="utf-8"))["parameters"][0]["item"],
                          "P5_TICKET")
 

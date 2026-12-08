@@ -26,7 +26,7 @@ def projects():
 
 def test_corpus_validation_compilation_and_preview(tmp_path):
     found = projects()
-    assert len(found) >= 2
+    assert found
     for project in found:
         name = project.parent.parent.name
         checked = validate_project(project, strict=False)

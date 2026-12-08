@@ -17,7 +17,7 @@ Si el proyecto no cambió desde la última versión, no se crea otra: la última
 actualiza (por ejemplo, queda marcada como válida). Se conservan las 3 más
 recientes, pero nunca se borra la última válida.
 
-Los archivos generados (layout.json, validation.json, template.json, apex_process.sql
+Los archivos generados (layout.json, validation.json, apex_process.sql
 y el package) se guardan con la versión, pero no cuentan para decidir si el
 proyecto cambió: se rehacen al compilar.
 
@@ -51,7 +51,7 @@ FILES_DIRNAME = "archivos"
 METADATA_NAME = "version.json"
 MAX_VERSIONS = 3
 BASE_ID = "base"                           # .versiones/base: el SQL migrado, intacto
-GENERATED_NAMES = {"layout.json", "validation.json", "template.json"}
+GENERATED_NAMES = {"layout.json", "validation.json"}
 TEXT_SUFFIXES = {".sql", ".json", ".txt", ".xml", ".md", ".csv"}
 
 

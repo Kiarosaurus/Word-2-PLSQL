@@ -195,7 +195,7 @@ class AliasAndPaletteCatalogTests(unittest.TestCase):
         self.assertEqual(rewrite("{{GROUP_END_BREAKS:Q.A}}"), "{{GROUP_END_BREAKS:Q.A}}")
 
     def test_catalog_says_where_each_marker_goes_and_what_follows_the_bar(self) -> None:
-        catalog = {spec["kind"]: spec for spec in markers.catalog("layout")}
+        catalog = {spec["kind"]: spec for spec in markers.catalog()}
         self.assertTrue(catalog["KEEP_BOTTOM"]["hidden"])
         self.assertIn("detalle", catalog["COLUMN"]["zone_text"])
         self.assertIn("rótulo", catalog["LABEL"]["argument_help"])

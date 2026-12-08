@@ -56,7 +56,7 @@ class RegistryTests(unittest.TestCase):
         self.assertIn("SQL-REV-010", [info.code for info in search("columna que la consulta")])
 
     def test_family_action_is_the_default(self) -> None:
-        self.assertEqual(default_action("PROJECT-071"), CODES["PROJECT-071"].family.action)
+        self.assertEqual(default_action("PROJECT-004"), CODES["PROJECT-004"].family.action)
 
 
 class DefaultSuggestionTests(unittest.TestCase):

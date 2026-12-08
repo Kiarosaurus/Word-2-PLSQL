@@ -46,9 +46,8 @@ class CatalogPatternTests(unittest.TestCase):
     def test_general_pattern_is_unchanged(self) -> None:
         self.assertEqual(MARKER_PATTERN.pattern, HISTORICAL_MARKER)
 
-    def test_empty_marker_and_builtins_are_unchanged(self) -> None:
+    def test_empty_marker_is_unchanged(self) -> None:
         self.assertEqual(markers.EMPTY_MARKER_PATTERN.pattern, r"^\s*(AUTO|FIELD|COLUMN|SUM|AVG|COUNT)\s*:\s*(\|.*)?$")
-        self.assertEqual(markers.SIMPLE_BUILTINS, {"REPORT_TITLE", "APP_USER", "GENERATED_AT"})
 
     def test_derived_patterns_accept_exactly_the_same_text(self) -> None:
         kinds = [spec.kind for spec in CATALOG] + ["GROUP_END_N1", "GROUP_END_N12", "GROUP_END_N0", "GROUPX",
@@ -116,9 +115,7 @@ class CatalogTests(unittest.TestCase):
                 format_marker(*args)
 
     def test_catalog_for_interface(self) -> None:
-        layout = {item["kind"] for item in catalog("layout")}
-        simple = {item["kind"] for item in catalog("simple")}
-        self.assertEqual(simple, {"REPORT_TITLE", "APP_USER", "GENERATED_AT", "FIELD", "COLUMN"})
+        layout = {item["kind"] for item in catalog()}
         self.assertLessEqual({"COLUMN", "SUM", "GROUP", "KEEP", "SHOW_IF", "COLUMNS"}, layout)
         keep = next(item for item in catalog() if item["kind"] == "KEEP")
         self.assertEqual(keep["pair"], "KEEP_END")

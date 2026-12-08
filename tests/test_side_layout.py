@@ -15,7 +15,7 @@ from docx.shared import Mm, Pt
 
 from corporate_report_compiler.compiler import compile_project, validate_project
 from corporate_report_compiler.diagnostics import Diagnostics
-from corporate_report_compiler.layout_reader import is_layout_docx, read_layout_template
+from corporate_report_compiler.layout_reader import read_layout_template
 from corporate_report_compiler.studio import preview_project
 from corporate_report_compiler.workspace import import_docx
 from tests.test_layout import base_document, save, tool
@@ -195,8 +195,9 @@ def test_single_static_side_table_is_detected_as_layout(tmp_path):
     doc.add_paragraph("{{COLUMNS:70,70|5}}")
     table(doc, "A", 1)
     doc.add_paragraph("{{COLUMNS_END}}")
-    path = save(doc, tmp_path / "one.docx")
-    assert is_layout_docx(path)
+    template, diagnostics = read(doc, tmp_path)
+    assert template is not None and not diagnostics.has_errors, diagnostics.to_dict()
+    assert any("side" in block for block in template.layout["body"])
 
 
 def test_preview_includes_lateral_columns_and_dependencies(tmp_path):
@@ -339,7 +340,6 @@ def test_word_equal_columns_default_gap_and_single_table_detection(tmp_path):
     page = template.layout["page"]
     expected = (page["w"] - page["ml"] - page["mr"] - 12.7) / 2
     assert template.layout["body"][0]["side"]["width"] == pytest.approx(expected, abs=.02)
-    assert is_layout_docx(tmp_path / "side.docx")
 
 
 @pytest.mark.parametrize("case", ["missing_table", "mismatched_lane", "extra_break", "break_in_table", "break_with_text",
@@ -419,7 +419,7 @@ def test_native_column_data_marker_review_retains_original_paragraph_index(tmp_p
 def test_native_word_import_keeps_sections_and_compiles_as_layout(tmp_path):
     source = save(native_example(), tmp_path / "native.docx")
     imported = import_docx(source, projects_root=tmp_path / "projects", page="42")
-    assert imported.layout, imported.diagnostics.to_dict()
+    assert imported.written, imported.diagnostics.to_dict()
     assert not imported.diagnostics.has_errors, imported.diagnostics.to_dict()
     assert len(Document(imported.paths.docx).sections) == 3
     compiled = compile_project(imported.paths.project, tmp_path / "compiled", strict=False)

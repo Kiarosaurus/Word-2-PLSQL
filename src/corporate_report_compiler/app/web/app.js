@@ -164,7 +164,6 @@ function projectItem(item) {
   return el("button", { class: "project-item", title: item.id, onclick: () => run(() => openProject(item.id)) },
     el("span", { class: `dot ${item.state}` }),
     el("span", { class: "name" }, ...projectTitle(item)),
-    el("span", { class: "kind" }, item.mode === "layout" ? "PDF" : "Tabla"),
     el("span", { class: "state" }, sentence(item.state_text) + "." + (item.modified ? ` Modificado el ${item.modified}.` : "")
       + (item.has_word ? "" : " Falta el Word.")),
     item.page_mismatch ? el("span", { class: "state mismatch" }, item.page_mismatch) : null);
@@ -187,12 +186,11 @@ function renderSheet(page) {
   const mark = $("p-sheet");
   const paper = mark.querySelector(".paper");
   paper.replaceChildren();
-  const layout = state.project && state.project.mode === "layout";
   if (!page) {
     mark.classList.add("empty");
     paper.style.width = "20px";
     paper.style.height = "26px";
-    $("p-mode").textContent = layout ? "PDF (layout)" : "Tabla (APEX_DATA_EXPORT)";
+    $("p-mode").textContent = "PDF";
     mark.title = "";
     return;
   }
@@ -733,9 +731,6 @@ function renderMarkers() {
   const box = $("mk-list");
   box.replaceChildren();
   if (!state.markers) return;
-  if (state.markers.stale) {
-    box.append(el("p", { class: "hint" }, "El proyecto tiene errores: las columnas son de la última validación correcta, si la hay."));
-  }
   const byCategory = new Map();
   for (const spec of state.markers.catalog) {
     if (!byCategory.has(spec.category)) byCategory.set(spec.category, []);
@@ -744,9 +739,7 @@ function renderMarkers() {
   const order = [...byCategory.keys()].sort((a, b) => (MARKER_ORDER.indexOf(a) + 99) % 99 - (MARKER_ORDER.indexOf(b) + 99) % 99);
   for (const category of order) {
     box.append(el("div", { class: "mk-category" }, sentence(category)));
-    if (state.markers.mode === "layout") {
-      for (const help of MARKER_HELP[category] || []) box.append(help());
-    }
+    for (const help of MARKER_HELP[category] || []) box.append(help());
     for (const spec of byCategory.get(category)) {
       const shown = markerPreview(spec);
       const notes = [spec.zone_text, spec.argument_help].filter(Boolean).join(" ");

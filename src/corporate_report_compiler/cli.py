@@ -10,9 +10,9 @@ import traceback
 from typing import Iterator, Sequence
 
 from . import __version__
-from .apex_guide import PAGE_PLACEHOLDER
 from .compiler import CompilationResult, compile_project, validate_project
 from .workspace import (
+    PAGE_PLACEHOLDER,
     find_project_file,
     format_import,
     format_size,
@@ -286,9 +286,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     markers_command = _command(
         commands, "marcadores", "Muestra el catálogo de marcadores: qué hace cada uno, dónde va y qué va después de |.",
-        "  apex-report-compiler marcadores\n  apex-report-compiler marcadores --modo simple --json")
-    markers_command.add_argument("--modo", choices=("layout", "simple"), default="layout",
-                                 help="Marcadores del modo layout (predeterminado) o del modo simple.")
+        "  apex-report-compiler marcadores\n  apex-report-compiler marcadores --json")
     markers_command.add_argument("--json", action="store_true", help=JSON_HELP)
     _add_debug(markers_command)
 
@@ -1146,7 +1144,7 @@ def _markers(arguments: argparse.Namespace, out: Output) -> int:
     from .markers import catalog
     from .reference_docs import MARKER_ORDER
 
-    specs = catalog(arguments.modo)
+    specs = catalog()
     shown = [spec for spec in specs if not spec["hidden"]]
     order = {name: index for index, name in enumerate(MARKER_ORDER)}
     category = None
@@ -1158,7 +1156,7 @@ def _markers(arguments: argparse.Namespace, out: Output) -> int:
         for note in (spec["zone_text"], spec["argument_help"]):
             if note:
                 out.info(f"      {note}")
-    return out.emit(EXIT_OK, {"mode": arguments.modo, "markers": specs})
+    return out.emit(EXIT_OK, {"markers": specs})
 
 
 def _diagnostic(arguments: argparse.Namespace, out: Output) -> int:

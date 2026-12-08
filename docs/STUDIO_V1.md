@@ -2,9 +2,9 @@
 
 ## Estado comprobado
 
-El proyecto mantiene dos contratos de compilación. El modo simple acepta un Word tabular y una consulta y emite configuración para `APEX_DATA_EXPORT`. El modo layout compila párrafos, tablas, marcadores `FIELD`, `COLUMN`, `SUM`, `GROUP`, encabezados y pies a `layout.json` y un paquete PL/SQL que llama a `RPT_LAYOUT` y `RPT_PDF`. La lectura de Oracle Reports usa `rwconverter` para convertir un RDF binario a XML. El modelo existente lee consultas, columnas, grupos, enlaces, parámetros, fórmulas y resúmenes; la conversión de fórmulas PL/SQL puede producir funciones que devuelven `NULL` con un diagnóstico.
+El proyecto tiene un contrato de compilación: el compilador párrafos, tablas, marcadores `FIELD`, `COLUMN`, `SUM`, `GROUP`, encabezados y pies a `layout.json` y un paquete PL/SQL que llama a `RPT_LAYOUT` y `RPT_PDF`. La lectura de Oracle Reports usa `rwconverter` para convertir un RDF binario a XML. El modelo existente lee consultas, columnas, grupos, enlaces, parámetros, fórmulas y resúmenes; la conversión de fórmulas PL/SQL puede producir funciones que devuelven `NULL` con un diagnóstico.
 
-El corpus bajo `proyectos` contiene ocho proyectos: `demo/entidades` (simple), `demo/estado_cuenta`, `FCR108_B`, `FCR118_E`, `PFR201_3`, `PSR308W_1I`, `PSR308Y` y `RPC004`. Seis conservan el XML de Reports. La carpeta externa `D:\CHAMBERCITO\Migración`, proporcionada después del primer inventario, contiene seis RDF y nueve PDF de despliegue u originales. Las pruebas detectan esas referencias de forma opcional y nunca las modifican.
+El corpus bajo `proyectos` contiene siete proyectos: `demo/estado_cuenta`, `FCR108_B`, `FCR118_E`, `PFR201_3`, `PSR308W_1I`, `PSR308Y` y `RPC004`. Seis conservan el XML de Reports. La carpeta externa `D:\CHAMBERCITO\Migración`, proporcionada después del primer inventario, contiene seis RDF y nueve PDF de despliegue u originales. Las pruebas detectan esas referencias de forma opcional y nunca las modifican.
 
 ## Arquitectura elegida
 

@@ -14,11 +14,12 @@ Uso::
 
 from __future__ import annotations
 
-import importlib.util
+from datetime import UTC, datetime
 from pathlib import Path
 import shutil
-import sys
 import tempfile
+from xml.etree import ElementTree as ET
+import zipfile
 
 from docx import Document
 from docx.enum.section import WD_ORIENT
@@ -34,10 +35,56 @@ FONT = "Arial"
 MONEY = "FM999G999G990D00"
 BLACK, WHITE, GREY, BAND, LIGHT = "000000", "FFFFFF", "D9D9D9", "BFBFBF", "D9D9D9"
 
-_spec = importlib.util.spec_from_file_location("sample_templates", ROOT / "tools" / "generate_sample_templates.py")
-_sample = importlib.util.module_from_spec(_spec)
-sys.modules[_spec.name] = _sample
-_spec.loader.exec_module(_sample)
+# Metadatos fijos: la plantilla se regenera idéntica byte a byte.
+FIXED_TIMESTAMP = datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
+ZIP_TIMESTAMP = (2026, 1, 1, 0, 0, 0)
+REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+CT_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
+
+
+def _normalize_docx_archive(source: Path, destination: Path) -> None:
+    """Reescribe el ZIP de Word con orden, timestamps y partes permitidas.
+
+    La plantilla base distribuida con ``python-docx`` incluye una parte
+    ``customXml`` de bibliografía aunque el documento no la utilice. El
+    compilador aplica una política de rechazo estricto a ``customXml``; por
+    eso el generador elimina esa parte y sus referencias antes de publicar la
+    plantilla de ejemplo.
+    """
+
+    def sanitized_part(name: str, data: bytes) -> bytes:
+        if name == "word/_rels/document.xml.rels":
+            root = ET.fromstring(data)
+            for relationship in list(root):
+                if relationship.attrib.get("Type", "").endswith("/customXml"):
+                    root.remove(relationship)
+            ET.register_namespace("", REL_NS)
+            return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+        if name == "[Content_Types].xml":
+            root = ET.fromstring(data)
+            for child in list(root):
+                if child.attrib.get("PartName", "").startswith("/customXml/"):
+                    root.remove(child)
+            ET.register_namespace("", CT_NS)
+            return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+        return data
+
+    with zipfile.ZipFile(source, "r") as input_zip, zipfile.ZipFile(
+        destination,
+        "w",
+        compression=zipfile.ZIP_DEFLATED,
+        compresslevel=9,
+    ) as output_zip:
+        for name in sorted(input_zip.namelist()):
+            if name.casefold().startswith("customxml/"):
+                continue
+            source_info = input_zip.getinfo(name)
+            info = zipfile.ZipInfo(name, ZIP_TIMESTAMP)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.create_system = 0
+            info.external_attr = source_info.external_attr
+            info.flag_bits = source_info.flag_bits & ~0x08
+            output_zip.writestr(info, sanitized_part(name, input_zip.read(name)))
 
 
 # ---------------------------------------------------------------- utilidades
@@ -383,8 +430,8 @@ def build() -> Document:
     properties = document.core_properties
     properties.title = "Estado de cuenta del alumno (ejemplo ficticio del modo layout)"
     properties.author = "Área de Informática"
-    properties.created = _sample.FIXED_TIMESTAMP
-    properties.modified = _sample.FIXED_TIMESTAMP
+    properties.created = FIXED_TIMESTAMP
+    properties.modified = FIXED_TIMESTAMP
     return document
 
 
@@ -394,7 +441,7 @@ def main() -> int:
         raw = Path(directory) / "raw.docx"
         clean = Path(directory) / "clean.docx"
         build().save(raw)
-        _sample._normalize_docx_archive(raw, clean)       # quita customXml de python-docx
+        _normalize_docx_archive(raw, clean)       # quita customXml de python-docx
         shutil.copyfile(clean, OUTPUT)
         shutil.copyfile(clean, ROOT / "templates" / "estado_cuenta_layout.docx")   # referencia del modo layout
     print(OUTPUT)

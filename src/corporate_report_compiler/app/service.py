@@ -18,11 +18,11 @@ import re
 import time
 from typing import Any, Callable
 
-from ..apex_guide import PAGE_PLACEHOLDER, process_code
+from ..apex_guide import process_code
 from ..compiler import CompilationResult, compile_project, validate_project
 from ..diagnostics import Diagnostics
 from ..layout_compiler import is_layout_project
-from ..project import locate_project_inputs
+from ..project import project_template
 from ..preview import MODES as PREVIEW_MODES, render as render_preview
 from ..project_names import ProjectNameError, find_folder, page_part, parse_folder, rename_folder
 from ..markers import catalog as marker_catalog, format_marker, spec_for, zone_text
@@ -36,7 +36,8 @@ from ..versions import (
     is_generated, restore_version, save_version, text_diff, user_sql_files,
 )
 from ..workspace import (
-    current_page, default_projects_root, ensure_migration_base, existing_page, files_to_replace, format_import,
+    PAGE_PLACEHOLDER, current_page, default_projects_root, ensure_migration_base, existing_page, files_to_replace,
+    format_import,
     import_docx, name_project_folder, project_folder_name, workspace_outputs, WorkspacePaths,
 )
 
@@ -84,8 +85,7 @@ def _skipped(relative: Path) -> bool:
 def project_docx(report: Path) -> Path | None:
     """El Word del proyecto, según su .report.json (con las mismas reglas de ruta del compilador)."""
 
-    _raw, template, _query = locate_project_inputs(report, Diagnostics())
-    return template
+    return project_template(report, Diagnostics())
 
 
 def find_projects(root: Path) -> list[ProjectRef]:
@@ -193,7 +193,6 @@ class Workbench:
             projects.append({
                 "id": project.id, "name": project.name, "group": str(Path(project.id).parent.as_posix()),
                 **naming, "page_mismatch": mismatch,
-                "mode": "layout" if is_layout_project(project.report) else "simple",
                 "state": state, "state_text": text, "modified": _stamp(modified),
                 "modified_ts": modified or 0, "has_word": project.docx is not None and project.docx.exists(),
             })
@@ -222,7 +221,6 @@ class Workbench:
         return {
             "id": project.id, "name": project.name, "folder": str(project.folder), **project.naming(),
             "items_page": page_part(current_page(project.report)),
-            "mode": "layout" if is_layout_project(project.report) else "simple",
             "docx": str(project.docx) if project.docx else None,
             "docx_name": project.docx.name if project.docx else None,
             "sql": [self._sql_entry(project, path) for path in editable_sql(project)],
@@ -717,7 +715,7 @@ class Workbench:
 
             raise ServiceError(f"No se pudo leer el proyecto. {explain_error(exc, project.report)}") from exc
         if not str(raw.get("schema", "")).startswith("corporate-layout-project"):
-            raise ServiceError("Solo los reportes en modo layout (PDF) eligen cómo se entrega el PDF.")
+            raise ServiceError("El proyecto es del antiguo modo simple, ya retirado: vuelva a cargar su Word.")
         if (raw.get("disposition") or "attachment") == value:
             return {"disposition": value, "version": None}
         version = save_version(project.folder, "antes de cambiar cómo se entrega el PDF")
@@ -751,7 +749,7 @@ class Workbench:
         return steps
 
     def open_sql_folder(self, which: str, opener: Callable[[str], Any] | None = None) -> None:
-        """Abre la carpeta del motor (sql/modo_layout o sql/modo_simple) o la del proyecto."""
+        """Abre la carpeta del motor (sql/modo_layout) o la del proyecto."""
 
         from ..apex_guide import SQL_ROOT
 
@@ -759,8 +757,7 @@ class Workbench:
         if which == "project":
             folder = project.folder
         elif which == "engine":
-            result = validate_project(project.report, strict=True, check_sql=False)
-            folder = SQL_ROOT / ("modo_layout" if result.kind == "layout" else "modo_simple")
+            folder = SQL_ROOT / "modo_layout"
         else:
             raise ServiceError(f"Carpeta desconocida: {which}.")
         if not folder.is_dir():
@@ -906,27 +903,24 @@ class Workbench:
         return self._in_word(lambda: self._word().dock(docx, panel_hwnd, wait))
 
     def marker_palette(self) -> dict[str, Any]:
-        """Los marcadores del modo del proyecto y las columnas de cada consulta (de la última validación)."""
+        """Los marcadores y las columnas de cada consulta."""
 
         project = self._require()
-        mode = "layout" if is_layout_project(project.report) else "simple"
         if self._definition is None:
             self.validate(project)
         # Los sinónimos viejos (KEEP_BOTTOM) se aceptan pero no se ofrecen; AUTO solo sirve con el modelo de Reports.
         model = _has_reports_model(project.report)
         # Las variantes de GROUP_END se arman en su ventana («Ver más»), no se listan una por una.
-        catalog = [spec for spec in marker_catalog(mode)
+        catalog = [spec for spec in marker_catalog()
                    if not spec.get("hidden") and (spec["kind"] != "AUTO" or model)
                    and spec["kind"] not in _FOLDED]
         for spec in catalog:
             spec["insert_pair"] = _pairable(spec)
-            if spec["kind"] in _POPUPS and mode == "layout":
+            if spec["kind"] in _POPUPS:
                 spec["popup"] = _POPUPS[spec["kind"]]
         # Lo que abre va antes de lo que cierra (GROUP … GROUP_END, KEEP … KEEP_END).
         catalog.sort(key=lambda spec: _PALETTE_RANK.get(spec["kind"], len(_PALETTE_RANK)))
-        return {"project": project.id, "mode": mode, "catalog": catalog,
-                "queries": self._query_columns(),
-                "stale": self._definition is None and mode != "layout"}
+        return {"project": project.id, "catalog": catalog, "queries": self._query_columns()}
 
     def group_end_options(self) -> dict[str, Any]:
         """Grupos y cierres que ya están en las tablas del Word guardado, con los cierres que les corresponden."""
@@ -1020,8 +1014,8 @@ class Workbench:
         return self._in_word(lambda: self._word().insert_text(docx, text))
 
     def _query_columns(self) -> dict[str, list[str]]:
-        """Las columnas de cada consulta. En el modo layout se leen de los .sql tal como están en disco
-        (aunque el proyecto tenga errores mientras se editan); en el modo simple, de la última validación."""
+        """Las columnas de cada consulta, leídas de los .sql tal como están en disco
+        (aunque el proyecto tenga errores mientras se editan)."""
 
         from ..sql_review import analyze_select
         from ..studio import _sql_columns
@@ -1032,20 +1026,18 @@ class Workbench:
             return list(dict.fromkeys(str(column).upper() for column in columns))
 
         project = self.current
-        if project is not None and is_layout_project(project.report):
-            from ..project import read_sql
+        if project is None:
+            return {}
+        from ..project import read_sql
 
-            queries: dict[str, list[str]] = {}
-            for name, path in self._query_files(project).items():
-                try:
-                    sql, _binds = read_sql(path, Diagnostics(strict=False))
-                except Exception:                      # un SQL a medio escribir no debe romper la paleta
-                    sql = ""
-                queries[name] = columns_of(sql)
-            return queries
-        definition = self._definition or {}
-        return {str(name).upper(): columns_of(str((query or {}).get("sql") or ""))
-                for name, query in (definition.get("queries") or {}).items()}
+        queries: dict[str, list[str]] = {}
+        for name, path in self._query_files(project).items():
+            try:
+                sql, _binds = read_sql(path, Diagnostics(strict=False))
+            except Exception:                          # un SQL a medio escribir no debe romper la paleta
+                sql = ""
+            queries[name] = columns_of(sql)
+        return queries
 
     @staticmethod
     def _query_files(project: ProjectRef) -> dict[str, Path]:

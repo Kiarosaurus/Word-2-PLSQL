@@ -5,11 +5,12 @@ Cada plantilla Word tiene una carpeta con su mismo nombre::
     proyectos/
       <nombre>/
         <nombre>.docx          plantilla (copia del DOCX cargado)
-        apex_process.sql       lo único que se pega en APEX
+        apex_process.sql       proceso que se pega en APEX
+        rpt_<nombre>.sql       package del reporte (se instala en el parsing schema)
         generado/
-          <nombre>.sql         consulta fuente (se incrusta en apex_process.sql)
-          <nombre>.report.json proyecto: binds, campos, anchos, estilos
-          template.json        definición compilada
+          <nombre>.report.json proyecto: parámetros, consultas, constantes
+          q_<consulta>.sql     una consulta por archivo
+          layout.json          definición compilada
           validation.json      diagnósticos de la compilación
 
 Cargar de nuevo un DOCX con el mismo nombre solo reemplaza esos archivos; cada
@@ -26,11 +27,9 @@ from pathlib import Path
 import re
 import shutil
 
-from .apex_guide import PAGE_PLACEHOLDER, ProjectSkeleton, _table, build_skeleton
 from .diagnostics import Diagnostics
 from .messages import explain_oserror
-from .docx_reader import read_template
-from .layout_reader import is_layout_docx, read_layout_template
+from .layout_reader import read_layout_template
 from .reports_convert import CODE_DIR as REPORTS_CODE_DIR, plan_conversion, with_break_order
 from .reports_model import LEGACY_TEMP_PREFIX, TEMP_DIR, discard_conversion, load_reports_model, reports_xml
 from .project import GENERATED_DIRNAME
@@ -42,7 +41,7 @@ from .versions import (
 
 PROJECTS_DIRNAME = "proyectos"
 PROCESS_NAME = "apex_process.sql"
-GENERATED_ARTIFACTS = ("template.json", "validation.json")
+PAGE_PLACEHOLDER = "XX"                 # página APEX aún sin elegir: los Page Items quedan PXX_<nombre>
 
 
 def _io_message(exc: BaseException) -> str:
@@ -91,7 +90,7 @@ def is_workspace_project(project_path: Path) -> bool:
 
 
 def workspace_outputs(project_path: Path) -> tuple[Path, Path] | None:
-    """(carpeta de template.json/validation.json, carpeta de apex_process.sql)."""
+    """(carpeta de layout.json/validation.json, carpeta de apex_process.sql y del package)."""
 
     path = Path(project_path)
     if not is_workspace_project(path):
@@ -108,7 +107,7 @@ def page_placeholder_locations(project_dir: Path) -> list[tuple[Path, int, list[
     """(archivo, línea, items) de cada Page Item P{XX}_ que falta numerar en la carpeta del proyecto.
 
     Se omiten las copias .bak, las versiones guardadas (.versiones) y los archivos
-    generados (template.json, layout.json, validation.json): Compilar los rehace desde
+    generados (layout.json, validation.json): Compilar los rehace desde
     el .report.json.
     """
 
@@ -116,7 +115,7 @@ def page_placeholder_locations(project_dir: Path) -> list[tuple[Path, int, list[
     folder = Path(project_dir)
     if not folder.is_dir():
         return found
-    skip = {*GENERATED_ARTIFACTS, "layout.json"}
+    skip = {"layout.json", "validation.json"}
     for path in sorted(folder.rglob("*")):
         if not path.is_file() or path.suffix.lower() not in SCANNED_SUFFIXES or path.name in skip \
                 or VERSIONS_DIRNAME in path.relative_to(folder).parts:
@@ -133,7 +132,8 @@ def page_placeholder_locations(project_dir: Path) -> list[tuple[Path, int, list[
 
 
 def existing_page(docx_path: Path, projects_root: Path | None = None) -> str | None:
-    """Página APEX que ya usa el proyecto de este DOCX (la más frecuente en sus Page Items), o None."""
+    """Página APEX que ya usa el proyecto de este DOCX (la más frecuente en sus Page Items o, sin ellos,
+    la del nombre de su carpeta), o None."""
 
     source = Path(docx_path).resolve()
     project = WorkspacePaths.for_name((projects_root or default_projects_root()).resolve(), source.stem).project
@@ -142,7 +142,10 @@ def existing_page(docx_path: Path, projects_root: Path | None = None) -> str | N
     except OSError:
         return None
     pages = [page for page in PAGE_ITEM.findall(text) if page != "0"]
-    return max(sorted(set(pages)), key=pages.count) if pages else None
+    if pages:
+        return max(sorted(set(pages)), key=pages.count)
+    parsed = parse_folder(project.parent.parent.name, source.stem)      # sin Page Items: la del nombre
+    return parsed.page if parsed else None
 
 
 PAGE_NUMBER = re.compile(r"0|[1-9][0-9]{0,5}")
@@ -152,7 +155,7 @@ ITEM_PAGE = re.compile(rf"^P([0-9]+|{PAGE_PLACEHOLDER})_[A-Z0-9_$#]+$")
 @dataclass(frozen=True, slots=True)
 class PageItem:
     item: str          # nombre actual, en mayúsculas
-    use: str           # para qué sirve: ":CHQ (VARCHAR2)", "{{FIELD:UNIDAD}}", "formato PDF/XLSX"...
+    use: str           # para qué sirve: ":CHQ (VARCHAR2)"
     note: str | None = None  # valor ya configurado en el proyecto o valor inicial informativo del RDF
 
 
@@ -165,7 +168,7 @@ def _read_project(project_path: Path) -> dict | None:
 
 
 def page_items(project_path: Path, *, notes: bool = True) -> list[PageItem]:
-    """Page Items que declara un .report.json (parámetros, campos ITEM, formato y orientación).
+    """Page Items que declara un .report.json (sus parámetros).
 
     Con ``notes=False`` no se lee el Modelo de Datos de Reports (los valores iniciales informativos).
     """
@@ -186,24 +189,17 @@ def page_items(project_path: Path, *, notes: bool = True) -> list[PageItem]:
                 and str(config["initial"]).strip()
             }
     items: list[PageItem] = []
-    for key in ("parameters", "bindings"):
-        for entry in raw.get(key) or []:
-            if isinstance(entry, dict) and isinstance(entry.get("item"), str):
-                name = str(entry.get("name") or entry.get("bind") or "").upper()
-                kind = str(entry.get("type") or "VARCHAR2").upper()
-                if entry.get("default") is not None:
-                    note = f"Compilador: predeterminado {entry['default']}"
-                elif name in rdf_initials:
-                    note = f"RDF: inicial {rdf_initials[name]!r} (no se aplica si el item llega nulo)"
-                else:
-                    note = None
-                items.append(PageItem(entry["item"].upper(), f":{name} ({kind})", note))
-    for entry in raw.get("fields") or []:
+    for entry in raw.get("parameters") or []:
         if isinstance(entry, dict) and isinstance(entry.get("item"), str):
-            items.append(PageItem(entry["item"].upper(), f"{{{{FIELD:{entry.get('name')}}}}}"))
-    for key, use in (("format_item", "formato PDF/XLSX"), ("orientation_item", "orientación")):
-        if isinstance(raw.get(key), str):
-            items.append(PageItem(raw[key].upper(), use))
+            name = str(entry.get("name") or "").upper()
+            kind = str(entry.get("type") or "VARCHAR2").upper()
+            if entry.get("default") is not None:
+                note = f"Compilador: predeterminado {entry['default']}"
+            elif name in rdf_initials:
+                note = f"RDF: inicial {rdf_initials[name]!r} (no se aplica si el item llega nulo)"
+            else:
+                note = None
+            items.append(PageItem(entry["item"].upper(), f":{name} ({kind})", note))
     return items
 
 
@@ -219,15 +215,16 @@ def current_page(project_path: Path) -> str | None:
 def project_folder_name(folder: Path, code: str, page: str | None = None, description: str | None = None) -> str:
     """El nombre «P<página> - <código> - <descripción>» de la carpeta de un proyecto.
 
-    Sin ``page``, la de los Page Items del proyecto; sin ``description`` (None), la que ya tiene la carpeta.
+    Sin ``page``, la de los Page Items del proyecto (o, si no declara ninguno, la que ya tiene la
+    carpeta); sin ``description`` (None), la que ya tiene la carpeta.
     """
 
     folder = Path(folder)
+    parsed = parse_folder(folder.name, code)
     if description is None:
-        parsed = parse_folder(folder.name, code)
         description = parsed.description if parsed else ""
     if not page_part(page):
-        page = current_page(folder / GENERATED_DIRNAME / f"{code}.report.json")
+        page = current_page(folder / GENERATED_DIRNAME / f"{code}.report.json") or (parsed.page if parsed else None)
     return folder_name(code, page, description)
 
 
@@ -373,7 +370,6 @@ class WorkspacePaths:
     project_dir: Path
     generated_dir: Path
     docx: Path
-    sql: Path
     project: Path
 
     @classmethod
@@ -384,19 +380,7 @@ class WorkspacePaths:
             project_dir=project_dir,
             generated_dir=generated,
             docx=project_dir / f"{name}.docx",
-            sql=generated / f"{name}.sql",
             project=generated / f"{name}.report.json",
-        )
-
-    def managed_files(self) -> tuple[Path, ...]:
-        """Archivos que la carga reemplaza (antes se guarda una versión). Nada más se toca."""
-
-        return (
-            self.docx,
-            self.project_dir / PROCESS_NAME,
-            self.sql,
-            self.project,
-            *(self.generated_dir / name for name in GENERATED_ARTIFACTS),
         )
 
 
@@ -404,11 +388,9 @@ class WorkspacePaths:
 class ImportResult:
     diagnostics: Diagnostics
     paths: WorkspacePaths | None = None
-    skeleton: ProjectSkeleton | None = None
     written: tuple[Path, ...] = ()
     version: Version | None = None          # versión con el proyecto anterior a esta carga
     base: Version | None = None             # versión base del SQL migrado, si esta carga la creó
-    layout: bool = False
     notes: tuple[str, ...] = ()
     skipped: tuple[str, ...] = ()      # consultas del Modelo de Datos que no se copiaron, con el motivo
 
@@ -482,11 +464,9 @@ def files_to_replace(docx_path: Path, projects_root: Path | None = None, reports
 
     source = Path(docx_path).resolve()
     paths = WorkspacePaths.for_name((projects_root or default_projects_root()).resolve(), name or source.stem)
-    managed = paths.managed_files()
-    if reports is not None or is_layout_docx(source):
-        model, _xml = _reports_model(reports, Diagnostics(strict=True))
-        template = read_layout_template(source, Diagnostics(strict=True), model)
-        managed = _layout_managed(paths, _project_queries(template, model)[0] if template else set())
+    model, _xml = _reports_model(reports, Diagnostics(strict=True))
+    template = read_layout_template(source, Diagnostics(strict=True), model)
+    managed = _layout_managed(paths, _project_queries(template, model)[0] if template else set())
     return tuple(
         path
         for path in managed
@@ -820,7 +800,7 @@ def _import_layout_docx(source: Path, root: Path, *, replace: bool, page: str = 
         except VersionError as exc:
             diagnostics.warning("IO-012", f"No se guardó la versión base del SQL migrado: {exc}",
                                 location=str(paths.project_dir))
-    return ImportResult(diagnostics, paths=paths, written=tuple(written), version=version, base=base, layout=True,
+    return ImportResult(diagnostics, paths=paths, written=tuple(written), version=version, base=base,
                         notes=tuple(notes), skipped=tuple(skipped))
 
 
@@ -832,7 +812,7 @@ def migration_sql(project_path: Path) -> dict[str, str] | None:
     proyecto no se migró de Oracle Reports o su modelo o su Word no se pueden leer.
     """
 
-    from .project import locate_project_inputs
+    from .project import project_template
 
     project = Path(project_path)
     raw = _read_project(project)
@@ -841,7 +821,7 @@ def migration_sql(project_path: Path) -> dict[str, str] | None:
         return None
     diagnostics = Diagnostics(strict=True)
     model = load_reports_model(project.parent / xml_name, diagnostics)
-    _raw, template_path, _query = locate_project_inputs(project, Diagnostics(strict=True))
+    template_path = project_template(project, Diagnostics(strict=True))
     template = read_layout_template(template_path, diagnostics, model) if model and template_path else None
     if model is None or template is None:
         return None
@@ -892,135 +872,58 @@ def import_docx(
     resuelven con su Modelo de Datos y cada consulta se crea con su SQL real.
     """
 
-    diagnostics = Diagnostics(strict=True)
     source = Path(docx_path).expanduser().resolve()
     root = Path(projects_root or default_projects_root()).expanduser().resolve()
-    if reports is not None or is_layout_docx(source):
-        result = None
-        try:
-            result = _import_layout_docx(source, root, replace=replace, page=page,
-                                         reports=Path(reports) if reports is not None else None, name=name)
-            return result
-        finally:
-            # El XML ya quedó en generado/<nombre>.reports.xml: la conversión temporal sobra. Si hay
-            # correcciones propuestas al Word, se conserva para volver a cargar la revisión sin
-            # convertir otra vez el .rdf (quien llama la descarta si se rechazan).
-            proposals = result is not None and not result.written and any(
-                issue.get("fix") for issue in result.diagnostics.marker_issues)
-            if not proposals:
-                discard_conversion(Path(reports).expanduser() if reports is not None else None)
-    template = read_template(source, diagnostics)
-    if template is None:
-        return ImportResult(diagnostics)
-
-    paths = WorkspacePaths.for_name(root, name or source.stem)
-    existing = files_to_replace(source, root)
-    if existing and not replace:
-        for path in existing:
-            diagnostics.error(
-                "GUIDE-002",
-                "Ya existe. Para reemplazarlo: en la ventana, «Volver a cargar el Word»; en la línea de comandos, "
-                "--replace (antes se guarda una versión del proyecto).",
-                location=str(path),
-            )
-        return ImportResult(diagnostics, paths=paths)
-
-    skeleton = build_skeleton(template, page=page)
-    skeleton.project["template"] = f"../{paths.docx.name}"
-    skeleton.project["query_file"] = paths.sql.name
-
-    version = None
+    result = None
     try:
-        if existing:
-            version = save_version(paths.project_dir, f"antes de volver a cargar el Word {source.name}")
-        paths.generated_dir.mkdir(parents=True, exist_ok=True)
-        for path in existing:
-            path.unlink()
-        if not _same_file(paths.docx, source):
-            shutil.copyfile(source, paths.docx)
-        paths.sql.write_text(skeleton.sql, encoding="utf-8", newline="\n")
-        paths.project.write_text(
-            json.dumps(skeleton.project, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-            newline="\n",
-        )
-    except (OSError, VersionError) as exc:
-        diagnostics.error("IO-010", f"No se pudo preparar la carpeta del proyecto. {_io_message(exc)}",
-                          location=str(paths.project_dir))
-        return ImportResult(diagnostics, paths=paths, skeleton=skeleton, version=version)
-    return ImportResult(
-        diagnostics,
-        paths=paths,
-        skeleton=skeleton,
-        written=(paths.docx, paths.sql, paths.project),
-        version=version,
-    )
+        result = _import_layout_docx(source, root, replace=replace, page=page,
+                                     reports=Path(reports) if reports is not None else None, name=name)
+        return result
+    finally:
+        # El XML ya quedó en generado/<nombre>.reports.xml: la conversión temporal sobra. Si hay
+        # correcciones propuestas al Word, se conserva para volver a cargar la revisión sin
+        # convertir otra vez el .rdf (quien llama la descarta si se rechazan).
+        proposals = result is not None and not result.written and any(
+            issue.get("fix") for issue in result.diagnostics.marker_issues)
+        if not proposals:
+            discard_conversion(Path(reports).expanduser() if reports is not None else None)
 
 
 def format_import(result: ImportResult, page: str) -> str:
     paths = result.paths
     assert paths is not None
-    if result.layout:
-        lines = ["PROYECTO (MODO LAYOUT) PREPARADO DESDE EL DOCX", "=" * 46, "", f"Carpeta: {paths.project_dir}", ""]
-        lines += [f"  {path.relative_to(paths.project_dir).as_posix()}" for path in result.written]
-        if result.version is not None:
-            lines += ["", f"El proyecto anterior quedó guardado en la versión del {result.version.label}."]
-        if result.base is not None:
-            lines += ["", f"El SQL migrado quedó como versión base ({len(result.base.files)} archivo(s)): "
-                          "no se borra y sirve para comparar o volver a lo migrado."]
-        if any(path.name.endswith(".reports.xml") for path in result.written):
-            lines += ["", "Convertido de Oracle Reports automáticamente: el SQL de cada consulta, las fórmulas,",
-                      "los marcadores de posición, los totales y los Data Links que usa el Word."]
-            if result.skipped:
-                lines += ["", "CONSULTAS DEL MODELO DE DATOS QUE NO SE COPIARON:"]
-                lines += [f"  - {note}" for note in result.skipped]
-            lines += ["", "PENDIENTE A MANO:"] + ([f"  - {note}" for note in result.notes] or ["  Nada."])
-            lines += [
-                "",
-                "Siguientes pasos:",
-                "1. Resuelva los pendientes de arriba, si hay.",
-                "2. Revise 'parameters' (Page Item y tipo de cada parámetro de Reports) y el título.",
-                "3. Valide y luego compile: la validación vuelve a listar lo que falte.",
-            ]
-            return "\n".join(lines)
-        if result.notes:
-            lines += ["", "Pendiente a mano:"]
-            lines += [f"  - {note}" for note in result.notes]
+    lines = ["PROYECTO PREPARADO DESDE EL DOCX", "=" * 32, "", f"Carpeta: {paths.project_dir}", ""]
+    lines += [f"  {path.relative_to(paths.project_dir).as_posix()}" for path in result.written]
+    if result.version is not None:
+        lines += ["", f"El proyecto anterior quedó guardado en la versión del {result.version.label}."]
+    if result.base is not None:
+        lines += ["", f"El SQL migrado quedó como versión base ({len(result.base.files)} archivo(s)): "
+                      "no se borra y sirve para comparar o volver a lo migrado."]
+    if any(path.name.endswith(".reports.xml") for path in result.written):
+        lines += ["", "Convertido de Oracle Reports automáticamente: el SQL de cada consulta, las fórmulas,",
+                  "los marcadores de posición, los totales y los Data Links que usa el Word."]
+        if result.skipped:
+            lines += ["", "CONSULTAS DEL MODELO DE DATOS QUE NO SE COPIARON:"]
+            lines += [f"  - {note}" for note in result.skipped]
+        lines += ["", "PENDIENTE A MANO:"] + ([f"  - {note}" for note in result.notes] or ["  Nada."])
         lines += [
             "",
             "Siguientes pasos:",
-            "1. En cada generado/q_<consulta>.sql pegue el SQL de la Query del reporte original,",
-            "   con alias iguales a las columnas que usa la plantilla.",
-            "2. Declare en 'parameters' cada :P_NOMBRE que usen las consultas (Page Item y tipo).",
-            "3. Revise 'constants' (valores de los {{FIELD:NOMBRE}} sin consulta) y el título.",
-            "4. Valide y luego compile.",
+            "1. Resuelva los pendientes de arriba, si hay.",
+            "2. Revise 'parameters' (Page Item y tipo de cada parámetro de Reports) y el título.",
+            "3. Valide y luego compile: la validación vuelve a listar lo que falte.",
         ]
         return "\n".join(lines)
-    assert result.skeleton is not None
-    lines = ["PROYECTO PREPARADO DESDE EL DOCX", "=" * 32, "", f"Carpeta: {paths.project_dir}", ""]
-    entries = (
-        (paths.docx.name, "plantilla"),
-        (PROCESS_NAME, "se generará al compilar; es lo que se pega en APEX"),
-        (f"{GENERATED_DIRNAME}/{paths.sql.name}", "consulta: reemplace tabla_origen y columnas"),
-        (f"{GENERATED_DIRNAME}/{paths.project.name}", "Page Items, título, anchos"),
-    )
-    width = max(len(name) for name, _ in entries)
-    lines += [f"  {name.ljust(width)}  {description}" for name, description in entries]
-    if result.version is not None:
-        lines += ["", f"El proyecto anterior quedó guardado en la versión del {result.version.label}."]
-    lines += ["", "Mapeo de marcadores del DOCX a Page Items:"]
-    lines += _table(result.skeleton.mapping)
-    lines.append("")
-    if page.strip().upper() in {"", PAGE_PLACEHOLDER}:
-        lines += [
-            f"Los items usan el prefijo P{PAGE_PLACEHOLDER}_: reemplace {PAGE_PLACEHOLDER} por el número de",
-            "página APEX en el .report.json (por ejemplo P42_).",
-        ]
+    if result.notes:
+        lines += ["", "Pendiente a mano:"]
+        lines += [f"  - {note}" for note in result.notes]
     lines += [
+        "",
         "Siguientes pasos:",
-        "1. Edite generado/<nombre>.sql: tabla real, columnas, JOIN para LOV.",
-        "2. Elimine los filtros y bindings que no necesite (deben coincidir 1 a 1).",
-        "3. Ajuste título, file_name y column_widths en el .report.json.",
+        "1. En cada generado/q_<consulta>.sql pegue el SQL de la Query del reporte original,",
+        "   con alias iguales a las columnas que usa la plantilla.",
+        "2. Declare en 'parameters' cada :P_NOMBRE que usen las consultas (Page Item y tipo).",
+        "3. Revise 'constants' (valores de los {{FIELD:NOMBRE}} sin consulta) y el título.",
         "4. Valide y luego compile.",
     ]
     return "\n".join(lines)
@@ -1157,73 +1060,74 @@ def update_docx(project_path: Path, docx_path: Path) -> DocxUpdate:
     if not source.is_file() or source.suffix.lower() != ".docx":
         diagnostics.error("IO-011", "Elija un archivo .docx.", location=str(source))
         return result
-    layout = is_layout_project(project)
+    if not is_layout_project(project):
+        diagnostics.error("LAYOUT-PROJECT-001", "El proyecto no es del modo layout: el modo simple se retiró.",
+                          location=str(project), suggestion="Vuelva a cargar el Word: se crea como proyecto layout.")
+        return result
     model = None
-    if layout and raw.get("reports_model"):
+    if raw.get("reports_model"):
         model = load_reports_model(project.parent / str(raw["reports_model"]), diagnostics)
         if model is None:
             return result
         code_dir = project.parent / str(raw.get("reports_code") or REPORTS_CODE_DIR)
         for unit in sorted(code_dir.glob("*.sql")) if code_dir.is_dir() else []:
             model.program_units[unit.stem.lower()] = unit.read_text(encoding="utf-8-sig")
-    template = (read_layout_template(source, diagnostics, model) if layout
-                else read_template(source, diagnostics))
+    template = read_layout_template(source, diagnostics, model)
     if template is None or diagnostics.has_errors:
         return result                      # el Word nuevo tiene errores: no se toca nada
 
     # Lo que el Word nuevo necesita y el proyecto no tiene.
     files: dict[str, str] = {}
     code_files: dict[str, str] = {}
-    if layout:
-        queries = dict(raw.get("queries") or {})
-        needed, plan = _project_queries(template, model)
-        parameter_names: set[str] = set(plan.parameters) if plan is not None else set()
-        for name in sorted(needed - set(queries)):
-            if model is not None and name in model.queries:
-                files[name] = _reports_query_file(name, model, plan, template)
-                parameter_names |= {bind.upper() for bind in re.findall(r":([A-Za-z][A-Za-z0-9_$#]*)",
-                                                                       model.queries[name]["sql"])
-                                    if bind.upper() in model.parameters}
-            else:
-                files[name] = _layout_query_skeleton(name, template.queries.get(name, set()))
-        result.unused_queries = sorted(set(queries) - needed)
-        if plan is not None:
-            for unit in plan.units:
-                if unit.stub and not (project.parent / REPORTS_CODE_DIR / f"{unit.name}.sql").exists():
-                    code_files[unit.name] = _reports_code_file(unit, model)
-            result.notes += plan.pending
-        constants = dict(raw.get("constants") or {})
-        for name in sorted(template.fields):
-            if model is not None and name in model.parameters:
-                parameter_names.add(name)
-            elif name not in constants:
-                constants[name] = name
-                result.added_constants.append(name)
-        declared = {str(entry.get("name", "")).upper() for entry in raw.get("parameters") or []
-                    if isinstance(entry, dict)}
-        page = current_page(project) or PAGE_PLACEHOLDER
-        parameters = list(raw.get("parameters") or [])
-        for name in sorted(parameter_names - declared):
-            kind = PARAMETER_TYPES_FROM_REPORTS.get((model.parameters[name]["datatype"] or "").lower(), "VARCHAR2")
-            item = name[2:] if name.startswith("P_") and len(name) > 2 else name
-            entry = {"name": name, "item": f"P{page}_{item}"[:128], "type": kind, "required": False}
-            if kind == "DATE":
-                entry["format_mask"] = "DD/MM/YYYY"
-            parameters.append(entry)
-            result.added_parameters.append(entry["item"])
-        for name in files:
-            queries[name] = f"q_{name.lower()}.sql"
-        raw["queries"] = dict(sorted(queries.items()))
-        raw["parameters"] = parameters
-        raw["constants"] = constants
-        if code_files:
-            raw.setdefault("reports_code", REPORTS_CODE_DIR)
+    queries = dict(raw.get("queries") or {})
+    needed, plan = _project_queries(template, model)
+    parameter_names: set[str] = set(plan.parameters) if plan is not None else set()
+    for name in sorted(needed - set(queries)):
+        if model is not None and name in model.queries:
+            files[name] = _reports_query_file(name, model, plan, template)
+            parameter_names |= {bind.upper() for bind in re.findall(r":([A-Za-z][A-Za-z0-9_$#]*)",
+                                                                   model.queries[name]["sql"])
+                                if bind.upper() in model.parameters}
+        else:
+            files[name] = _layout_query_skeleton(name, template.queries.get(name, set()))
+    result.unused_queries = sorted(set(queries) - needed)
+    if plan is not None:
+        for unit in plan.units:
+            if unit.stub and not (project.parent / REPORTS_CODE_DIR / f"{unit.name}.sql").exists():
+                code_files[unit.name] = _reports_code_file(unit, model)
+        result.notes += plan.pending
+    constants = dict(raw.get("constants") or {})
+    for name in sorted(template.fields):
+        if model is not None and name in model.parameters:
+            parameter_names.add(name)
+        elif name not in constants:
+            constants[name] = name
+            result.added_constants.append(name)
+    declared = {str(entry.get("name", "")).upper() for entry in raw.get("parameters") or []
+                if isinstance(entry, dict)}
+    page = current_page(project) or PAGE_PLACEHOLDER
+    parameters = list(raw.get("parameters") or [])
+    for name in sorted(parameter_names - declared):
+        kind = PARAMETER_TYPES_FROM_REPORTS.get((model.parameters[name]["datatype"] or "").lower(), "VARCHAR2")
+        item = name[2:] if name.startswith("P_") and len(name) > 2 else name
+        entry = {"name": name, "item": f"P{page}_{item}"[:128], "type": kind, "required": False}
+        if kind == "DATE":
+            entry["format_mask"] = "DD/MM/YYYY"
+        parameters.append(entry)
+        result.added_parameters.append(entry["item"])
+    for name in files:
+        queries[name] = f"q_{name.lower()}.sql"
+    raw["queries"] = dict(sorted(queries.items()))
+    raw["parameters"] = parameters
+    raw["constants"] = constants
+    if code_files:
+        raw.setdefault("reports_code", REPORTS_CODE_DIR)
 
     # Esquema/DB link que ya usa cada tabla en el resto del proyecto (antes de agregar las consultas nuevas).
     known_forms = {table.table: table.forms for table in project_tables(project)} if files else {}
 
     replaces_word = target.exists() and not _same_file(target, source)
-    changes_project = bool(files or code_files or (layout and (result.added_parameters or result.added_constants)))
+    changes_project = bool(files or code_files or result.added_parameters or result.added_constants)
     try:
         if replaces_word or changes_project:
             result.version = save_version(project, f"antes de actualizar el Word con {source.name}")
@@ -1243,7 +1147,7 @@ def update_docx(project_path: Path, docx_path: Path) -> DocxUpdate:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8", newline="\n")
             result.code_files.append(path)
-        if layout and (files or result.added_parameters or result.added_constants or code_files):
+        if files or result.added_parameters or result.added_constants or code_files:
             project.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
     except (OSError, VersionError) as exc:
         diagnostics.error("IO-010", f"No se pudo actualizar el proyecto. {_io_message(exc)}", location=str(project.parent))

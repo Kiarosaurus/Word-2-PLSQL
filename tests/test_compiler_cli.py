@@ -32,10 +32,10 @@ class CompilerIntegrationTests(unittest.TestCase):
         self.assertTrue(result.valid, result.diagnostics.to_dict())
         self.assertEqual(
             {path.name for path in result.artifacts},
-            {"template.json", "validation.json", "apex_process.sql"},
+            {"layout.json", "validation.json", "apex_process.sql", "rpt_personas.sql"},
         )
         self.assertEqual(
-            json.loads((output / "template.json").read_text(encoding="utf-8")),
+            json.loads((output / "layout.json").read_text(encoding="utf-8")),
             result.definition,
         )
         validation = json.loads((output / "validation.json").read_text(encoding="utf-8"))
@@ -44,7 +44,7 @@ class CompilerIntegrationTests(unittest.TestCase):
     def test_invalid_project_does_not_create_or_overwrite_output(self) -> None:
         output = self.root / "compiled"
         output.mkdir()
-        sentinel = output / "template.json"
+        sentinel = output / "layout.json"
         sentinel.write_text("last-known-good", encoding="utf-8")
         self.project.with_name("report.sql").write_text("delete from persona", encoding="utf-8")
 
@@ -54,13 +54,12 @@ class CompilerIntegrationTests(unittest.TestCase):
         self.assertEqual(sentinel.read_text(encoding="utf-8"), "last-known-good")
         self.assertFalse((output / "apex_process.sql").exists())
 
-    def test_generated_process_matches_download_query_public_signature(self) -> None:
+    def test_generated_process_calls_the_report_package(self) -> None:
         result = compile_project(self.project, self.root / "compiled")
         self.assertTrue(result.valid, result.diagnostics.to_dict())
         process = (self.root / "compiled" / "apex_process.sql").read_text(encoding="utf-8").lower()
-        self.assertIn("pkg_corporate_reports.download_query", process)
-        self.assertNotIn("p_paper_size", process)
-        self.assertNotIn("p_auto_reserve_pct", process)
+        self.assertIn("rpt_personas.build", process)
+        self.assertNotIn("pkg_corporate_reports", process)
 
     def test_cli_validate_json_and_compile(self) -> None:
         stdout = io.StringIO()
@@ -76,7 +75,7 @@ class CompilerIntegrationTests(unittest.TestCase):
                 ["compile", "--project", str(self.project), "--output", str(output)]
             )
         self.assertEqual(code, 0)
-        self.assertTrue((output / "template.json").is_file())
+        self.assertTrue((output / "layout.json").is_file())
 
 
 if __name__ == "__main__":

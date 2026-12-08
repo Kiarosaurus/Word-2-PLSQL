@@ -1,25 +1,18 @@
-"""Instrucciones de publicación en APEX y esqueletos de proyecto.
+"""Instrucciones de publicación en APEX (modo layout).
 
 Este módulo no amplía el contrato: solo describe, a partir de un resultado ya
-validado, qué archivo va a cada lugar de APEX, y genera un proyecto inicial
-(``.report.json`` + ``.sql``) a partir de los marcadores de un DOCX.
+validado, qué archivo va a cada lugar de APEX.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import json
 from pathlib import Path
 import re
 
 from .compiler import CompilationResult
-from .diagnostics import Diagnostics
-from .docx_reader import read_template
-from .model import TemplateModel
-from .project import PROJECT_SCHEMA
 
 
-PAGE_PLACEHOLDER = "XX"
 ITEM_TYPES = {
     "VARCHAR2": "Text Field (o Select List si el filtro usa un LOV)",
     "NUMBER": "Number Field (o Select List: el return value del LOV)",
@@ -46,60 +39,6 @@ def _table(rows: list[tuple[str, ...]]) -> list[str]:
     return lines
 
 
-def page_item_rows(result: CompilationResult) -> list[tuple[str, ...]]:
-    """Filas (item, página, tipo APEX, uso, detalle) de los Page Items requeridos."""
-
-    project = result.project
-    if project is None:
-        return []
-    rows: list[tuple[str, ...]] = []
-    for binding in project.bindings:
-        detail = "obligatorio" if binding["required"] else "opcional"
-        if binding.get("format_mask"):
-            detail += f"; máscara {binding['format_mask']}"
-        rows.append(
-            (
-                binding["item"],
-                _page_of(binding["item"]),
-                ITEM_TYPES.get(binding["type"], binding["type"]),
-                f"bind :{binding['bind']} ({binding['type']})",
-                detail,
-            )
-        )
-    for field in project.fields:
-        if field["source"] == "ITEM":
-            rows.append(
-                (
-                    field["item"],
-                    _page_of(field["item"]),
-                    ITEM_TYPES.get(field["type"], field["type"]),
-                    f"{{{{FIELD:{field['name']}}}}} del DOCX",
-                    "texto del encabezado o pie",
-                )
-            )
-    if project.format_item:
-        rows.append(
-            (
-                project.format_item,
-                _page_of(project.format_item),
-                "Select List o Radio Group",
-                "formato de salida",
-                "valores de retorno exactos: PDF, XLSX (por defecto PDF)",
-            )
-        )
-    if project.orientation_item:
-        rows.append(
-            (
-                project.orientation_item,
-                _page_of(project.orientation_item),
-                "Select List o Radio Group",
-                "orientación del papel del Word",
-                "valores de retorno exactos: AUTO, PORTRAIT, LANDSCAPE",
-            )
-        )
-    return rows
-
-
 def expected_artifact(result: CompilationResult, name: str) -> Path | None:
     """Ruta de un archivo generado: la real si ya se compiló, o la que tendrá al compilar."""
 
@@ -120,15 +59,9 @@ def process_code(result: CompilationResult) -> str | None:
 
     if not result.valid or result.definition is None:
         return None
-    if result.kind == "layout":
-        from .layout_compiler import build_layout_process
+    from .layout_compiler import build_layout_process
 
-        return build_layout_process(result.definition)
-    if result.project is None:
-        return None
-    from .emitter import build_apex_process
-
-    return build_apex_process(result.definition, result.project)
+    return build_layout_process(result.definition)
 
 
 def _project_items(result: CompilationResult) -> list[dict]:
@@ -139,20 +72,11 @@ def _project_items(result: CompilationResult) -> list[dict]:
     except (OSError, ValueError):
         return []
     items = []
-    for entry in raw.get("parameters") or raw.get("bindings") or []:
+    for entry in raw.get("parameters") or []:
         if isinstance(entry, dict) and entry.get("item"):
             items.append({"item": str(entry["item"]).upper(), "type": str(entry.get("type") or "VARCHAR2").upper(),
-                          "bind": str(entry.get("name") or entry.get("bind") or "").upper(),
+                          "bind": str(entry.get("name") or "").upper(),
                           "required": bool(entry.get("required")), "mask": entry.get("format_mask")})
-    for field in raw.get("fields") or []:
-        if isinstance(field, dict) and str(field.get("source", "")).upper() == "ITEM" and field.get("item"):
-            items.append({"item": str(field["item"]).upper(), "type": str(field.get("type") or "VARCHAR2").upper(),
-                          "bind": f"{{{{FIELD:{field.get('name')}}}}}", "required": False,
-                          "mask": field.get("format_mask")})
-    for key, values in (("format_item", "PDF, XLSX"), ("orientation_item", "AUTO, PORTRAIT, LANDSCAPE")):
-        if raw.get(key):
-            items.append({"item": str(raw[key]).upper(), "type": "LIST", "bind": key, "required": False,
-                          "mask": values})
     return items
 
 
@@ -180,7 +104,7 @@ def _viewer_name(result: CompilationResult) -> str | None:
     """Nombre del Ajax Callback si el reporte se ve en una pestaña (disposition viewer)."""
 
     report = (result.definition or {}).get("report", {})
-    if result.kind != "layout" or report.get("disposition") != "viewer":
+    if report.get("disposition") != "viewer":
         return None
     from .layout_compiler import viewer_process_name
 
@@ -214,7 +138,7 @@ def _viewer_result() -> str:
             "se borra del servidor.")
 
 
-def _troubleshooting(layout: bool) -> list[str]:
+def _troubleshooting() -> list[str]:
     """Errores típicos al pulsar el botón y cómo resolverlos en APEX."""
 
     lines = [
@@ -232,35 +156,31 @@ def _troubleshooting(layout: bool) -> list[str]:
         "    ejemplo, el código del usuario), no quite la protección: calcúlelo en el servidor",
         "    (Computation o proceso Before Header) para que no cambie en el navegador.",
     ]
-    if layout:
-        lines += [
-            "  «PLS-00302: component 'TXT' (o NUM, SET_NUM...) must be declared» al instalar el package:",
-            "    RPT_LAYOUT instalado es anterior a esta versión de la herramienta. Vuelva a ejecutar",
-            "    sql\\modo_layout (rpt_pdf.pks, rpt_pdf.pkb, rpt_layout.pks, rpt_layout.pkb) y luego el package.",
-            "  «PLS-00201: identifier ... must be declared» al pulsar el botón o al instalar el package:",
-            "    falta el package del reporte o una función de la base de datos que usan las fórmulas.",
-            "  «No se pudo generar el reporte: sqlerrm:ORA-06550 ... PLS-...» (botón VER):",
-            "    el código del proceso Ajax Callback no compila. Vuelva a copiarlo completo desde la ventana",
-            "    (debe terminar en end;, sin nada después) y revise que el package esté VALID.",
-        ]
+    lines += [
+        "  «PLS-00302: component 'TXT' (o NUM, SET_NUM...) must be declared» al instalar el package:",
+        "    RPT_LAYOUT instalado es anterior a esta versión de la herramienta. Vuelva a ejecutar",
+        "    sql\\modo_layout (rpt_pdf.pks, rpt_pdf.pkb, rpt_layout.pks, rpt_layout.pkb) y luego el package.",
+        "  «PLS-00201: identifier ... must be declared» al pulsar el botón o al instalar el package:",
+        "    falta el package del reporte o una función de la base de datos que usan las fórmulas.",
+        "  «No se pudo generar el reporte: sqlerrm:ORA-06550 ... PLS-...» (botón VER):",
+        "    el código del proceso Ajax Callback no compila. Vuelva a copiarlo completo desde la ventana",
+        "    (debe terminar en end;, sin nada después) y revise que el package esté VALID.",
+    ]
     return lines
 
 
-def _download_button(result: CompilationResult) -> str:
-    report = (result.definition or {}).get("report", {})
-    return "DESCARGAR" if result.kind == "layout" else f"DOWNLOAD_{report.get('id') or 'REPORTE'}"
+DOWNLOAD_BUTTON = "DESCARGAR"
 
 
 def build_paste_instructions(result: CompilationResult, code: str) -> str:
     """Qué hacer con el código recién copiado: dónde pegarlo en APEX y qué debe existir antes."""
 
-    layout = result.kind == "layout"
     package = ((result.definition or {}).get("report", {}).get("package") or "rpt_<reporte>").lower()
     process = expected_artifact(result, "apex_process.sql")
     items = [item for item in _project_items(result) if not item["item"].startswith("P0_")]
     pages = sorted({_page_of(item["item"]) for item in items})
     page = ", ".join(pages) if pages else "<la página del reporte>"
-    button = _download_button(result)
+    button = DOWNLOAD_BUTTON
     viewer = _viewer_name(result)
     lines = [
         "CÓDIGO APEX COPIADO AL PORTAPAPELES",
@@ -272,28 +192,22 @@ def build_paste_instructions(result: CompilationResult, code: str) -> str:
         "ANTES DE PEGARLO (si aún no lo hizo)",
         "-" * 36,
     ]
-    if layout:
-        package_file = expected_artifact(result, f"{package}.sql")
-        lines += [
-            "  1. Motor común RPT_PDF y RPT_LAYOUT instalados en el parsing schema (una sola vez):",
-            "     @sql\\modo_layout\\install.sql, o los 4 archivos de sql\\modo_layout en SQL Scripts.",
-            f"  2. Package del reporte {package.upper()} instalado y VALID. Ejecútelo cada vez que compile:",
-            f"     {package_file or package + '.sql'}",
-            "     (SQL Workshop > SQL Scripts > Upload > Run, o F5 en SQL Developer). El proceso lo llama:",
-            "     sin él, APEX muestra «PLS-00201: identifier must be declared».",
-            "     El package se genera al pulsar Compilar, no con Validar.",
-        ]
-    else:
-        lines += [
-            "  1. Package común PKG_CORPORATE_REPORTS instalado en el parsing schema (una sola vez):",
-            "     sql\\modo_simple\\pkg_corporate_reports.sql en SQL Workshop > SQL Scripts > Upload > Run.",
-        ]
-    lines.append(f"  {3 if layout else 2}. Page Items creados en la página {page} con estos nombres exactos:")
+    package_file = expected_artifact(result, f"{package}.sql")
+    lines += [
+        "  1. Motor común RPT_PDF y RPT_LAYOUT instalados en el parsing schema (una sola vez):",
+        "     @sql\\modo_layout\\install.sql, o los 4 archivos de sql\\modo_layout en SQL Scripts.",
+        f"  2. Package del reporte {package.upper()} instalado y VALID. Ejecútelo cada vez que compile:",
+        f"     {package_file or package + '.sql'}",
+        "     (SQL Workshop > SQL Scripts > Upload > Run, o F5 en SQL Developer). El proceso lo llama:",
+        "     sin él, APEX muestra «PLS-00201: identifier must be declared».",
+        "     El package se genera al pulsar Compilar, no con Validar.",
+    ]
+    lines.append(f"  3. Page Items creados en la página {page} con estos nombres exactos:")
     lines += [f"       {item['item']}" for item in items] or ["       (ninguno: el reporte no tiene filtros)"]
     global_items = [item for item in _project_items(result) if item["item"].startswith("P0_")]
     if global_items:
-        lines.append(f"  {4 if layout else 3}. En la Global Page (página 0), listas de selección:")
-        lines += [f"       {item['item']}  (valores {item['mask']})" for item in global_items]
+        lines.append("  4. En la Global Page (página 0):")
+        lines += [f"       {item['item']}" for item in global_items]
     lines += [
         "",
         f"DÓNDE PEGARLO (Page Designer de la página {page})",
@@ -303,13 +217,11 @@ def build_paste_instructions(result: CompilationResult, code: str) -> str:
         "PROBAR",
         "-" * 6,
         "  Ejecute la página, complete los filtros y pulse el botón: "
-        + (_viewer_result() if viewer else "debe descargarse el "
-           + ("PDF." if layout else "PDF (o el XLSX si eligió ese formato).")),
-        "  Si cambia el Word o el proyecto: Compilar, "
-        + ("volver a ejecutar el package y " if layout else "")
-        + "volver a copiar y pegar este código.",
+        + (_viewer_result() if viewer else "debe descargarse el PDF."),
+        "  Si cambia el Word o el proyecto: Compilar, volver a ejecutar el package y "
+        "volver a copiar y pegar este código.",
         "",
-        *_troubleshooting(layout),
+        *_troubleshooting(),
         "",
         "La guía completa (Global Page, tipos de item, verificación): botón «Instrucciones APEX detalladas» de arriba.",
     ]
@@ -317,22 +229,20 @@ def build_paste_instructions(result: CompilationResult, code: str) -> str:
 
 
 def build_detailed_instructions(result: CompilationResult) -> str:
-    """Instrucciones detalladas para publicar el reporte en APEX 24.2, según el modo."""
+    """Instrucciones detalladas para publicar el reporte en APEX 24.2."""
 
-    layout = result.kind == "layout"
     definition = result.definition or {}
     report = definition.get("report", {})
     package = (report.get("package") or "rpt_<reporte>").lower()
     process = expected_artifact(result, "apex_process.sql")
-    package_file = expected_artifact(result, f"{package}.sql") if layout else None
+    package_file = expected_artifact(result, f"{package}.sql")
     items = _project_items(result)
     global_items = [item for item in items if item["item"].startswith("P0_")]
     page_items = [item for item in items if not item["item"].startswith("P0_")]
     pages = sorted({_page_of(item["item"]) for item in page_items}) or ["<su página>"]
     page = pages[0]
-    button = "DESCARGAR" if layout else f"DOWNLOAD_{report.get('id') or definition.get('report', {}).get('id', 'REPORTE')}"
-    mode = ("LAYOUT (motor PDF en PL/SQL: RPT_PDF + RPT_LAYOUT + package del reporte; solo PDF)" if layout
-            else "SIMPLE (APEX_DATA_EXPORT con PKG_CORPORATE_REPORTS; PDF y XLSX)")
+    button = DOWNLOAD_BUTTON
+    mode = "LAYOUT (motor PDF en PL/SQL: RPT_PDF + RPT_LAYOUT + package del reporte; solo PDF)"
 
     lines = [
         "INSTRUCCIONES DETALLADAS PARA APEX 24.2",
@@ -356,7 +266,7 @@ def build_detailed_instructions(result: CompilationResult) -> str:
         "  - NO use SQL Workshop > SQL Commands: ejecuta una sola sentencia y no sirve para packages.",
         "Después de instalar, verifique en SQL Commands:",
     ]
-    objects = "'RPT_PDF','RPT_LAYOUT','" + package.upper() + "'" if layout else "'PKG_CORPORATE_REPORTS'"
+    objects = "'RPT_PDF','RPT_LAYOUT','" + package.upper() + "'"
     lines += [
         f"  select object_name, object_type, status from user_objects where object_name in ({objects});",
         "  (todos VALID; si alguno queda INVALID: select * from user_errors order by name, sequence;)",
@@ -364,33 +274,23 @@ def build_detailed_instructions(result: CompilationResult) -> str:
         "PASO 1. UNA SOLA VEZ POR PARSING SCHEMA: el motor común",
         "-" * 54,
     ]
-    if layout:
-        lines += [
-            "  En SQL Scripts suba y ejecute, EN ESTE ORDEN:",
-            "    sql\\modo_layout\\rpt_zlib.sql   (Java: comprime el PDF; sin Java, omítalo)",
-            "    sql\\modo_layout\\rpt_pdf.pks",
-            "    sql\\modo_layout\\rpt_pdf.pkb",
-            "    sql\\modo_layout\\rpt_layout.pks",
-            "    sql\\modo_layout\\rpt_layout.pkb",
-            "  o, en SQL*Plus/SQLcl/SQL Developer (F5): @sql\\modo_layout\\install.sql",
-            "  Vuelva a hacerlo solo cuando se actualice la herramienta (cambian esos archivos).",
-            "",
-            "PASO 2. CADA VEZ QUE COMPILE: el package del reporte",
-            "-" * 52,
-            f"  Archivo: {package_file or package + '.sql'}",
-            "  Súbalo y ejecútelo en SQL Scripts (o F5 en SQL Developer). Debe quedar VALID.",
-            "  Si las fórmulas convertidas de Oracle Reports llaman a funciones de la base de datos, esas",
-            "  funciones deben existir en el parsing schema (o tener sinónimo y permiso EXECUTE).",
-        ]
-    else:
-        lines += [
-            "  Archivo: sql\\modo_simple\\pkg_corporate_reports.sql",
-            "  Súbalo y ejecútelo en SQL Scripts (o @sql\\modo_simple\\install.sql en SQL*Plus/SQLcl).",
-            "",
-            "PASO 2. CADA VEZ QUE COMPILE",
-            "-" * 27,
-            "  No hay SQL que instalar: todo va dentro del proceso (paso 5).",
-        ]
+    lines += [
+        "  En SQL Scripts suba y ejecute, EN ESTE ORDEN:",
+        "    sql\\modo_layout\\rpt_zlib.sql   (Java: comprime el PDF; sin Java, omítalo)",
+        "    sql\\modo_layout\\rpt_pdf.pks",
+        "    sql\\modo_layout\\rpt_pdf.pkb",
+        "    sql\\modo_layout\\rpt_layout.pks",
+        "    sql\\modo_layout\\rpt_layout.pkb",
+        "  o, en SQL*Plus/SQLcl/SQL Developer (F5): @sql\\modo_layout\\install.sql",
+        "  Vuelva a hacerlo solo cuando se actualice la herramienta (cambian esos archivos).",
+        "",
+        "PASO 2. CADA VEZ QUE COMPILE: el package del reporte",
+        "-" * 52,
+        f"  Archivo: {package_file or package + '.sql'}",
+        "  Súbalo y ejecútelo en SQL Scripts (o F5 en SQL Developer). Debe quedar VALID.",
+        "  Si las fórmulas convertidas de Oracle Reports llaman a funciones de la base de datos, esas",
+        "  funciones deben existir en el parsing schema (o tener sinónimo y permiso EXECUTE).",
+    ]
     lines += ["", "PASO 3. PAGE GLOBAL (página 0)", "-" * 30]
     if global_items:
         lines += [
@@ -401,13 +301,9 @@ def build_detailed_instructions(result: CompilationResult) -> str:
             "  Dentro de esa región cree (clic derecho en la región > Create Page Item):",
         ]
         for item in global_items:
-            pairs = ("PDF / PDF, Excel / XLSX" if item["bind"] == "format_item"
-                     else "Automática / AUTO, Vertical / PORTRAIT, Horizontal / LANDSCAPE")
-            lines += [f"    {item['item']}: Identification > Type: Select List;",
-                      f"      List of Values > Type: Static Values; pares Display Value / Return Value: {pairs}",
-                      f"      (los Return Value deben ser exactamente {item['mask']})."]
+            lines.append(f"    {item['item']}  ({ITEM_TYPES.get(item['type'], item['type'])})  -> :{item['bind']}")
     else:
-        lines.append("  No se necesita nada en la página 0" + (" (el modo layout solo genera PDF)." if layout else "."))
+        lines.append("  No se necesita nada en la página 0.")
     title = f"PASO 4. PÁGINA {page}: los filtros (Page Items)"
     lines += ["", title, "-" * len(title)]
     if page_items:
@@ -436,15 +332,14 @@ def build_detailed_instructions(result: CompilationResult) -> str:
         "PASO 6. PROBAR",
         "-" * 14,
         "  Ejecute la página, complete los filtros y pulse el botón: "
-        + (_viewer_result() if viewer else "debe descargarse el "
-           + ("PDF." if layout else "PDF (y el XLSX si eligió formato).")),
+        + (_viewer_result() if viewer else "debe descargarse el PDF."),
         "  Pruebe filtros vacíos, uno que no devuelva filas y un usuario sin permiso.",
         "",
-        *_troubleshooting(layout),
+        *_troubleshooting(),
         "",
         "LO QUE NO SE SUBE A APEX",
         "-" * 24,
-        "  El .docx, el .report.json, los q_*.sql / .sql fuente, layout.json o template.json,",
+        "  El .docx, el .report.json, los q_*.sql, layout.json,",
         "  validation.json y el XML de Reports: quedan en la carpeta del proyecto.",
     ]
     return "\n".join(lines)
@@ -453,208 +348,9 @@ def build_detailed_instructions(result: CompilationResult) -> str:
 def build_apex_guide(result: CompilationResult) -> str:
     """Guía paso a paso para publicar un reporte compilado en APEX 24.2."""
 
-    if result.kind == "layout":
-        from .layout_compiler import build_layout_guide
+    from .layout_compiler import build_layout_guide
 
-        return build_layout_guide(result)
-    project = result.project
-    if not result.valid or project is None or result.definition is None:
-        return ""
-    process = expected_artifact(result, "apex_process.sql")
-    request = f"DOWNLOAD_{project.report_id}"[:255]
-    lines = [
-        "QUÉ SUBIR A APEX Y DÓNDE",
-        "=" * 24,
-        "",
-        "1. Una sola vez por parsing schema: instalar el package común",
-        "   Archivo: sql/modo_simple/pkg_corporate_reports.sql (de este proyecto).",
-        "   Dónde: SQL Workshop > SQL Scripts > Upload > Run, conectado al parsing",
-        "   schema de la aplicación (o @sql/modo_simple/install.sql desde SQLcl/SQL*Plus).",
-        "   Verifique: PKG_CORPORATE_REPORTS y su body en estado VALID y sin filas en",
-        "   USER_ERRORS. Si ya instaló este mismo archivo, omita este paso.",
-        "",
-        "2. Page Items que debe crear en la página (Page Designer > Items):",
-    ]
-    rows = page_item_rows(result)
-    if rows:
-        lines.extend(_table([("Page Item", "Página", "Tipo sugerido", "Uso", "Detalle"), *rows]))
-        lines.append("   Active Session State Protection en los items de filtro cuando corresponda.")
-    else:
-        lines.append("   Ninguno: la consulta no usa binds ni campos ITEM.")
-    lines += [
-        "",
-        "3. Columnas de la plantilla (deben existir como alias en el SELECT):",
-    ]
-    column_rows = [("Encabezado Word", "Alias SQL", "Ancho", "Impresa")]
-    excluded = set(result.definition["excluded_columns"])
-    for column in result.definition["columns"]:
-        width = column["width"]
-        width_text = width["mode"] + (f" {width['value']:g}" if "value" in width else "")
-        column_rows.append((column["heading"], column["name"], width_text, "no" if column["name"] in excluded else "sí"))
-    lines.extend(_table(column_rows))
-    lines += [
-        "",
-        "4. Botón de descarga (Page Designer > Region > Create Button):",
-        f"   Nombre: {request}; Action: Submit Page. No use una Dynamic Action Ajax:",
-        "   la descarga necesita un envío completo de la página.",
-        "   En los atributos de la página: Advanced > Reload on Submit: Always.",
-        "   Con «Only for Success» el navegador espera JSON y la descarga falla.",
-        "",
-        "5. Proceso de descarga (Page Designer > Processing > Create Process):",
-        "   Type: Execute Code; Language: PL/SQL.",
-        "   Source > PL/SQL Code: pegue el contenido COMPLETO de:",
-        f"     {process if process is not None else 'apex_process.sql (carpeta de salida)'}",
-        "   (el bloque declare ... end; tal cual, sin editarlo a mano).",
-        "   Execution > Point: Processing.",
-        f"   Server-side Condition: When Button Pressed = {request}.",
-        "   Si hay varios reportes en la página, cada uno necesita su propio proceso",
-        "   condicionado con When Button Pressed = su botón de descarga.",
-        "   Security > Authorization Scheme: el mismo que protege la página.",
-        "",
-        "6. Lo que NO se sube a APEX:",
-        "   el .docx, el .report.json, el .sql fuente, template.json y validation.json.",
-        "   Se conservan versionados en el repositorio de Informática.",
-        "",
-        "7. Antes de producción: esta validación es local. Pruebe en APEX 24.2 PDF y XLSX,",
-        "   filtros vacíos y obligatorios, cero y muchas filas, y un usuario sin permiso",
-        "   (ver Manual de uso, sección de pruebas obligatorias).",
-    ]
-    return "\n".join(lines)
-
-
-@dataclass(frozen=True, slots=True)
-class ProjectSkeleton:
-    project: dict
-    sql: str
-    mapping: list[tuple[str, ...]]
-
-
-def _unique(candidate: str, used: set[str], limit: int) -> str:
-    value = candidate[:limit]
-    counter = 2
-    while value in used:
-        suffix = f"_{counter}"
-        value = candidate[: limit - len(suffix)] + suffix
-        counter += 1
-    used.add(value)
-    return value
-
-
-def _item_name(page: str, name: str, used: set[str]) -> str:
-    return _unique(f"P{page}_{re.sub(r'[^A-Z0-9_]', '_', name.upper())}", used, 128)
-
-
-def _bind_name(name: str, used: set[str]) -> str:
-    # Prefijo F_: evita palabras reservadas de Oracle y nombres reservados de APEX.
-    return _unique(f"F_{name.upper()}", used, 30)
-
-
-def build_skeleton(template: TemplateModel, *, page: str = PAGE_PLACEHOLDER, report_id: str | None = None) -> ProjectSkeleton:
-    """Proyecto inicial con un filtro opcional PXX_<ALIAS> por columna del DOCX."""
-
-    page = page.strip().upper() or PAGE_PLACEHOLDER
-    stem = template.source_path.stem
-    identifier = report_id or re.sub(r"[^A-Z0-9_]", "_", stem.upper()).strip("_")
-    if not identifier or not identifier[0].isalpha():
-        identifier = f"R_{identifier}"
-    identifier = identifier[:30]
-
-    select_lines = []
-    filters = []
-    bindings = []
-    used_items: set[str] = set()
-    used_binds: set[str] = set()
-    mapping: list[tuple[str, ...]] = [("Marcador DOCX", "Alias / bind SQL", "Page Item", "Uso")]
-    for column in template.columns:
-        # Alias y columna entre comillas: válidos aunque coincidan con una
-        # palabra reservada (DATE, LEVEL, SELECT…). Reemplace t."X" por la
-        # columna real de la tabla.
-        source_column = f't."{column.name}"'
-        select_lines.append(f'       {source_column} as "{column.name}"')
-        item = _item_name(page, column.name, used_items)
-        bind = _bind_name(column.name, used_binds)
-        filters.append(f"(:{bind} is null or {source_column} = :{bind})")
-        bindings.append({"bind": bind, "item": item, "type": "VARCHAR2", "required": False})
-        mapping.append((f"{{{{COLUMN:{column.name}}}}} ({column.heading})", f":{bind}", item, "filtro opcional"))
-
-    fields = []
-    for name in template.fields:
-        item = _item_name(page, name, used_items)
-        fields.append({"name": name, "source": "ITEM", "item": item, "type": "VARCHAR2"})
-        mapping.append((f"{{{{FIELD:{name}}}}}", "-", item, "texto en encabezado/pie"))
-
-    sql_lines = ["select " + select_lines[0].strip() + ("," if len(select_lines) > 1 else "")]
-    for index, line in enumerate(select_lines[1:], start=1):
-        sql_lines.append(line + ("," if index < len(select_lines) - 1 else ""))
-    sql_lines.append("  from tabla_origen t")
-    for index, condition in enumerate(filters):
-        sql_lines.append((" where " if index == 0 else "   and ") + condition)
-    sql = "\n".join(sql_lines) + "\n"
-
-    project = {
-        "schema": PROJECT_SCHEMA,
-        "report_id": identifier,
-        "template": template.source_path.name,
-        "query_file": f"{stem}.sql",
-        "title": re.sub(r"\s+", " ", stem.replace("_", " ")).strip() or "Reporte",
-        "file_name": re.sub(r"[^A-Za-z0-9_-]+", "_", stem).strip("_") or "reporte",
-        "orientation": "AUTO",
-        "bindings": bindings,
-        "fields": fields,
-        "excluded_columns": [],
-        "column_widths": [],
-    }
-    return ProjectSkeleton(project=project, sql=sql, mapping=mapping)
-
-
-def write_skeleton(docx_path: Path, *, page: str = PAGE_PLACEHOLDER) -> tuple[Diagnostics, ProjectSkeleton | None, tuple[Path, ...]]:
-    """Lee el DOCX y escribe ``<nombre>.report.json`` y ``<nombre>.sql`` a su lado.
-
-    Nunca sobrescribe archivos existentes: devuelve un diagnóstico si ya están.
-    """
-
-    diagnostics = Diagnostics(strict=True)
-    template = read_template(Path(docx_path).resolve(), diagnostics)
-    if template is None:
-        return diagnostics, None, ()
-    skeleton = build_skeleton(template, page=page)
-    project_path = template.source_path.with_name(f"{template.source_path.stem}.report.json")
-    sql_path = template.source_path.with_name(skeleton.project["query_file"])
-    existing = [path for path in (project_path, sql_path) if path.exists()]
-    if existing:
-        for path in existing:
-            diagnostics.error("GUIDE-001", "El archivo ya existe; no se sobrescribe.", location=str(path))
-        return diagnostics, skeleton, ()
-    sql_path.write_text(skeleton.sql, encoding="utf-8", newline="\n")
-    project_path.write_text(
-        json.dumps(skeleton.project, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-        newline="\n",
-    )
-    return diagnostics, skeleton, (project_path, sql_path)
-
-
-def format_skeleton(skeleton: ProjectSkeleton, files: tuple[Path, ...], page: str) -> str:
-    lines = ["PROYECTO INICIAL GENERADO DESDE EL DOCX", "=" * 39, ""]
-    lines += [f"  {path}" for path in files]
-    lines += ["", "Mapeo de marcadores del DOCX a Page Items:"]
-    lines += _table(skeleton.mapping)
-    lines += [""]
-    if page.strip().upper() in {"", PAGE_PLACEHOLDER}:
-        lines += [
-            f"Los items usan el prefijo P{PAGE_PLACEHOLDER}_: reemplace {PAGE_PLACEHOLDER} por el número de",
-            "página APEX en el .report.json (por ejemplo P42_). Hasta entonces la",
-            "validación lo informará como Page Item no válido.",
-        ]
-    lines += [
-        "Siguientes pasos:",
-        '1. En el .sql, reemplace tabla_origen y las columnas t."ALIAS" por las reales;',
-        "   para LOV, haga JOIN y devuelva el display value con el alias del DOCX.",
-        "2. Elimine los filtros y bindings que no necesite (deben coincidir 1 a 1).",
-        "3. Ajuste título, file_name y column_widths en el .report.json.",
-        "4. Valide y luego compile.",
-    ]
-    return "\n".join(lines)
+    return build_layout_guide(result)
 
 
 # ------------------------------------------------------------------ paso a paso (ventana)
@@ -709,7 +405,6 @@ def build_apex_steps(result: CompilationResult) -> dict:
     code = process_code(result)
     if code is None:
         return {"steps": []}
-    layout = result.kind == "layout"
     definition = result.definition or {}
     report = definition.get("report", {})
     viewer = _viewer_name(result)
@@ -722,59 +417,47 @@ def build_apex_steps(result: CompilationResult) -> dict:
     steps: list[dict] = []
 
     # 1. Motor común (una vez por esquema).
-    if layout:
-        engine = SQL_ROOT / "modo_layout"
-        files = ["rpt_zlib.sql", "rpt_pdf.pks", "rpt_pdf.pkb", "rpt_layout.pks", "rpt_layout.pkb"]
+    engine = SQL_ROOT / "modo_layout"
+    files = ["rpt_zlib.sql", "rpt_pdf.pks", "rpt_pdf.pkb", "rpt_layout.pks", "rpt_layout.pkb"]
+    steps.append(_step(
+        "engine", "Instalar el motor PDF", "schema",
+        "Los reportes en modo layout dibujan el PDF con los packages RPT_PDF y RPT_LAYOUT. "
+        "Se instalan una sola vez en el parsing schema de la aplicación (el esquema dueño de las tablas; "
+        "en APEX: Shared Components > Security Attributes > Parsing Schema).",
+        ["En APEX: SQL Workshop > SQL Scripts > Upload. Suba y ejecute (Run), en este orden:",
+         *[f"   {name}" for name in files],
+         "rpt_zlib.sql es Java (comprime el PDF): si la base no tiene Java, omítalo.",
+         "Alternativa: en SQL Developer abra install.sql y ejecútelo con F5 (Run Script).",
+         "Si ya lo instaló para otro reporte, márquelo hecho: solo se repite al actualizar la herramienta."],
+        _fingerprint(*(engine / name for name in files)),
+        check=_verify_sql(["RPT_PDF", "RPT_LAYOUT"]),
+        copy=[("Copiar la ruta de la carpeta", str(engine))], open_folder="engine"))
+    if viewer:
         steps.append(_step(
-            "engine", "Instalar el motor PDF", "schema",
-            "Los reportes en modo layout dibujan el PDF con los packages RPT_PDF y RPT_LAYOUT. "
-            "Se instalan una sola vez en el parsing schema de la aplicación (el esquema dueño de las tablas; "
-            "en APEX: Shared Components > Security Attributes > Parsing Schema).",
-            ["En APEX: SQL Workshop > SQL Scripts > Upload. Suba y ejecute (Run), en este orden:",
-             *[f"   {name}" for name in files],
-             "rpt_zlib.sql es Java (comprime el PDF): si la base no tiene Java, omítalo.",
-             "Alternativa: en SQL Developer abra install.sql y ejecútelo con F5 (Run Script).",
-             "Si ya lo instaló para otro reporte, márquelo hecho: solo se repite al actualizar la herramienta."],
-            _fingerprint(*(engine / name for name in files)),
-            check=_verify_sql(["RPT_PDF", "RPT_LAYOUT"]),
-            copy=[("Copiar la ruta de la carpeta", str(engine))], open_folder="engine"))
-        if viewer:
-            steps.append(_step(
-                "visor", "Instalar el visor de PDF", "schema",
-                "Para ver el PDF en una pestaña, el servidor lo guarda unos minutos y lo entrega por ORDS. "
-                "Requiere ORDS habilitado en el esquema (SQL Workshop > RESTful Services).",
-                ["SQL Workshop > SQL Scripts > Upload: suba rpt_visor.sql y ejecútelo (Run).",
-                 "Crea la tabla, el package RPT_VISOR, el servicio ORDS y un job que borra los PDF a los 10 minutos."],
-                _fingerprint(engine / "rpt_visor.sql"),
-                check=_verify_sql(["RPT_VISOR"]),
-                copy=[("Copiar la ruta de rpt_visor.sql", str(engine / "rpt_visor.sql"))], open_folder="engine"))
-    else:
-        engine_file = SQL_ROOT / "modo_simple" / "pkg_corporate_reports.sql"
-        steps.append(_step(
-            "engine", "Instalar el package común", "schema",
-            "Los reportes en modo tabla usan PKG_CORPORATE_REPORTS (APEX_DATA_EXPORT). "
-            "Se instala una sola vez en el parsing schema de la aplicación.",
-            ["SQL Workshop > SQL Scripts > Upload: suba pkg_corporate_reports.sql y ejecútelo (Run).",
-             "Si ya lo instaló para otro reporte, márquelo hecho."],
-            _fingerprint(engine_file), check=_verify_sql(["PKG_CORPORATE_REPORTS"]),
-            copy=[("Copiar la ruta del archivo", str(engine_file))], open_folder="engine"))
+            "visor", "Instalar el visor de PDF", "schema",
+            "Para ver el PDF en una pestaña, el servidor lo guarda unos minutos y lo entrega por ORDS. "
+            "Requiere ORDS habilitado en el esquema (SQL Workshop > RESTful Services).",
+            ["SQL Workshop > SQL Scripts > Upload: suba rpt_visor.sql y ejecútelo (Run).",
+             "Crea la tabla, el package RPT_VISOR, el servicio ORDS y un job que borra los PDF a los 10 minutos."],
+            _fingerprint(engine / "rpt_visor.sql"),
+            check=_verify_sql(["RPT_VISOR"]),
+            copy=[("Copiar la ruta de rpt_visor.sql", str(engine / "rpt_visor.sql"))], open_folder="engine"))
 
     # 2. Package del reporte (cada compilación).
-    if layout:
-        package = (report.get("package") or "rpt_reporte").lower()
-        package_file = expected_artifact(result, f"{package}.sql")
-        exists = package_file is not None and package_file.exists()
-        steps.append(_step(
-            "package", f"Instalar el package {package.upper()}", "compile",
-            "Contiene las consultas y el diseño de este reporte. Cada vez que compile cambia: vuelva a "
-            "ejecutarlo para que APEX use la versión nueva.",
-            ["SQL Workshop > SQL Scripts > Upload: suba este archivo y ejecútelo (Run):",
-             f"   {package_file or package + '.sql'}",
-             "En el resultado debe decir «Statements Processed» sin errores."
-             + ("" if exists else " (Aún no existe: se genera al pulsar Compilar.)")],
-            _fingerprint(package_file) if package_file else "pendiente",
-            check=_verify_sql([package.upper()]) + "\n-- Si sale INVALID: select * from user_errors order by name, sequence;",
-            copy=[("Copiar la ruta del archivo", str(package_file) if package_file else "")], open_folder="project"))
+    package = (report.get("package") or "rpt_reporte").lower()
+    package_file = expected_artifact(result, f"{package}.sql")
+    exists = package_file is not None and package_file.exists()
+    steps.append(_step(
+        "package", f"Instalar el package {package.upper()}", "compile",
+        "Contiene las consultas y el diseño de este reporte. Cada vez que compile cambia: vuelva a "
+        "ejecutarlo para que APEX use la versión nueva.",
+        ["SQL Workshop > SQL Scripts > Upload: suba este archivo y ejecútelo (Run):",
+         f"   {package_file or package + '.sql'}",
+         "En el resultado debe decir «Statements Processed» sin errores."
+         + ("" if exists else " (Aún no existe: se genera al pulsar Compilar.)")],
+        _fingerprint(package_file) if package_file else "pendiente",
+        check=_verify_sql([package.upper()]) + "\n-- Si sale INVALID: select * from user_errors order by name, sequence;",
+        copy=[("Copiar la ruta del archivo", str(package_file) if package_file else "")], open_folder="project"))
 
     # 3. La página.
     steps.append(_step(
@@ -802,7 +485,8 @@ def build_apex_steps(result: CompilationResult) -> dict:
                 extras.append(f"Format Mask: {item['mask']}")
             lines.append(f"   {item['item']} — {detail}" + (f" ({'; '.join(extras)})" if extras else ""))
         for item in global_items:
-            lines.append(f"   {item['item']} — en la Global Page (página 0): Select List con valores {item['mask']}")
+            lines.append(f"   {item['item']} — en la Global Page (página 0): "
+                         f"{ITEM_TYPES.get(item['type'], item['type'])}")
         steps.append(_step(
             "items", "Crear los filtros (Page Items)", "change",
             "El reporte toma el valor de cada filtro desde estos campos de la página.",
@@ -824,7 +508,7 @@ def build_apex_steps(result: CompilationResult) -> dict:
             _fingerprint(viewer_button_js(definition)),
             copy=[("Copiar el JavaScript", viewer_button_js(definition)), ("Copiar «VER»", "VER")]))
     else:
-        button = _download_button(result)
+        button = DOWNLOAD_BUTTON
         steps.append(_step(
             "button", f"Crear el botón {button}", "page",
             "El botón envía la página; el proceso del paso siguiente responde con el archivo.",
@@ -846,7 +530,7 @@ def build_apex_steps(result: CompilationResult) -> dict:
              "Si ya existe, reemplace todo el código: cambia al compilar."],
             _fingerprint(code), copy=[("Copiar el proceso", code), ("Copiar el nombre", viewer)]))
     else:
-        button = _download_button(result)
+        button = DOWNLOAD_BUTTON
         steps.append(_step(
             "process", "Crear el proceso de descarga", "compile",
             "Genera el archivo en el servidor y lo envía al navegador cuando se pulsa el botón.",
@@ -862,11 +546,10 @@ def build_apex_steps(result: CompilationResult) -> dict:
         "test", "Probar el reporte", "compile",
         "Confirma que todo lo anterior quedó bien conectado.",
         ["Ejecute la página (Run), complete los filtros y pulse el botón: "
-         + (_viewer_result() if viewer else "debe descargarse el " + ("PDF." if layout else "archivo.")),
+         + (_viewer_result() if viewer else "debe descargarse el PDF."),
          "Pruebe también filtros vacíos, uno que no devuelva filas y un usuario sin permiso.",
          "Si falla, vea «Si algo falla» al final de esta ventana."],
-        _fingerprint(code, *([expected_artifact(result, f"{(report.get('package') or '').lower()}.sql")]
-                             if layout else []))))
-    return {"steps": steps, "page": page, "viewer": bool(viewer), "layout": layout,
-            "disposition": report.get("disposition", "attachment") if layout else None,
-            "troubleshooting": _troubleshooting(layout)[2:], "guide": build_apex_guide(result)}
+        _fingerprint(code, expected_artifact(result, f"{(report.get('package') or '').lower()}.sql"))))
+    return {"steps": steps, "page": page, "viewer": bool(viewer), "layout": True,
+            "disposition": report.get("disposition", "attachment"),
+            "troubleshooting": _troubleshooting()[2:], "guide": build_apex_guide(result)}

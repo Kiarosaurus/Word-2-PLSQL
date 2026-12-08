@@ -52,7 +52,7 @@ def build_docx(path: Path, cells: list[str], header: str = "{{FIELD:F_NOMBRE}}",
                     cells=cells, widths=[20, 30, 30], aligns=["C", "R", "R"], totals={1: total})
     raw = path.with_suffix(".raw.docx")
     document.save(raw)
-    tool._sample._normalize_docx_archive(raw, path)
+    tool._normalize_docx_archive(raw, path)
     raw.unlink()
     return path
 
@@ -85,7 +85,7 @@ def build_sections_docx(path: Path) -> Path:
     tool.text_cell(rows[6].cells[2], "{{SUM:PENSION3}}")
     raw = path.with_suffix(".raw.docx")
     document.save(raw)
-    tool._sample._normalize_docx_archive(raw, path)
+    tool._normalize_docx_archive(raw, path)
     raw.unlink()
     return path
 
@@ -520,7 +520,7 @@ class ReportsSectionsTests(unittest.TestCase):
         tool.text_cell(table.rows[2].cells[0], "{{COLUMN:F_PEN}}")
         path = self.root / "g.docx"
         document.save(self.root / "g.raw.docx")
-        tool._sample._normalize_docx_archive(self.root / "g.raw.docx", path)
+        tool._normalize_docx_archive(self.root / "g.raw.docx", path)
         diagnostics = Diagnostics()
         template = read_layout_template(path, diagnostics, self.model)
         self.assertIsNotNone(template, diagnostics.to_dict())
@@ -591,7 +591,7 @@ class ReportsImportTests(unittest.TestCase):
         tool.text_cell(table.rows[1].cells[0], "{{AUTO:F_PEN}}")
         raw, path = self.root / "ambiguous.raw.docx", self.root / "ambiguous.docx"
         document.save(raw)
-        tool._sample._normalize_docx_archive(raw, path)
+        tool._normalize_docx_archive(raw, path)
         raw.unlink()
         diagnostics = Diagnostics()
         self.assertIsNone(read_layout_template(path, diagnostics, load_reports_model(FIXTURE, Diagnostics())))

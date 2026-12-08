@@ -4,17 +4,13 @@ from __future__ import annotations
 import re
 
 import pytest
-from docx import Document
 from docx.enum.style import WD_STYLE_TYPE
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
 from corporate_report_compiler.compiler import compile_project
-from corporate_report_compiler.diagnostics import Diagnostics
-from corporate_report_compiler.docx_reader import read_template
 from corporate_report_compiler.studio import preview_project
-from tests.support import build_valid_docx
-from tests.test_layout import base_document, data_table, save, tool
+from tests.test_layout import base_document, data_table, tool
 from tests.test_side_layout import project_for, read
 
 
@@ -142,16 +138,3 @@ def test_style_survives_compilation_and_preview(tmp_path):
     assert 'border-top:1.5pt dotted #123ABC' in html       # el borde inferior es una línea horizontal
     assert 'border-left:1.5pt double #123ABC' in html
 
-
-def test_simple_mode_reports_its_border_style_limit(tmp_path):
-    path = build_valid_docx(tmp_path / "simple.docx")
-    doc = Document(path)
-    t = doc.tables[0]
-    for row in t.rows:
-        for cell in row.cells:
-            for node in cell._tc.tcPr.find(qn("w:tcBorders")):
-                node.set(qn("w:val"), "dotted")
-    save(doc, path)
-    diagnostics = Diagnostics()
-    assert read_template(path, diagnostics) is not None, diagnostics.to_dict()
-    assert any(d.code == "DOCX-STYLE-015" for d in diagnostics.items)

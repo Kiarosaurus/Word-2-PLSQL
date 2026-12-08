@@ -4,106 +4,105 @@
 
 **Versión:** 1.0  
 **Destinatarios:** personal de Informática que diseña reportes y desarrolladores Oracle APEX  
-**Salida:** PDF o XLSX mediante `APEX_DATA_EXPORT`
+**Salida:** PDF dibujado en la base de datos por `RPT_PDF` y `RPT_LAYOUT`
 
 ## 1. Qué resuelve esta herramienta
 
-La herramienta permite diseñar en Microsoft Word un reporte tabular corporativo, validar la plantilla en una computadora local y generar el bloque PL/SQL mínimo que se copiará en APEX. Word no genera el PDF y el DOCX no se carga al servidor: la apariencia compatible se traduce a configuración declarativa y el paquete común `PKG_CORPORATE_REPORTS` genera la descarga con APIs nativas de APEX.
+La herramienta permite diseñar en Microsoft Word un reporte corporativo, validar la plantilla en una computadora local y generar lo que se instala en APEX: un package PL/SQL por reporte y el bloque del proceso de descarga. Word no genera el PDF y el DOCX no se carga al servidor: la apariencia compatible se traduce a un layout declarativo y los motores comunes `RPT_PDF` y `RPT_LAYOUT` dibujan el PDF dentro de la base.
 
 En la VM de APEX/ORDS no se instalan Word, LibreOffice, Python, Docker ni un motor de impresión. Python y Word se usan únicamente en el equipo del diseñador.
 
-El flujo está pensado para reportes de una consulta SQL, un título, una tabla y un pie. No es un conversor general de Word ni reproduce diseños libres de Oracle Reports.
+El flujo admite varias consultas, varias tablas, grupos, totales, encabezados y pies, columnas laterales e imágenes (sección 13). No es un conversor general de Word: lo que el Word dibuja fuera de ese contrato se rechaza o se avisa.
 
 ```flujo
 # Figura 1. Flujo completo de un reporte
-Informática | Diseñar la plantilla Word | sección 4: título, tabla de dos filas y pie con marcadores {{...}}
-Compilador | Nuevo desde Word | copia el Word a proyectos\<nombre>\ y crea automáticamente generado\<nombre>.sql y .report.json (sección 2.2)
-Informática | Completar SQL y proyecto | secciones 5 y 6; ambos archivos se pueden editar a mano en cualquier momento
+Informática | Diseñar la plantilla Word | secciones 4 y 13: tablas, grupos y textos con marcadores {{...}}
+Compilador | Nuevo desde Word | copia el Word a proyectos\<nombre>\ y crea automáticamente generado\q_<consulta>.sql y el .report.json (sección 2.2)
+Informática | Completar SQL y proyecto | secciones 5 y 6; ambos se pueden editar a mano en cualquier momento
 Compilador | Validar | revisa DOCX, SQL y proyecto sin escribir archivos (sección 7)
 ? Compilador | ¿Sin errores? | No: corregir según el código del diagnóstico (sección 11) y validar otra vez
-Compilador | Compilar | genera automáticamente apex_process.sql junto al DOCX, y template.json y validation.json en generado\
-APEX | Instalar el package (una vez) y pegar apex_process.sql | secciones 8 y 9
-Usuario final | Pulsar Descargar | APEX_DATA_EXPORT entrega el PDF o el XLSX
+Compilador | Compilar | genera automáticamente rpt_<nombre>.sql y apex_process.sql junto al DOCX, y layout.json y validation.json en generado\
+APEX | Instalar los motores (una vez), el package del reporte y pegar apex_process.sql | secciones 8, 9 y 13.3
+Usuario final | Pulsar Descargar | RPT_LAYOUT entrega el PDF
 ```
 
 ## 2. Conceptos esenciales
 
 | Elemento | Dónde vive | Responsabilidad |
 |---|---|---|
-| Plantilla .docx | Equipo local y repositorio de Informática | Define título, columnas y estilos admitidos |
-| Consulta .sql | Proyecto del reporte | Devuelve los datos y los textos que se imprimirán |
-| Proyecto .report.json | Proyecto del reporte | Une plantilla, SQL, Page Items, exclusiones y anchos |
-| Compilador | Equipo local | Valida y genera template.json, validation.json y apex_process.sql |
-| PKG_CORPORATE_REPORTS | Base de datos de APEX | Ejecuta el SQL con binds y descarga PDF/XLSX |
+| Plantilla .docx | Equipo local y repositorio de Informática | Define el diseño: textos, tablas, grupos y estilos |
+| Consultas q_*.sql | Proyecto del reporte | Devuelven los datos y los textos que se imprimirán |
+| Proyecto .report.json | Proyecto del reporte | Une plantilla, consultas, parámetros (Page Items) y constantes |
+| Compilador | Equipo local | Valida y genera layout.json, validation.json, rpt_<nombre>.sql y apex_process.sql |
+| RPT_PDF y RPT_LAYOUT | Base de datos de APEX | Motores comunes: dibujan el PDF a partir del layout |
+| RPT_<CÓDIGO> | Base de datos de APEX | Package del reporte: sus consultas y su layout |
 | Page Items | Página APEX | Proporcionan filtros mediante estado de sesión |
 
 ### 2.1 Qué se genera automáticamente y qué se edita a mano
 
-Esta tabla es del modo simple. En el modo layout (sección 13), que incluye todos los reportes migrados desde Oracle Reports, se editan `generado\q_<consulta>.sql` y `generado\codigo_reports\*.sql`, y la compilación genera `generado\layout.json`, `rpt_<código>.sql` y `apex_process.sql`.
-
-La herramienta automatiza todo lo que puede deducirse de la plantilla Word. Ningún archivo queda bloqueado: el usuario siempre puede abrir y editar directamente el `.report.json` y el `.sql` con un editor de texto.
+La herramienta automatiza todo lo que puede deducirse de la plantilla Word. Ningún archivo queda bloqueado: el usuario siempre puede abrir y editar directamente el `.report.json` y los `.sql` con un editor de texto.
 
 | Archivo | Cómo se crea | Cuándo se actualiza | Edición directa |
 |---|---|---|---|
 | <nombre>.docx | A mano en Word; «Nuevo desde Word» lo copia a proyectos\<nombre>\ | Cuando el diseñador la cambia o se vuelve a cargar | Sí: es la fuente del diseño |
 | generado\<nombre>.report.json | **Automáticamente** con «Nuevo desde Word», a partir de los marcadores del Word | Al cargar el DOCX; después se ajusta a mano | Sí, en cualquier momento |
-| generado\<nombre>.sql | **Automáticamente** (esqueleto con un filtro por columna) con «Nuevo desde Word» | Al cargar el DOCX; después se ajusta a mano | Sí, en cualquier momento |
-| generado\template.json | **Automáticamente** en cada compilación, leyendo el DOCX, el SQL y el proyecto | En cada compilación | Posible, pero la siguiente compilación lo reemplaza |
+| generado\q_<consulta>.sql | **Automáticamente** (esqueleto, o el SQL de Oracle Reports si se cargó el .rdf) | Al cargar el DOCX; después se ajusta a mano | Sí, en cualquier momento |
+| generado\codigo_reports\*.sql | **Automáticamente** al migrar desde Oracle Reports (fórmulas) | Al cargar el DOCX con el .rdf | Sí, en cualquier momento |
+| generado\layout.json | **Automáticamente** en cada compilación, leyendo el DOCX, los SQL y el proyecto | En cada compilación | Posible, pero la siguiente compilación lo reemplaza |
 | generado\validation.json | **Automáticamente** en cada compilación | En cada compilación | No tiene sentido editarlo |
+| rpt_<nombre>.sql | **Automáticamente** en cada compilación, junto al DOCX | En cada compilación | Posible antes de instalarlo, pero la siguiente compilación lo reemplaza |
 | apex_process.sql | **Automáticamente** en cada compilación, junto al DOCX | En cada compilación | Posible antes de pegarlo en APEX, pero la siguiente compilación lo reemplaza |
 
-Al cambiar la plantilla Word **no hace falta rehacer ningún JSON a mano**: basta con volver a compilar y `template.json` y `apex_process.sql` se regeneran solos con las nuevas etiquetas, estilos, orden de columnas, título, pie y orientación. Solo se toca el proyecto o el SQL cuando el cambio de Word introduce algo que no puede deducirse del documento:
+Al cambiar la plantilla Word **no hace falta rehacer ningún JSON a mano**: basta con volver a compilar y `layout.json`, el package y `apex_process.sql` se regeneran solos con los nuevos textos, estilos, tablas y marcadores. Solo se toca el proyecto o el SQL cuando el cambio de Word introduce algo que no puede deducirse del documento:
 
 | Cambio en la plantilla Word | Qué hacer |
 |---|---|
-| Etiquetas de la fila 1, fuentes, tamaños, colores, fondos, bordes, orientación, textos fijos del título o del pie, orden de columnas | Nada: recompilar. Todo se toma automáticamente del DOCX |
-| Nueva columna {{COLUMN:ALIAS}} | Añadir ALIAS al SELECT del .sql; opcionalmente su ancho en column_widths |
-| Columna eliminada | Quitar su alias de column_widths (si no, PROJECT-052) y de excluded_columns (si no, advertencia PROJECT-042) |
-| Nuevo {{FIELD:NOMBRE}} | Añadir su entrada en fields (sección 6.2) |
-| {{FIELD:NOMBRE}} eliminado | Quitar su entrada de fields |
-| Plantilla rehecha por completo | Volver a usar «Nuevo desde Word» con el mismo nombre: regenera el proyecto y guarda antes una versión del anterior (sección 2.2) |
+| Textos fijos, fuentes, tamaños, colores, fondos, bordes, márgenes, orden de columnas | Nada: recompilar. Todo se toma automáticamente del DOCX |
+| Nuevo {{COLUMN:CONSULTA.COLUMNA}} | Añadir COLUMNA al SELECT de generado\q_<consulta>.sql |
+| Nueva consulta en el Word | «Agregar al proyecto lo que pide el Word» o `proyecto sincronizar` (LAYOUT-PROJECT-040) y escribir su SQL |
+| Nuevo {{FIELD:NOMBRE}} de texto fijo | «Agregar al proyecto lo que pide el Word» y escribir su valor en `constants` (LAYOUT-PROJECT-042) |
+| Plantilla rehecha por completo | «Actualizar Word…» conserva el proyecto; «Nuevo desde Word» con el mismo nombre lo regenera y guarda antes una versión del anterior (sección 2.2) |
 
-El validador local indica qué falta en el proyecto (por ejemplo `TOKEN-020` para un `{{FIELD:...}}` sin entrada en `fields`, o `PROJECT-052` para un ancho de una columna que ya no está en el Word). El compilador no ejecuta el SQL. Un alias de `{{COLUMN:...}}` que el `SELECT` no devuelve lo detecta la revisión del SQL (`revisar-sql` o la pestaña Problemas, SQL-REV-010). La compilación todavía no lo bloquea: revíselo antes de instalar y pruebe el SQL en SQL Workshop después de añadir columnas.
-
-Si se desea un estilo distinto del que tiene el Word sin abrir Word, puede escribirse directamente en `style_overrides` del `.report.json` (sección 6); ese valor prevalece sobre el extraído automáticamente del DOCX.
+El validador local indica qué falta en el proyecto. El compilador no ejecuta el SQL. Una columna de `{{COLUMN:...}}` que el `SELECT` no devuelve lo detecta la revisión del SQL (`revisar-sql` o la pestaña Problemas, SQL-REV-010), que detiene la compilación salvo que la acepte con «Compilar de todos modos». Pruebe el SQL en SQL Workshop después de añadir columnas.
 
 ### 2.2 Carpeta de proyectos
 
 Cada reporte vive en su carpeta de `proyectos\`. El nombre del reporte (su **código**) es el nombre del DOCX: `ventas.docx` es el reporte `ventas`. La carpeta se llama `P<página> - <código> - <descripción>`:
 
 - `P42 - ventas - Ventas del mes`, con descripción, o `P42 - ventas`, sin ella.
-- **Página.** Es la de los Page Items del proyecto en APEX (`P42_…`). Mientras los Page Items no tengan número (`PXX_…`), la carpeta va sin página: `ventas - Ventas del mes`.
+- **Página.** Es la de los Page Items del proyecto en APEX (`P42_…`). Si el proyecto aún no declara Page Items, se conserva la que ya tiene el nombre de la carpeta. Mientras los Page Items no tengan número (`PXX_…`), la carpeta va sin página: `ventas - Ventas del mes`.
 - **Descripción.** Es opcional. Se escribe al crear el proyecto o después, en la pestaña «Proyecto» de la ventana de trabajo.
-- **Qué no cambia.** El código no cambia: es el nombre del Word y de los archivos de `generado\`. Por eso cambiar la página o la descripción no cambia nada de lo que se compila.
+- **Qué no cambia.** El código no cambia: es el nombre del Word, del package (`RPT_VENTAS`) y de los archivos de `generado\`. Por eso cambiar la página o la descripción no cambia nada de lo que se compila.
 
-En la carpeta del reporte queda solo lo que se mira o se sube; el material de trabajo va en la subcarpeta `generado\`, que existe siempre:
+En la carpeta del reporte queda solo lo que se mira o se instala; el material de trabajo va en la subcarpeta `generado\`, que existe siempre:
 
 ```
 proyectos\
   P42 - ventas - Ventas del mes\
     ventas.docx               <- plantilla (se edita en Word)
-    apex_process.sql          <- lo único que se pega en APEX
+    rpt_ventas.sql            <- package del reporte: se ejecuta en la base
+    apex_process.sql          <- se pega en el proceso de la página APEX
     generado\                 <- no se sube a APEX
-      ventas.sql              <- consulta fuente; su texto se incrusta en apex_process.sql
-      ventas.report.json      <- binds, campos, anchos, estilos
-      template.json           <- definición compilada
+      q_ventas.sql            <- una consulta por archivo; su texto se incrusta en rpt_ventas.sql
+      ventas.report.json      <- consultas, parámetros, constantes
+      layout.json             <- definición compilada
       validation.json         <- diagnósticos
 ```
 
-El `.sql` no se sube a APEX como archivo: al compilar, la consulta se copia dentro de `apex_process.sql`. El package común `sql\modo_simple\pkg_corporate_reports.sql` se instala aparte, una sola vez por esquema (sección 8).
+Los `q_*.sql` no se suben a APEX como archivos: al compilar, las consultas se copian dentro de `rpt_<nombre>.sql`. Los motores comunes de `sql\modo_layout\` se instalan aparte, una sola vez por esquema (sección 8).
 
 Reglas de la carpeta:
 
 - Si el DOCX elegido está en otra carpeta (Descargas, correo, red), se **copia** a la carpeta del reporte con su nombre (`ventas.docx`). Si ya está allí, se usa en su sitio.
 - Al volver a cargar un Word, se usa la carpeta que ya tiene ese reporte, se llame como se llame (`ventas`, `P42 - ventas` o `P42 - ventas - Ventas del mes`): no se crea otra.
 - **Renombrar las carpetas existentes.** Para pasar las carpetas de la carpeta principal al formato, desde la línea de comandos: `nombres` lista las que no lo siguen y cómo quedarían; `nombres --aplicar` las renombra. Las de subcarpetas como `demo\` no se tocan. Excluya con `--excluir <carpeta>` las que tengan scripts instalados con su ruta, como `ticket`. Si un archivo del proyecto está abierto (el Word), esa carpeta no se renombra y se avisa.
-- Si se vuelve a cargar un DOCX con el **mismo nombre**, la herramienta pide confirmación y reemplaza solo sus archivos conocidos: el DOCX, `apex_process.sql` y los cuatro de `generado\`. Antes guarda una versión del proyecto completo en `proyectos\<nombre>\.versiones\` (se conservan las 3 más recientes).
-- **Versiones del proyecto.** Una versión es una copia del proyecto completo (Word, `generado\` y `apex_process.sql`), en `proyectos\<nombre>\.versiones\`. Se guarda sola antes de que la herramienta reemplace o modifique archivos (volver a cargar o actualizar el Word, cambiar Page Items, esquemas o DB links, aplicar correcciones, restaurar) y al compilar sin errores (queda marcada como *válida*). Si nada cambió desde la última, no se crea otra. Se conservan las 3 más recientes, pero nunca se borra la última válida. Todo es local: no usa red ni Git. Desde la línea de comandos: `versiones --project <carpeta>` las lista; `--guardar "nota"`, `--comparar <versión>` y `--restaurar <versión>` (que guarda antes el estado actual). Para restaurar, cierre el Word del proyecto.
+- Si se vuelve a cargar un DOCX con el **mismo nombre**, la herramienta pide confirmación y reemplaza solo sus archivos conocidos: el DOCX, los archivos compilados y los de `generado\` que crea la carga. Antes guarda una versión del proyecto completo en `proyectos\<nombre>\.versiones\` (se conservan las 3 más recientes).
+- **Versiones del proyecto.** Una versión es una copia del proyecto completo (Word, `generado\`, `rpt_<nombre>.sql` y `apex_process.sql`), en `proyectos\<nombre>\.versiones\`. Se guarda sola antes de que la herramienta reemplace o modifique archivos (volver a cargar o actualizar el Word, cambiar Page Items, esquemas o DB links, aplicar correcciones, restaurar) y al compilar sin errores (queda marcada como *válida*). Si nada cambió desde la última, no se crea otra. Se conservan las 3 más recientes, pero nunca se borra la última válida. Todo es local: no usa red ni Git. Desde la línea de comandos: `versiones --project <carpeta>` las lista; `--guardar "nota"`, `--comparar <versión>` y `--restaurar <versión>` (que guarda antes el estado actual). Para restaurar, cierre el Word del proyecto.
 - Cualquier **otro archivo** que se guarde en la carpeta del reporte o en `generado\` (notas, capturas, documentación) no se toca nunca.
-- La compilación reemplaza únicamente `apex_process.sql`, `generado\template.json` y `generado\validation.json`.
+- La compilación reemplaza únicamente `rpt_<nombre>.sql`, `apex_process.sql`, `generado\layout.json` y `generado\validation.json`.
 - Las rutas del `.report.json` no pueden salir de `proyectos\<nombre>\` (`PROJECT-005`).
 
-Los proyectos de demostración `proyectos\demo\entidades\` (modo simple) y `proyectos\demo\estado_cuenta\` (modo layout) siguen la misma organización; su documentación común es `proyectos\demo\README.docx`.
+El proyecto de demostración `proyectos\demo\estado_cuenta\` sigue la misma organización; su documentación es `proyectos\demo\README.docx`.
 
 ```flujo
 # Figura 2. Cargar un DOCX en la carpeta de proyectos
@@ -111,8 +110,8 @@ Usuario | Elegir el .docx | desde cualquier carpeta
 Compilador | Validar la plantilla | si no es válida, se informa y no se toca ningún archivo
 ? Compilador | ¿proyectos\<nombre>\ está vacío o no existe? | No: pedir confirmación; si se acepta, guardar una versión del proyecto y reemplazar cada archivo conocido
 Compilador | Copiar el Word a proyectos\<nombre>\<nombre>.docx | se omite si el DOCX ya estaba allí
-Compilador | Escribir generado\<nombre>.sql y generado\<nombre>.report.json | esqueleto: un alias y un filtro opcional por columna; un campo por {{FIELD:…}}
-Usuario | Ajustar SQL y proyecto, validar y compilar | apex_process.sql aparece junto al DOCX
+Compilador | Escribir generado\q_<consulta>.sql y generado\<nombre>.report.json | una consulta por cada CONSULTA que nombra el Word; una constante por {{FIELD:…}} de texto fijo
+Usuario | Ajustar SQL y proyecto, validar y compilar | rpt_<nombre>.sql y apex_process.sql aparecen junto al DOCX
 ```
 
 ## 3. Requisitos locales
@@ -277,14 +276,14 @@ Al guardar con «Actualizar Word» o aplicar cambios de Page Items, esquemas y D
 
 | Botón | Resultado |
 |---|---|
-| Nuevo desde Word… | Copia el Word a proyectos\<nombre>\ y crea **automáticamente** en generado\ el <nombre>.report.json y el <nombre>.sql, con un filtro opcional por columna. Cada filtro se enlaza a un Page Item PXX_<ALIAS> (o P42_<ALIAS> si indica el número de página) y cada {{FIELD:NOMBRE}} a PXX_<NOMBRE>. Si la carpeta ya existe, pide confirmación y guarda antes una versión del proyecto (sección 2.2). |
+| Nuevo desde Word… | Copia el Word a proyectos\<nombre>\ y crea **automáticamente** en generado\ el <nombre>.report.json y un q_<consulta>.sql por cada consulta que nombra el Word; cada {{FIELD:NOMBRE}} de texto fijo pasa a `constants`. Si la carpeta ya existe, pide confirmación y guarda antes una versión del proyecto (sección 2.2). |
 | Nuevo desde Oracle Reports… | Lee directamente el `.rdf` o `.xml`, crea un Word inicial con orientación, consultas, grupos y totales inferidos, coloca los marcadores `COLUMN`, `SUM`, `FIELD` y `GROUP`, copia el SQL real y deja seleccionado el nuevo proyecto. El Word usa el estilo compacto de los reportes operativos: Arial, encabezado institucional, tablas grises y A4 vertical u horizontal según el RDF. No reemplaza proyectos existentes. |
 | Actualizar Word… | Reemplaza **solo** la plantilla Word del proyecto seleccionado (antes guarda una versión del proyecto) y conserva todo lo ajustado: Page Items, título, constantes, los q_*.sql con el esquema/DB link de sus tablas y las fórmulas corregidas. Si el Word nuevo usa datos que el proyecto no tenía, agrega la consulta (con su SQL de Oracle Reports y el mismo esquema/DB link que ya usan esas tablas), los Page Items de la misma página y las constantes; si tiene errores, no cambia nada. Al terminar, recompila automáticamente. Úselo en vez de «Nuevo desde Word» cuando el proyecto ya existe. |
 | Validar | Revisa DOCX, SQL y proyecto sin escribir archivos y, si es válido, muestra los mismos pasos de APEX que Compilar y activa «Copiar el proceso APEX». Si hay errores (por ejemplo de DB link o entre la plantilla y el .rdf), Validar y Compilar muestran **solo** los errores, en negrita, cada uno con su ubicación y su solución. |
-| Compilar | Genera **automáticamente** apex_process.sql en proyectos\<nombre>\ y template.json y validation.json en generado\, y muestra qué subir a APEX y dónde: el package, la tabla de Page Items con su tipo sugerido, el botón, el proceso y la ruta exacta de apex_process.sql. |
+| Compilar | Genera **automáticamente** rpt_<nombre>.sql y apex_process.sql en proyectos\<nombre>\ y layout.json y validation.json en generado\, y muestra qué subir a APEX y dónde: el package, la tabla de Page Items con su tipo sugerido, el botón, el proceso y la ruta exacta de apex_process.sql. |
 | Administrar items, tablas y funciones… | Ventana con tres pestañas. **Page Items**: muestra los items del proyecto y su uso; modo «Todos en una página» (escriba el número, por ejemplo 40, y todos los P30_… o PXX_… pasan a P40_…, con vista previa; los de la página 0 no cambian) o modo «Avanzado: uno por uno» (un campo por item). En avanzado también indica los valores iniciales del RDF y los predeterminados del proyecto. **Tablas (FROM)**: lista cada tabla de los FROM/JOIN de las consultas y de las fórmulas de Oracle Reports, cómo está escrita y dónde se usa. Escriba arriba el esquema y el DB link (por ejemplo BDATOS y DL_11G) y pulse «Aplicar» en cada tabla que lo necesite, o «Aplicar a todas»; «Quitar» la deja sin esquema ni DB link. **Funciones**: lista las funciones externas de las consultas y las fórmulas, su forma actual y dónde se usan. Puede aplicar esquema y DB link a una selección o a todas, o restaurar la llamada original del RDF. Las consultas se corrigen en generado\q_*.sql y las fórmulas en generado\codigo_reports\<fórmula>.sql; el RDF no cambia. Al aplicar o restaurar, recompila automáticamente; después vuelva a ejecutar el package en la base. |
 
-| Copiar el proceso APEX | Copia al portapapeles el bloque PL/SQL del proceso (el contenido de apex_process.sql), tras Validar o Compilar, y abre la ventana «Dónde pegar el código APEX»: qué debe estar instalado antes, los Page Items, dónde se pega el proceso, cómo probar y qué hacer si falla. Desde esa ventana, el botón «Instrucciones APEX detalladas» abre la guía completa según el modo (simple o layout): dónde se ejecuta cada SQL (SQL Scripts, SQL Developer con F5, SQL*Plus/SQLcl; nunca SQL Commands), qué se instala una sola vez y qué en cada compilación, la Page Global (página 0), cada Page Item con su tipo, el botón, el proceso y las pruebas. |
+| Copiar el proceso APEX | Copia al portapapeles el bloque PL/SQL del proceso (el contenido de apex_process.sql), tras Validar o Compilar, y abre la ventana «Dónde pegar el código APEX»: qué debe estar instalado antes, los Page Items, dónde se pega el proceso, cómo probar y qué hacer si falla. Desde esa ventana, el botón «Instrucciones APEX detalladas» abre la guía completa: dónde se ejecuta cada SQL (SQL Scripts, SQL Developer con F5, SQL*Plus/SQLcl; nunca SQL Commands), qué se instala una sola vez y qué en cada compilación, la Page Global (página 0), cada Page Item con su tipo, el botón, el proceso y las pruebas. |
 | Abrir carpeta de salida | Abre proyectos\<nombre>\, donde está apex_process.sql. |
 
 En **Funciones** se muestran llamadas externas tanto de `generado/q_*.sql` como de las fórmulas de Reports. Por ejemplo, `SF_FSRYC_LIQUIDEZ_REM(:cod) LIQ_DISP` de `Q_DATOS` puede convertirse en `BDATOS.SF_FSRYC_LIQUIDEZ_REM@DL_11G(:cod) LIQ_DISP`; el alias y el resto del SELECT se conservan. «Quitar cambios (RDF)» restaura la referencia original de cada función seleccionada desde el Modelo de Datos importado. Conserva el resto del SQL editado y guarda antes una versión del proyecto. Si la cantidad de llamadas cambió o el RDF tiene varias formas originales distintas, no escribe nada y explica por qué. «Eliminar solo DB link» conserva cualquier prefijo existente: `PAQUETE.FUNCION@DL_11G` vuelve a `PAQUETE.FUNCION`. Para eliminar también el esquema, seleccione explícitamente **Esquema** o **Paquete** y pulse «Eliminar esquema y DB link». La opción automática nunca elimina un prefijo. Para añadir un DB link a `BDATOS.FUNCION` o `PAQUETE.FUNCION`, deje Esquema vacío; el prefijo se conserva. La sintaxis resultante debe verificarse con Oracle y permisos `EXECUTE` sobre la función remota.
@@ -295,286 +294,174 @@ Una llamada sin prefijo como `SACA_NOMBRE@DL_11G` pasa a `SACA_NOMBRE` al elimin
 
 Los filtros PL/SQL simples de grupo del RDF con forma `TRUNC(:FORMULA) > 0` y los marcos repetitivos condicionados a un total de grupo `:CS_TOTAL > 0` se trasladan al layout del PDF. En PSR308W_1I esto excluye préstamos sin saldo de Q_LINEA y Q_4 y oculta la planilla completa cuando su saldo agrupado no es positivo. Los resúmenes `CS_` que vuelven a recorrer esas consultas aplican también el filtro por préstamo: `CF_TOTAL_LINEA2`, que suma `CS_SAL_CAP_ACT_1` y `CS_SAL_CAP_ACT11`, ya no incorpora préstamos excluidos. La vista previa no aplica esas reglas: los datos ficticios no ejecutan fórmulas PL/SQL, por lo que la decisión final de visibilidad se comprueba al instalar `rpt_layout` y el package regenerado en Oracle.
 
-Al cargar el Word, validar y compilar, el resultado empieza siempre con el bloque «PÁGINA APEX Y PAGE ITEMS»: recuerda la página APEX elegida (o XX si aún no tiene número) y lista los Page Items que deben existir en APEX, con su tipo y el bind o filtro al que alimentan.
+Al cargar el Word, validar y compilar, el resultado empieza siempre con el bloque «PÁGINA APEX Y PAGE ITEMS»: recuerda la página APEX elegida (o XX si aún no tiene número) y lista los Page Items que deben existir en APEX, con su tipo y el parámetro al que alimentan.
 
 En proyectos importados desde RDF, un `initialValue` literal convierte el argumento correspondiente del package en opcional. `apex_process.sql` mantiene el Page Item activo y añade `-- comentable. Valor default: ...` junto a la línea. Si Informática decide comentarla, la llamada nombrada omite ese argumento y el package usa el valor del RDF; los demás argumentos no cambian. No se convierten sustituciones dinámicas de Reports como `&date` en valores fijos.
-
-Ejemplo de lo que genera automáticamente en `generado\entidades.sql` para `entidades.docx` con página 42 (extracto comentado; los comentarios `--` son válidos en SQL):
-
-```
--- entidades.sql generado: reemplace tabla_origen y t."ALIAS" por los objetos reales
-select t."VDNI" as "VDNI",                 -- una línea por {{COLUMN:...}} del Word
-       t."VNOM" as "VNOM",
-       ...
-  from tabla_origen t
- where (:F_VDNI is null or t."VDNI" = :F_VDNI)   -- filtro opcional por columna
-   and (:F_VNOM is null or t."VNOM" = :F_VNOM)   -- borre los que no necesite
-   ...
-```
-
-El esqueleto es un punto de partida: reemplace `XX` por el número real de página, la tabla `tabla_origen` y las columnas por las reales, y elimine los filtros que no necesite (y su entrada en `bindings`).
 
 ## 4. Crear la plantilla Word
 
 ### 4.1 Estructura obligatoria
 
-La plantilla usa papel A4, una sola sección y exactamente una tabla principal de 1 a 50 columnas. Debe contener:
+La plantilla es un documento Word (`.docx`) con el papel, los márgenes, el encabezado y el pie que tendrá el PDF. Su contenido se arma con:
 
-1. Un párrafo previo a la tabla con `{{REPORT_TITLE}}` exactamente una vez.
-2. Una tabla de dos filas.
-3. Un pie de página real de Word, opcional pero recomendado.
+1. Párrafos de texto, con marcadores `{{...}}` donde va un dato.
+2. Tablas de maquetación (textos fijos, bordes, fondos, celdas combinadas) y tablas de datos (una fila con `{{COLUMN:CONSULTA.COLUMNA}}` que se repite por cada registro).
+3. Un encabezado y un pie de página de Word, que se repiten en cada hoja.
 
-El primer párrafo no se convierte en contenido exclusivo de la primera página: se compila como el encabezado de página nativo de `APEX_DATA_EXPORT` y puede repetirse en todas las páginas del PDF.
+Reglas generales:
 
-La tabla se construye así:
+- Use el mismo encabezado y pie en todas las páginas: desmarque «Primera página diferente» (`DOCX-STRUCT-003`).
+- El tamaño de página debe estar definido en Word (Disposición › Tamaño); el PDF usa ese papel y esa orientación (`DOCX-STYLE-010`).
+- Las secciones adicionales solo se admiten como secciones continuas para columnas laterales (sección 13.7).
 
-| Fila | Contenido | Ejemplo |
-|---|---|---|
-| 1 | Etiquetas literales que verá el usuario | DNI, Nombre completo, Departamento |
-| 2 | Un marcador de columna por celda | {{COLUMN:VDNI}}, {{COLUMN:VNOM}}, {{COLUMN:DEPARTAMENTO}} |
-
-La fila 2 es un prototipo técnico: no aparece como una fila del PDF. Su orden establece el orden contractual de las columnas.
+La sección 13.1 detalla cada elemento que admite el Word: tablas de datos, grupos, totales, cierres, columnas laterales e imágenes.
 
 ### 4.2 Marcadores admitidos
 
 | Marcador | Dónde se escribe | Uso |
 |---|---|---|
-| {{REPORT_TITLE}} | Párrafo previo a la tabla (obligatorio, una vez) | Título recibido por el proceso APEX (title del proyecto) |
-| {{FIELD:NOMBRE}} | Párrafo de título o pie de página | Campo escalar declarado en fields |
-| {{COLUMN:ALIAS}} | Fila 2 de la tabla, uno por celda | Columna tabular; ALIAS debe coincidir con el alias SQL |
-| {{APP_USER}} | Párrafo de título o pie de página | Usuario actual de APEX |
-| {{GENERATED_AT}} | Párrafo de título o pie de página | Fecha y hora de generación |
+| {{REPORT_TITLE}} | Cualquier párrafo, habitualmente el encabezado de Word | Título del reporte («title» del proyecto) |
+| {{FIELD:CONSULTA.COLUMNA}} | Cualquier párrafo o celda | Valor de la primera fila de una consulta |
+| {{FIELD:NOMBRE}} | Cualquier párrafo o celda | Valor de un parámetro o de una constante del proyecto |
+| {{COLUMN:CONSULTA.COLUMNA}} | Fila de detalle de una tabla de datos | Una fila por registro de la consulta |
+| {{SUM:…}}, {{AVG:…}}, {{COUNT:…}} | Filas de totales o de grupo | Totales de la tabla o del grupo |
+| {{APP_USER}} | Cualquier párrafo, habitualmente el pie | Usuario actual de APEX |
+| {{GENERATED_AT}} | Cualquier párrafo, habitualmente el encabezado | Fecha y hora de generación |
+| {{PAGE}} y {{PAGES}} | Encabezado o pie de Word | Número de página y total de páginas |
 
-Los identificadores se normalizan a mayúsculas y deben comenzar con una letra. No coloque SQL, fórmulas, condiciones, bucles ni código en un marcador.
+Los identificadores se normalizan a mayúsculas y deben comenzar con una letra. No coloque SQL, fórmulas, condiciones, bucles ni código en un marcador. La lista completa (grupos, cierres, visibilidad, bloques, columnas laterales) está en la sección 13.5 y en `docs\Marcadores_en_una_pagina.docx`; desde la línea de comandos, `marcadores`.
 
-Las plantillas de referencia de `templates/` y `proyectos/demo/entidades/entidades.docx` usan los cinco tipos a la vez. Así se ven en Word (los comentarios a la derecha no forman parte del documento):
-
-```
-{{REPORT_TITLE}}                  <- título; un salto de línea manual (Mayús+Intro)...
-Unidad: {{FIELD:UNIDAD}}          <- ...mantiene un único párrafo con un campo escalar
-
-| DNI             | Nombre completo  | Departamento            |   <- fila 1: texto literal
-| {{COLUMN:VDNI}} | {{COLUMN:VNOM}}  | {{COLUMN:DEPARTAMENTO}} |   <- fila 2: alias SQL
-
-Pie de página de Word:
-Usuario: {{APP_USER}} | Fecha: {{GENERATED_AT}}                   <- integrados, sin fields
-```
-
-Y así se resuelven al descargar el PDF:
+La plantilla de referencia `templates\estado_cuenta_layout.docx` (la misma de `proyectos\demo\estado_cuenta\`) muestra los marcadores más usados. Así se ven en Word (los comentarios a la derecha no forman parte del documento):
 
 ```
-Relación de entidades                       <- valor de "title" del .report.json
-Unidad: Oficina de Informática              <- fields: UNIDAD, origen CONSTANT
+Encabezado de Word:  {{FIELD:SISTEMA}}   ...   {{GENERATED_AT|DD/MM/YYYY}}
+                     {{REPORT_TITLE}}
 
-| DNI      | Nombre completo   | Departamento |
-| 40123456 | ANA PÉREZ RUIZ    | LIMA         |   <- una fila por registro del SELECT
-| ...      | ...               | ...          |
+Alumno : {{FIELD:ALUMNO.COD_ALUMNO}}  {{FIELD:ALUMNO.NOMBRE}}     <- primera fila de ALUMNO
 
-Usuario: JPEREZ | Fecha: 01/10/2026 10:15    <- usuario APEX y fecha de generación
+| Año                    | Mes | ... | TOTAL                                    |   <- títulos
+| {{COLUMN:CUOTAS.ANIO}} | ... | ... | {{COLUMN:CUOTAS.TOTAL|FM999G999G990D00}} |   <- una fila por registro
+|                        |     |     | {{SUM:CUOTAS.TOTAL|FM999G999G990D00}}    |   <- total
+
+Pie de Word:  Generado por {{APP_USER}}   [{{PAGE}}] DE [{{PAGES}}]
 ```
-
-Escriba `{{REPORT_TITLE}}`, `{{FIELD:...}}`, `{{APP_USER}}` y `{{GENERATED_AT}}` en el **mismo párrafo** de título (separando líneas con Mayús+Intro) o en el pie. Un segundo párrafo antes de la tabla se rechaza.
 
 ### 4.3 Formato admitido
 
-- Fuentes: Arial, Aptos, Calibri o Helvetica (se imprimen como Helvetica); Times New Roman, Cambria o Georgia (Times); Courier New o Consolas (Courier).
-- Tamaño entre 6 y 24 puntos.
-- Peso normal o negrita.
-- Color de texto y fondo uniforme.
-- Alineación izquierda, centrada o derecha.
-- Bordes simples y uniformes.
-- Orientación vertical u horizontal; también puede decidirse en APEX con `AUTO`.
+- Fuentes: se imprimen como Helvetica; negrita, cursiva, subrayado y tachado sí se imprimen.
+- Tamaño de letra, color de texto y fondo de celda.
+- Alineación izquierda, centrada o derecha (el justificado sale a la izquierda).
+- Sangrías, espaciado anterior y posterior, alto de fila mínimo o exacto.
+- Bordes por lado de celda: continuos, punteados, guiones, dobles y triples (sección 13.8).
+- Papel, márgenes y orientación de la página de Word.
 
-El título se normaliza centrado y se repite como encabezado de página. El motor usa A4. El resultado no es una copia exacta de Word: Word solo expresa la intención visual y el PDF lo dibuja `APEX_DATA_EXPORT` con estilos uniformes por zona.
+El resultado no es una copia exacta de Word: Word expresa el diseño y el PDF lo dibuja `RPT_LAYOUT`. El texto se ajusta al ancho de cada celda después de sustituir los marcadores, y la fila crece para contenerlo. La vista previa (sección 3.3.2) usa las mismas reglas que el PDF.
 
-Todos estos estilos se extraen **automáticamente** del DOCX en cada compilación y quedan en la sección `styles` de `template.json`; no hay que copiarlos a mano a ningún JSON. Si se prefiere fijarlos sin abrir Word, se escriben en `style_overrides` del `.report.json`.
-
-Los anchos de columna que dibuje en Word **no** se trasladan al reporte: son una ayuda visual. Defina los anchos en `column_widths` del proyecto (sección 6.4); una columna sin entrada recibe `WEIGHT` 1.
-
-Las etiquetas de la fila 1 admiten hasta 255 bytes (unas 127 letras acentuadas) y el encabezado y el pie hasta 4000 bytes.
+Los tamaños de letra y los márgenes deben estar dentro de lo que el compilador admite (`DOCX-STYLE-011`).
 
 ### 4.4 Elementos no admitidos
 
-No use imágenes, macros, `.docm`, cuadros de texto, WordArt, formas, gráficos, tablas anidadas, celdas combinadas, varias tablas, varias secciones, campos Word, hipervínculos externos, controles ActiveX, comentarios, notas al pie, control de cambios (también los cambios de formato), texto oculto, etiquetas inteligentes ni controles de contenido. El compilador los rechaza para evitar resultados ambiguos y reducir riesgos.
+No use macros, `.docm`, cuadros de texto, WordArt, formas, gráficos, tablas anidadas, campos Word, hipervínculos externos, controles ActiveX, comentarios, notas al pie, control de cambios (también los cambios de formato), texto oculto, etiquetas inteligentes ni controles de contenido. El compilador los rechaza para evitar resultados ambiguos y reducir riesgos. Las imágenes solo se admiten como lugar de un archivo de Static Application Files (sección 13.9).
 
 Si Word inserta un espacio de no separación dentro de un marcador (`{{ APP_USER}}` escrito con Ctrl+Mayús+Espacio), el marcador se rechaza: borre ese espacio y escriba el marcador sin espacios.
 
 ## 5. Escribir la consulta SQL
 
-Cada reporte usa un archivo SQL con una sola consulta `SELECT` o `WITH ... SELECT`. Los aliases seleccionados deben coincidir con los marcadores `COLUMN` de Word. «Nuevo desde Word» crea un esqueleto automáticamente; luego se edita a mano.
+Cada consulta vive en su archivo `generado\q_<consulta>.sql`, con una sola sentencia `SELECT` o `WITH ... SELECT`. Los alias seleccionados deben coincidir con las columnas que nombra el Word (`{{COLUMN:CUOTAS.TOTAL}}` necesita una columna `TOTAL` en `q_cuotas.sql`). «Nuevo desde Word» crea un esqueleto por consulta; luego se edita a mano.
 
 ```
--- Reporte ENTIDADES: un alias por cada {{COLUMN:...}} de la plantilla
-select e.vdni          as vdni,           -- {{COLUMN:VDNI}}
-       e.vnom          as vnom,           -- {{COLUMN:VNOM}}
-       d.descripcion   as departamento    -- {{COLUMN:DEPARTAMENTO}}: texto, no el ID
-  from entidad e
-  left join mae_departamento d
-    on d.id = e.departamento_id
- where (:DNI is null or e.vdni = :DNI)    -- filtro opcional: vacío = sin filtro
-   and (:DEPARTAMENTO_ID is null
-        or e.departamento_id = :DEPARTAMENTO_ID)
- order by e.vnom
+-- Q_CUOTAS: cuotas por pagar.
+select c.anio,
+       lpad(c.mes, 2, '0')        as mes,
+       c.caja,
+       c.nro_cuota,
+       c.pension,
+       c.servicios,
+       c.pension + c.servicios    as total
+  from pruebap_alumno_cuota c
+ where c.cod_alumno = :P_COD_ALUMNO
+   and c.estado = 'P'
+ order by c.nro_cuota
 ```
 
-Los valores variables siempre usan binds (`:DNI`, `:DEPARTAMENTO_ID`). Nunca concatene el contenido de un Page Item dentro del texto SQL.
+Los valores variables siempre usan binds (`:P_COD_ALUMNO`) declarados en `parameters` del proyecto. Nunca concatene el contenido de un Page Item dentro del texto SQL.
 
 Reglas adicionales que el compilador comprueba:
 
 - puede empezar con comentarios (`/* ... */` o `-- ...`) seguidos de saltos de línea;
-- no use la sintaxis de sustitución `&P42_ITEM.`: es error fuera de literales. Dentro de un literal o comentario solo genera una advertencia, porque el código generado la conserva como texto y APEX no la sustituye. Use `:BIND` y su mapping;
+- no use la sintaxis de sustitución `&P42_ITEM.`: es error fuera de literales. Dentro de un literal o comentario solo genera una advertencia, porque el código generado la conserva como texto y APEX no la sustituye. Use `:BIND` y su parámetro;
 - no use `SELECT ... INTO`, `FOR UPDATE`, punto y coma ni la barra `/` de SQL*Plus;
 - no use como bind un nombre reservado de APEX (`:APP_USER`, `:APP_ID`, `:REQUEST`…). Para imprimir el usuario use `{{APP_USER}}`.
 
 ### 5.1 LOV: imprimir el display value
 
-El paquete no intenta leer la configuración interna de un LOV de la página. La consulta debe devolver explícitamente el texto que se imprimirá:
+El reporte no intenta leer la configuración interna de un LOV de la página. La consulta debe devolver explícitamente el texto que se imprimirá:
 
 ```
-select e.departamento_id,                   -- return value: sirve para filtrar
-       d.descripcion as departamento        -- display value: es lo que se imprime
-  from entidad e
-  join mae_departamento d
-    on d.id = e.departamento_id
+select a.sede_id,                           -- return value: sirve para filtrar
+       s.descripcion as sede                -- display value: es lo que se imprime
+  from alumno a
+  join sede s
+    on s.id = a.sede_id
 ```
 
-La plantilla usa `{{COLUMN:DEPARTAMENTO}}`; el ID puede seguir usándose como bind o para lógica interna, pero no tiene que formar parte de la plantilla.
+La plantilla usa `{{FIELD:ALUMNO.SEDE}}`; el ID puede seguir usándose como bind o para lógica interna, pero no tiene que formar parte de la plantilla.
 
 ## 6. El archivo de proyecto
 
-El archivo `nombre.report.json` relaciona el DOCX y el SQL. Se crea **automáticamente** con «Nuevo desde Word» a partir de los marcadores de la plantilla y luego puede editarse directamente con cualquier editor de texto. Vive en `proyectos\<nombre>\generado\`; sus rutas son relativas a ese archivo y deben permanecer dentro de `proyectos\<nombre>\`.
+El archivo `nombre.report.json` relaciona el DOCX y las consultas. Se crea **automáticamente** con «Nuevo desde Word» a partir de los marcadores de la plantilla y luego puede editarse directamente con cualquier editor de texto. Vive en `proyectos\<nombre>\generado\`; sus rutas son relativas a ese archivo y deben permanecer dentro de `proyectos\<nombre>\`.
 
-Versión comentada del ejemplo `proyectos/demo/entidades/generado/entidades.report.json`. JSON **no admite comentarios**: las líneas `//` son solo explicativas y deben eliminarse si copia este texto; el archivo real, sin comentarios, está en esa carpeta.
-
-```
-{
-  "schema": "corporate-report-project/1.0",   // fijo
-  "report_id": "ENTIDADES",                   // identificador; nombra el botón DOWNLOAD_ENTIDADES
-  "template": "../entidades.docx",            // plantilla Word, relativa a este archivo
-  "query_file": "entidades.sql",              // consulta, relativa a este archivo
-  "title": "Relación de entidades",           // reemplaza {{REPORT_TITLE}}
-  "file_name": "reporte_entidades",           // nombre del archivo descargado (sin extensión)
-  "orientation": "LANDSCAPE",                 // AUTO, PORTRAIT o LANDSCAPE; si falta, la del Word
-  "format_item": "P0_REPORT_FORMAT",          // opcional: el usuario elige PDF o XLSX
-  "orientation_item": "P0_REPORT_ORIENTATION",// opcional: el usuario elige la orientación
-  "bindings": [                               // un mapping por cada :BIND del SQL
-    {"bind":"DNI", "item":"P42_DNI", "type":"VARCHAR2", "required":false},
-    {"bind":"DEPARTAMENTO_ID", "item":"P42_DEPARTAMENTO_ID", "type":"NUMBER", "required":false}
-  ],
-  "fields": [                                 // un objeto por cada {{FIELD:...}} del Word
-    {"name":"UNIDAD", "source":"CONSTANT", "value":"Oficina de Informática"}
-  ],
-  "excluded_columns": [],                     // aliases que no deben imprimirse
-  "column_widths": [                          // anchos por alias; el resto recibe WEIGHT 1
-    {"column":"VDNI", "mode":"FIXED_PERCENT", "value":14},
-    {"column":"VNOM", "mode":"WEIGHT", "value":2},
-    {"column":"DEPARTAMENTO", "mode":"AUTO"}
-  ]
-}
-```
-
-`format_item` y `orientation_item` son opcionales. Si los declara, el usuario podrá elegir formato u orientación en la página (sección 9); si los omite, el reporte usa PDF y la orientación compilada. Sin `orientation`, se usa la orientación de la página Word; declare `"AUTO"` para que APEX elija vertical hasta tres columnas y horizontal con cuatro o más.
-
-`style_overrides` permite ajustar estilos sin editar el Word; sus zonas y claves están en el contrato técnico (sección 7.1). Por ejemplo, para que el cuerpo de la tabla use 9 pt y el encabezado de tabla un fondo azul, sin tocar el DOCX:
-
-```
-"style_overrides": {
-  "table_body":   {"font_size": 9},                 // prevalece sobre el tamaño del Word
-  "table_header": {"background_color": "#283848"}   // color en formato #RRGGBB
-}
-```
+El proyecto de la demostración es `proyectos\demo\estado_cuenta\generado\estado_cuenta.report.json`; la sección 13.2 lo explica clave por clave. Es JSON estricto: no admite comentarios ni una coma después del último elemento.
 
 Límites que el compilador valida antes de generar PL/SQL:
 
-- `title`: máximo 255 bytes UTF-8;
-- `file_name`: máximo 180 caracteres y solo letras, números, `_` o `-`;
-- constantes y máscaras de formato: máximo 4000 bytes UTF-8;
-- nombres de Page Items: máximo 128 caracteres en total.
+- `title`: obligatorio, máximo 255 bytes UTF-8;
+- `file_name`: solo letras, números, `_` o `-`;
+- nombres de Page Items: patrón `P<número>_NOMBRE` o `P0_NOMBRE`.
 
-### 6.1 Bindings
+### 6.1 Parámetros
 
-Cada bind detectado en SQL debe tener exactamente un mapping en `bindings`.
+Cada `:BIND` de las consultas que no sea una columna de otra consulta es un parámetro, declarado en `parameters`:
 
 | Propiedad | Significado |
 |---|---|
-| bind | Nombre sin dos puntos, por ejemplo FECHA_DESDE |
+| name | Nombre del bind sin dos puntos, por ejemplo P_FECHA_DESDE |
 | item | Page Item, por ejemplo P42_FECHA_DESDE |
-| type | VARCHAR2, NUMBER, DATE o TIMESTAMP |
+| type | VARCHAR2, NUMBER o DATE |
 | required | Si true, un valor vacío detiene el reporte |
-| format_mask | Obligatorio para DATE y TIMESTAMP, por ejemplo DD/MM/YYYY |
+| format_mask | Obligatorio para DATE, por ejemplo DD/MM/YYYY |
+| default | Valor que se usa si el Page Item llega vacío |
 
 Los nombres de Page Items deben usar el patrón `P<número>_NOMBRE`, con letras, números y guion bajo después del prefijo. No use `$` ni `#` en Page Items del proyecto.
 
-No existe límite de filas: el reporte exporta todas las filas que devuelve la consulta. El volumen se controla con los filtros, que Informática revisa antes de publicar el reporte. Antes de publicar, pruebe el reporte con los filtros vacíos para conocer el volumen máximo real.
-
-Ejemplo de fecha (comentado):
+No existe límite de filas: el reporte imprime todas las filas que devuelve la consulta. El volumen se controla con los filtros, que Informática revisa antes de publicar el reporte. Antes de publicar, pruebe el reporte con los filtros vacíos para conocer el volumen máximo real.
 
 ```
-{
-  "bind": "FECHA_DESDE",          // en el SQL: e.fecha_registro >= :FECHA_DESDE
-  "item": "P42_FECHA_DESDE",      // Date Picker de la página 42
-  "type": "DATE",                 // se convierte con TO_DATE antes de ejecutar
-  "format_mask": "DD/MM/YYYY",    // la misma máscara que el Date Picker
-  "required": false               // vacío = sin filtro; true = error si está vacío
-}
-```
-
-### 6.2 Campos escalares
-
-Un `{{FIELD:NOMBRE}}` requiere una entrada en `fields`. «Nuevo desde Word» la crea automáticamente con origen `ITEM`; se cambia a mano si el valor debe venir de otro origen. Los orígenes son `ITEM`, `CONTEXT`, `SYSTEM` y `CONSTANT`:
-
-```
-[
-  // {{FIELD:SOLICITANTE}} <- valor del Page Item P42_SOLICITANTE
-  {"name":"SOLICITANTE", "source":"ITEM", "item":"P42_SOLICITANTE", "type":"VARCHAR2"},
-  // {{FIELD:UNIDAD}} <- texto fijo
-  {"name":"UNIDAD", "source":"CONSTANT", "value":"Oficina de Informática"},
-  // {{FIELD:APLICACION}} <- contexto APEX: APP_USER, APP_ID o APP_PAGE_ID
-  {"name":"APLICACION", "source":"CONTEXT", "key":"APP_ID"},
-  // {{FIELD:EMITIDO}} <- fecha de generación con un formato propio
-  {"name":"EMITIDO", "source":"SYSTEM", "key":"GENERATED_AT", "format":"DD/MM/YYYY"}
+"parameters": [
+  {"name": "P_FECHA_DESDE", "item": "P42_FECHA_DESDE", "type": "DATE",
+   "format_mask": "DD/MM/YYYY", "required": false}
 ]
 ```
 
-Cada nombre declarado debe aparecer en la plantilla y viceversa: un `{{FIELD:...}}` sin entrada (`TOKEN-020`) o una entrada que el Word no usa (`TOKEN-021`) detienen la validación. No declare `APP_USER` ni `GENERATED_AT`: son campos incorporados.
+### 6.2 Constantes
 
-### 6.3 Excluir columnas
-
-Para impedir que una columna técnica se imprima, use aliases, no posiciones:
+Un `{{FIELD:NOMBRE}}` que no es un parámetro ni una columna de una consulta es una constante: un texto fijo declarado en `constants`. «Agregar al proyecto lo que pide el Word» la crea con su propio nombre como valor provisional (`LAYOUT-PROJECT-111` lo avisa hasta que escriba el texto real):
 
 ```
-"excluded_columns": ["PROCESSES", "ID_INTERNO"]   // siguen en el SELECT, no en el PDF
+"constants": {"SISTEMA": "ACADEMIA DEMO", "MODULO": "Tesorería"}
 ```
 
-No se pueden excluir todas las columnas. Una exclusión no sustituye el control de acceso: el SQL no debe seleccionar datos sensibles innecesarios.
-
-### 6.4 Definir anchos
-
-| Modo | Comportamiento |
-|---|---|
-| FIXED_PERCENT | Solicita un porcentaje del ancho imprimible |
-| WEIGHT | Reparte el espacio restante proporcionalmente |
-| AUTO | Omite el ancho y delega el ajuste al motor de APEX |
-
-Solo puede existir una columna `AUTO`, en cualquier posición. Una columna sin configuración se comporta como `WEIGHT` de valor 1. `WEIGHT` admite valores mayores que 0 y hasta 1000. `AUTO` es una sugerencia al renderizador, no una garantía matemática.
-
-```
-"column_widths": [
-  {"column":"VDNI", "mode":"FIXED_PERCENT", "value":12},  // 12 % del ancho útil
-  {"column":"VNOM", "mode":"WEIGHT", "value":2},          // doble que una columna WEIGHT 1
-  {"column":"VDIREC_ACTUAL", "mode":"AUTO"}               // APEX ajusta esta columna
-]                                                         // las demás: WEIGHT 1
-```
+No declare `APP_USER` ni `GENERATED_AT`: son marcadores incorporados.
 
 ## 7. Validar y compilar
 
 ```flujo
 # Figura 3. Validación y compilación
 Compilador | Leer DOCX, SQL y .report.json | el DOCX se inspecciona antes de abrirlo
-Compilador | Validar plantilla, SQL y proyecto | marcadores, aliases, binds, campos, estilos y límites
+Compilador | Validar plantilla, SQL y proyecto | marcadores, consultas, columnas, parámetros, constantes y límites
 ? Compilador | ¿Validación sin errores? | No: se informan con su código, no se escribe nada y la última salida válida queda intacta
-Compilador | Generar en una carpeta temporal | template.json, validation.json y apex_process.sql
-Compilador | Publicar | apex_process.sql en proyectos\<nombre>\; template.json y validation.json en generado\; solo esos tres archivos se reemplazan
+Compilador | Generar en una carpeta temporal | layout.json, validation.json, rpt_<nombre>.sql y apex_process.sql
+Compilador | Publicar | rpt_<nombre>.sql y apex_process.sql en proyectos\<nombre>\; layout.json y validation.json en generado\; solo esos cuatro archivos se reemplazan
 ```
 
 La interfaz gráfica hace todo esto con los botones. Desde la línea de comandos:
@@ -598,7 +485,7 @@ apex-report-compiler validar `
 Compile cuando la validación sea correcta:
 
 ```
-# Sin --salida: apex_process.sql va a la carpeta del reporte y el resto a generado\
+# Sin --salida: rpt_ventas.sql y apex_process.sql van a la carpeta del reporte y el resto a generado\
 apex-report-compiler compilar `
   --project ".\proyectos\P42 - ventas - Ventas del mes\generado\ventas.report.json"
 ```
@@ -612,7 +499,7 @@ apex-report-compiler validar --compatible --project .\proyectos\ventas\generado\
 # Diagnósticos en JSON, para scripts o integración continua
 apex-report-compiler validar --json --project .\proyectos\ventas\generado\ventas.report.json
 
-# Enviar los tres archivos a otra carpeta (por ejemplo, para comparar versiones)
+# Enviar los archivos compilados a otra carpeta (por ejemplo, para comparar versiones)
 apex-report-compiler compilar --project .\proyectos\ventas\generado\ventas.report.json --salida .\build\ventas
 
 # Deja escritas en el Word las correcciones inequívocas y las marcas de las filas deducidas
@@ -637,11 +524,12 @@ La compilación genera automáticamente:
 
 | Archivo | Uso |
 |---|---|
-| generado\template.json | Interpretación canónica y auditable de la plantilla |
+| generado\layout.json | Interpretación canónica y auditable de la plantilla |
 | generado\validation.json | Diagnósticos reproducibles |
+| rpt_<nombre>.sql | Package del reporte, listo para ejecutar en la base (junto al DOCX) |
 | apex_process.sql | Proceso PL/SQL listo para revisar y copiar en APEX (junto al DOCX) |
 
-Estos tres archivos se regeneran en cada compilación a partir del DOCX, el SQL y el proyecto; los demás archivos de la carpeta no se tocan. Si una compilación falla, se conserva intacta la última salida válida. Con `--salida`, la carpeta indicada no puede sobrescribir el `.sql` ni el `.report.json` (`IO-003`).
+Estos cuatro archivos se regeneran en cada compilación a partir del DOCX, los SQL y el proyecto; los demás archivos de la carpeta no se tocan. Si una compilación falla, se conserva intacta la última salida válida. Con `--salida`, la carpeta indicada no puede sobrescribir los `.sql` ni el `.report.json` (`IO-003`).
 
 ### 7.1 Usar la línea de comandos en scripts
 
@@ -663,7 +551,7 @@ Los comandos tienen nombre en español. Los nombres anteriores siguen funcionand
 | `versiones` | `versiones listar`, `versiones guardar "nota"`, `versiones comparar <id>`, `versiones restaurar <id>` |
 | `revisar-sql` | Revisa el SQL con sqlfluff y contra las columnas que usa el Word |
 | `vista-previa` | Escribe la vista previa en HTML (`--salida`, `--modo normal\|estres\|extremo`, `--abrir`) |
-| `marcadores` | Lista los marcadores con su uso y su argumento (`--modo layout\|simple`) |
+| `marcadores` | Lista los marcadores con su uso y su argumento |
 | `diagnostico` | Explica un código (`diagnostico LAYOUT-TOKEN-007`) o busca por texto (`--buscar "db link"`) |
 | `temporales` | Lista y borra los archivos temporales |
 
@@ -701,32 +589,31 @@ Un proyecto creado desde un `.rdf` o desde archivos SQL sin `--pagina` queda con
 
 Para ejecutar las pruebas con tildes legibles cuando la salida va a otra herramienta: `set PYTHONUTF8=1` y luego `.venv\Scripts\python.exe -m pytest tests -q` (las pruebas ya fuerzan UTF-8 en su salida).
 
-## 8. Instalar el paquete común
+## 8. Instalar los motores comunes
 
-La instalación se realiza una sola vez por esquema de aplicación. Desde SQLcl o SQL*Plus:
+`RPT_PDF` y `RPT_LAYOUT` se instalan una sola vez por esquema de aplicación. Desde SQLcl o SQL*Plus:
 
 ```
 -- Conectado como el parsing schema, desde la raíz del proyecto
-@sql/modo_simple/install.sql
+cd sql/modo_layout
+@install.sql
 ```
 
-Desde SQL Workshop cargue y ejecute `sql/modo_simple/pkg_corporate_reports.sql`, y compruebe:
+Desde SQL Workshop > SQL Scripts ejecute en este orden `rpt_zlib.sql`, `rpt_pdf.pks`, `rpt_pdf.pkb`, `rpt_layout.pks` y `rpt_layout.pkb`, y compruebe:
 
 ```
 -- No debe devolver filas
-select type, line, position, text
+select name, type, line, position, text
   from user_errors
- where name = 'PKG_CORPORATE_REPORTS'
- order by sequence;
+ where name in ('RPT_PDF', 'RPT_LAYOUT')
+ order by name, sequence;
 ```
 
-Tanto el package como su body deben figurar como `VALID`. No conceda `EXECUTE` a `PUBLIC` y mantenga `AUTHID CURRENT_USER`.
+Los packages y sus bodies deben figurar como `VALID`. No conceda `EXECUTE` a `PUBLIC` y mantenga `AUTHID CURRENT_USER`. `sql\README.docx` explica cada archivo, el visor `rpt_visor.sql` y las actualizaciones; la sección 13.3 explica la publicación de cada reporte.
 
 ## 9. Integrar en una página APEX
 
-Esta sección describe el **modo simple** (`APEX_DATA_EXPORT`). Para los reportes de modo layout, que incluyen todos los migrados desde Oracle Reports, siga la sección 13.3.
-
-Solo dos cosas llegan a APEX: `sql/modo_simple/pkg_corporate_reports.sql` (una vez por esquema, sección 8) y el contenido de `apex_process.sql` (una vez por reporte). El DOCX, el `.report.json`, el `.sql` fuente, `template.json` y `validation.json` se quedan en el repositorio. La interfaz gráfica muestra esta misma receta con los nombres reales del reporte al compilar.
+Por cada reporte llegan dos cosas a APEX: `rpt_<nombre>.sql` (se ejecuta en la base cada vez que se recompila) y el contenido de `apex_process.sql` (se pega en la página). El DOCX, el `.report.json`, los `.sql` fuente, `layout.json` y `validation.json` se quedan en el repositorio. La ventana de trabajo muestra esta misma receta con los nombres reales del reporte en «Paso a paso para APEX» (sección 3.3.4).
 
 ```flujo
 # Figura 4. Qué ocurre cuando el usuario pulsa Descargar
@@ -734,31 +621,24 @@ Usuario final | Completa los filtros y pulsa Descargar | botón con Action: Subm
 APEX | Envía la página completa | los Page Items pasan al estado de sesión
 ? APEX | ¿Se pulsó el botón de descarga? | No: el proceso no se ejecuta (Server-side Condition)
 APEX | Ejecuta el proceso de Processing | el bloque pegado desde apex_process.sql
-PKG_CORPORATE_REPORTS | DOWNLOAD_QUERY lee y convierte los Page Items | binds tipados con APEX_EXEC.ADD_PARAMETER
-PKG_CORPORATE_REPORTS | Ejecuta el SQL y aplica columnas, estilos y anchos | sustituye {{REPORT_TITLE}}, {{FIELD:…}}, {{APP_USER}} y {{GENERATED_AT}}
-APEX_DATA_EXPORT | Genera y envía el PDF o el XLSX | la página no se recarga; no se ejecutan branches
+RPT_<CÓDIGO> | BUILD lee los Page Items y abre las consultas | los valores llegan como binds
+RPT_LAYOUT | Dibuja el PDF con RPT_PDF | sustituye {{REPORT_TITLE}}, {{FIELD:…}}, {{APP_USER}}, {{PAGE}}…
+APEX | Envía el PDF | la página no se recarga; no se ejecutan branches
 ```
 
 ### 9.1 Page Items
 
 | Item | Dónde | Tipo recomendado | Valores |
 |---|---|---|---|
-| Cada bindings[].item (por ejemplo P42_DNI) | página del reporte | Text Field, Number Field o Select List (con LOV: el return value) | según el filtro |
-| Item DATE/TIMESTAMP | página del reporte | Date Picker | misma máscara que format_mask |
-| Cada fields[].item de origen ITEM | página del reporte | el que corresponda | texto para encabezado o pie |
-| format_item (por ejemplo P0_REPORT_FORMAT) | página 0 (Global Page) | Select List o Radio Group | retorno exacto PDF o XLSX; por defecto PDF. El XLSX lleva solo títulos de columna y datos |
-| orientation_item (por ejemplo P0_REPORT_ORIENTATION) | página 0 (Global Page) | Select List o Radio Group | retorno exacto AUTO, PORTRAIT o LANDSCAPE; si queda vacío se usa la orientación del proyecto o del DOCX |
+| Cada parameters[].item (por ejemplo P71_COD_ALUMNO) | página del reporte | Text Field, Number Field o Select List (con LOV: el return value) | según el filtro |
+| Item DATE | página del reporte | Date Picker | misma máscara que format_mask |
+| Item de la página 0 (por ejemplo P0_EMPRESA) | página 0 (Global Page) | el que corresponda | un valor común a varias páginas |
 
-Si la aplicación no tiene Global Page, créela (página 0) o quite `format_item` y `orientation_item` del proyecto y recompile. Active **Session State Protection** en los items de filtro cuando corresponda.
-
-Ejemplo de LOV estática para `P0_REPORT_FORMAT` (Select List):
-
-```
-STATIC:PDF;PDF,Excel;XLSX
-   ^ pares «display;return» separados por comas; el return debe ser exactamente PDF o XLSX
-```
+Al cargar el Word, validar y compilar, el bloque «PÁGINA APEX Y PAGE ITEMS» lista los Page Items que deben existir, con su tipo. Active **Session State Protection** en los items de filtro cuando corresponda.
 
 ### 9.2 Botón y proceso
+
+Las primeras líneas de `apex_process.sql` dicen cómo se entrega el PDF (`disposition` del proyecto). Para la descarga o la vista en la misma pestaña:
 
 1. Cree un botón **Descargar** con *Action: Submit Page*. La descarga necesita un envío completo de la página; no use una Dynamic Action Ajax ni *Execute Server-side Code* para descargar.
 2. En los atributos de la página, *Advanced > Reload on Submit*, elija **Always**. Con el valor predeterminado *Only for Success* el navegador espera una respuesta JSON y la descarga falla con un error de sintaxis.
@@ -770,45 +650,20 @@ STATIC:PDF;PDF,Excel;XLSX
 7. Al enviar la página, los filtros pasan al estado de sesión antes del proceso; la descarga detiene el procesamiento de APEX, por lo que no se ejecutan branches posteriores.
 8. Pruebe con un usuario real autorizado y con otro no autorizado.
 
-Alternativa: un proceso *Before Header* en una página que reciba una request concreta, siempre que los filtros ya estén en el estado de sesión.
-
-El código generado automáticamente llama a esta API (extracto comentado; el valor real de cada argumento es el que genera el compilador, por ejemplo `coalesce(:P0_REPORT_FORMAT, 'PDF')`):
-
-```
-pkg_corporate_reports.download_query(
-    p_sql_query             => l_sql,                -- contenido del .sql
-    p_columns_json          => l_columns_json,       -- {{COLUMN:...}} y etiquetas de la fila 1
-    p_bindings_json         => l_bindings_json,      -- "bindings" del proyecto
-    p_fields_json           => l_fields_json,        -- "fields" del proyecto
-    p_style_json            => l_style_json,         -- estilos del Word + style_overrides
-    p_header_template       => '{{REPORT_TITLE}}
-Unidad: {{FIELD:UNIDAD}}',                          -- párrafo de título del Word
-    p_footer_template       => 'Usuario: {{APP_USER}} | Fecha: {{GENERATED_AT}}',
-    p_title                 => 'Relación de entidades',
-    p_file_name             => 'reporte_entidades',
-    p_format                => coalesce(:P0_REPORT_FORMAT, 'PDF'),
-    p_orientation           => coalesce(:P0_REPORT_ORIENTATION, 'LANDSCAPE'), -- Page Item o valor compilado
-    p_excluded_columns_json => l_excluded_columns,
-    p_column_widths_json    => l_column_widths
-);
-```
-
-El usuario se obtiene del contexto de APEX y el papel es siempre A4.
+Para ver el PDF en una pestaña nueva (`"disposition": "viewer"`), el botón usa una Dynamic Action y el proceso es un *Ajax Callback*; la sección 13.3 y «Paso a paso para APEX» dan los pasos exactos.
 
 ## 10. Pruebas obligatorias en APEX
 
 Antes de producción pruebe:
 
-- compilación del package sin errores;
-- PDF y XLSX (el XLSX debe traer solo títulos de columna y datos, sin encabezado ni pie);
-- consulta con cero, una y muchas filas;
-- volumen grande con los filtros vacíos (todas las filas se exportan);
+- RPT_PDF, RPT_LAYOUT y el package del reporte sin errores;
+- consulta con cero, una y muchas filas, con saltos de página;
+- volumen grande con los filtros vacíos (todas las filas se imprimen);
 - filtros vacíos y requeridos;
-- `VARCHAR2`, `NUMBER`, `DATE` y `TIMESTAMP`;
-- orientación `AUTO`, `PORTRAIT` y `LANDSCAPE`;
-- columnas fijas, ponderadas, automática y excluidas;
+- `VARCHAR2`, `NUMBER` y `DATE`;
+- grupos, cierres y totales con datos representativos;
 - LOV mostrando descripción, no ID;
-- título, campos `{{FIELD:...}}`, usuario y fecha en encabezado y pie del PDF;
+- título, campos `{{FIELD:...}}`, usuario, fecha y número de página en encabezado y pie del PDF;
 - permisos de un usuario autorizado y otro no autorizado.
 
 ## 11. Diagnóstico de problemas
@@ -819,30 +674,27 @@ Antes de producción pruebe:
 ? Página | ¿Reload on Submit está en Always? | No: cambiarlo; con Only for Success aparece «SyntaxError … JSON»
 ? Proceso | ¿Server-side Condition = When Button Pressed del botón correcto? | No: corregir la condición
 ? Proceso | ¿El usuario tiene la autorización del proceso? | No: revisar el Authorization Scheme
-Diagnóstico | Revisar APEX Debug | el mensaje del package indica el bind, columna o límite afectado
+Diagnóstico | Revisar APEX Debug | el mensaje del package indica el parámetro, la consulta o el límite afectado
 ```
 
 | Síntoma | Causa probable | Acción |
 |---|---|---|
-| Falta un bind | El SQL contiene :NOMBRE sin mapping | Añadirlo a bindings |
+| Falta un parámetro | El SQL contiene :NOMBRE sin declarar | Añadirlo a parameters (sección 6.1) |
 | Page Item inválido | Nombre mal escrito o fuera del patrón | Usar P0_... o P<número>_... |
 | El PDF imprime un ID de LOV | El SQL selecciona el return value | Hacer JOIN y devolver el display value |
-| Columna inexistente | Alias Word y SQL no coinciden | Alinear COLUMN:ALIAS y SELECT ... AS alias |
-| TOKEN-020 | {{FIELD:NOMBRE}} en el Word sin entrada en fields | Añadir la entrada en fields |
-| TOKEN-021 | Entrada en fields que el Word ya no usa | Quitarla de fields |
+| Columna inexistente | Columna del Word y alias del SQL no coinciden | Alinear COLUMN:CONSULTA.COLUMNA y SELECT ... AS columna |
 | Fecha inválida | Valor de sesión no coincide con la máscara | Corregir format_mask o el formato del item |
 | No se descarga | Flujo de página o estado de sesión incorrecto | Seguir la figura 5 |
-| Tabla demasiado comprimida | Demasiadas columnas o pesos inadecuados | Excluir columnas, usar landscape o ajustar anchos |
+| Tabla demasiado comprimida | Demasiadas columnas para el ancho de la hoja | Quitar columnas, usar la hoja horizontal o ajustar los anchos en Word |
 | DOCX rechazado | Contiene estructura fuera del contrato | Simplificar usando una plantilla de ejemplo |
 | SQL-006 con un comentario inicial | Hay un espacio no ASCII antes del SELECT | Reescribir el salto de línea o el espacio |
-| SQL-013 | El SQL usa &ITEM. | Reemplazar por :BIND y su mapping |
-| PROJECT-017 | Bind con nombre reservado de APEX | Renombrar el bind o usar {{APP_USER}} |
-| IO-003 | La salida sobrescribiría el SQL o el proyecto | Elegir otra carpeta de salida |
+| SQL-013 | El SQL usa &ITEM. | Reemplazar por :BIND y declararlo en parameters |
+| LAYOUT-PROJECT-013 | Parámetro con nombre reservado de APEX | Renombrar el parámetro o usar {{APP_USER}} |
+| IO-003 | La salida sobrescribiría un SQL o el proyecto | Elegir otra carpeta de salida |
 | GUIDE-002 | Se volvió a cargar un DOCX con el mismo nombre sin confirmar | Confirmar en la ventana o usar --replace; antes se guarda una versión del proyecto |
-| PROJECT-005 | Una ruta del .report.json sale de proyectos\<nombre>\ | Mantener la plantilla en ../<nombre>.docx y el SQL en generado\ |
+| PROJECT-005 | Una ruta del .report.json sale de proyectos\<nombre>\ | Mantener la plantilla en ../<nombre>.docx y las consultas en generado\ |
 | «SyntaxError … JSON» al descargar | Reload on Submit en Only for Success | Cambiarlo a Always en la página |
-| TOKEN-005 | {{FIELD:APP_USER}} u otro nombre reservado | Escribir {{APP_USER}} sin FIELD: |
-| TOKEN-006 / LAYOUT-TOKEN-008 | Marcador sin completar ({{AUTO:}}, {{FIELD:}}, {{COLUMN:}}, {{SUM:}}), típico de una plantilla generada con la IA | Escribir el nombre; con RDF puede usar `{{AUTO:NOMBRE}}` |
+| LAYOUT-TOKEN-008 | Marcador sin completar ({{AUTO:}}, {{FIELD:}}, {{COLUMN:}}, {{SUM:}}), típico de una plantilla generada con la IA | Escribir el nombre; con RDF puede usar `{{AUTO:NOMBRE}}` |
 | LAYOUT-TOKEN-009 | Un nombre de {{COLUMN:}} o {{SUM:}} no existe en el Modelo de Datos de Reports | Corregir el nombre; el mensaje sugiere el más parecido |
 | LAYOUT-TOKEN-010 | `{{AUTO:NOMBRE}}` no tiene RDF/XML o su posición admite más de un uso | Cargar el RDF; si continúa ambiguo, reemplazar AUTO por FIELD, COLUMN o SUM |
 | Títulos después de una fila de grupo | La tabla puede tener el orden grupo → títulos de columna → fila de detalle | Los títulos se imprimen al comenzar cada grupo y se repiten si el detalle pasa a otra página |
@@ -864,7 +716,7 @@ Diagnóstico | Revisar APEX Debug | el mensaje del package indica el bind, colum
 | LAYOUT-TOKEN-007 | Un marcador tiene formato mixto: parte en negrita, otro tamaño o color, por eso Word lo parte en pedazos | Seleccionar el marcador completo y darle un solo formato (Ctrl+Espacio quita el formato de carácter) |
 | LAYOUT-PROJECT-040 | El Word usa una consulta que no está en `queries` | «Agregar al proyecto lo que pide el Word» o `sincronizar`; después escribir el SQL real en `generado\q_<consulta>.sql` |
 | LAYOUT-PROJECT-042 | `{{FIELD:NOMBRE}}` no es un parámetro ni una constante | Si es un dato, `{{FIELD:CONSULTA.COLUMNA}}`; si es un texto fijo, «Agregar al proyecto lo que pide el Word» o `sincronizar` y escribir su valor |
-| PROJECT-110 / LAYOUT-PROJECT-110 | La consulta sigue siendo el esqueleto `... FROM tabla_origen` que deja la carga del Word | Pegar el SELECT real, conservando como alias las columnas que usa el Word |
+| LAYOUT-PROJECT-110 | La consulta sigue siendo el esqueleto `... FROM tabla_origen` que deja la carga del Word | Pegar el SELECT real, conservando como alias las columnas que usa el Word |
 | LAYOUT-PROJECT-111 | Una constante vale su propio nombre (el valor provisional) y se imprimiría así | Escribir el texto real en `constants` del `.report.json` |
 | SQL-REV-010 | El Word usa una columna que la consulta no devuelve (el mensaje propone la más parecida) | Corregir el nombre o agregar el alias (`… AS COLUMNA`); si el SQL es correcto, `--aceptar-sql` o «Compilar de todos modos» |
 | SQL-REV-011 | La consulta devuelve menos columnas de las que espera el reporte | Agregar las que faltan; si el SQL es correcto, `--aceptar-sql` o «Compilar de todos modos» |
@@ -893,21 +745,21 @@ Los nombres de Oracle Reports con tildes o eñes (`DEMOSTRACIÓN`, `CF_CONCLUSI�
 ## 12. Mantenimiento recomendado
 
 - Mantenga cada reporte en su carpeta `proyectos\<nombre>\`; guarde allí cualquier material adicional, que nunca se borra.
-- Antes de volver a cargar un DOCX con el mismo nombre, recuerde que el `.sql` y el `.report.json` se regeneran: recupere sus cambios comparando con la versión anterior (`versiones --comparar`).
+- Antes de volver a cargar un DOCX con el mismo nombre, recuerde que los `.sql` y el `.report.json` se regeneran: prefiera «Actualizar Word…», que los conserva, o recupere sus cambios comparando con la versión anterior (`versiones --comparar`).
 - Versione cada cambio y revise SQL/configuración como código.
-- Recompile después de cambiar Word, SQL, aliases, campos, exclusiones o anchos: los artefactos se regeneran automáticamente.
-- Si edita `apex_process.sql` directamente, refleje el mismo cambio en el proyecto fuente; de lo contrario la siguiente compilación lo deshará.
-- En el modo simple se instala un solo package común (una copia central). En el modo layout, cada reporte tiene su package `RPT_<CÓDIGO>`, que usa los motores comunes `RPT_PDF` y `RPT_LAYOUT`.
+- Recompile después de cambiar Word, SQL, parámetros o constantes, y vuelva a ejecutar `rpt_<nombre>.sql`: los artefactos se regeneran automáticamente.
+- Si edita `apex_process.sql` o `rpt_<nombre>.sql` directamente, refleje el mismo cambio en el proyecto fuente; de lo contrario la siguiente compilación lo deshará.
+- Cada reporte tiene su package `RPT_<CÓDIGO>`, que usa los motores comunes `RPT_PDF` y `RPT_LAYOUT` (una sola copia por esquema).
 - Revise rendimiento y permisos del SQL antes de promover.
 
-La carpeta `proyectos\demo` contiene dos proyectos completos, uno por modo, con su documentación en `proyectos\demo\README.docx`, que sirven como punto de partida; `templates` contiene dos plantillas de referencia, vertical y horizontal, que usan los cinco tipos de marcador.
+La carpeta `proyectos\demo` contiene el proyecto completo `estado_cuenta`, con su documentación en `proyectos\demo\README.docx`, que sirve como punto de partida; `templates` contiene su plantilla de referencia.
 
-## 13. Modo layout: varias tablas y maquetación libre
+## 13. Maquetación: varias tablas, grupos y migración desde Oracle Reports
 
-El modo descrito en las secciones 4 a 12 usa `APEX_DATA_EXPORT` y admite una sola tabla. Para reportes como los de Oracle Reports con varias tablas, cuadrículas, recuadros, totales y número de página existe el **modo layout**: el compilador traduce el Word completo y lo imprime un motor PDF escrito en PL/SQL (`RPT_PDF` + `RPT_LAYOUT`), sin Java, sin servidores de impresión y sin licencias. El compilador elige el modo según el proyecto: `corporate-layout-project/1.0` activa el modo layout.
+Esta sección detalla todo lo que el Word puede expresar: varias tablas, cuadrículas, recuadros, grupos, totales y número de página, como en los reportes de Oracle Reports. El compilador traduce el Word completo y lo imprime un motor PDF escrito en PL/SQL (`RPT_PDF` + `RPT_LAYOUT`), sin servidores de impresión y sin licencias. Todo proyecto declara `"schema": "corporate-layout-project/1.0"`.
 
 ```flujo
-# Figura 6. Modo layout
+# Figura 6. Del Word al PDF
 Informática | Diseñar el Word con varias tablas | maquetación con bordes visibles, blancos o sin borde
 Compilador | Nuevo desde Word | crea generado\q_<consulta>.sql por cada consulta y el .report.json
 Informática | Pegar en cada q_<consulta>.sql la Query del reporte original | mismos binds :P_NOMBRE; edición mínima
@@ -943,11 +795,11 @@ Usuario final | Descargar | el package ejecuta las consultas y dibuja el PDF
 | Encabezado y pie | Párrafos y tablas en el encabezado/pie de Word | Se repiten en cada página |
 | Imagen | Una imagen del Word con el Texto alternativo `static:archivo.jpg` (sección 13.9) | El archivo de Static Application Files, en el lugar y con el tamaño de la imagen del Word |
 
-La primera versión del Word puede generarse con el prompt `docs\PROMPT_IA_PLANTILLA.txt` a partir de capturas del reporte original. El prompt cubre todos los marcadores del modo layout (datos, totales, grupos y cierres, visibilidad, bloques y columnas laterales) y traduce las indicaciones que se escriban junto con las capturas ("los títulos solo al inicio", "una hoja por cliente", "ocultar filas en cero", "firmas al pie de cada comprobante") al marcador que corresponde. También combina celdas en horizontal y vertical con las mismas reglas de esta sección. La IA escribe nombres técnicos detectados o propuestos en cada marcador que lleva un nombre del reporte (FIELD, COLUMN, SUM, AVG, COUNT, LABEL, GROUP, GROUP_END, SHOW_IF, ROW_IF…) y colorea el texto completo del marcador según su confianza: verde alta, amarillo media y rojo baja o nula; las marcas sin nombre (KEEP, REPORT_BOTTOM, WRAP…) van en negro. Los recortes, solapamientos y asociaciones dudosas reducen la confianza. Si no puede leer el nombre, igualmente propone uno en rojo. Informática revisa los nombres, especialmente los amarillos y rojos; con el .rdf puede usar el campo del diseño o su Origen, y sin él debe completar CONSULTA.COLUMNA. El color no valida que el nombre exista. El prompt también permite elegir tablas en columnas explícitas cuando las capturas muestran bloques al costado (sección 13.6).
+La primera versión del Word puede generarse con el prompt `docs\PROMPT_IA_PLANTILLA.txt` a partir de capturas del reporte original. El prompt cubre todos los marcadores (datos, totales, grupos y cierres, visibilidad, bloques y columnas laterales) y traduce las indicaciones que se escriban junto con las capturas ("los títulos solo al inicio", "una hoja por cliente", "ocultar filas en cero", "firmas al pie de cada comprobante") al marcador que corresponde. También combina celdas en horizontal y vertical con las mismas reglas de esta sección. La IA escribe nombres técnicos detectados o propuestos en cada marcador que lleva un nombre del reporte (FIELD, COLUMN, SUM, AVG, COUNT, LABEL, GROUP, GROUP_END, SHOW_IF, ROW_IF…) y colorea el texto completo del marcador según su confianza: verde alta, amarillo media y rojo baja o nula; las marcas sin nombre (KEEP, REPORT_BOTTOM, WRAP…) van en negro. Los recortes, solapamientos y asociaciones dudosas reducen la confianza. Si no puede leer el nombre, igualmente propone uno en rojo. Informática revisa los nombres, especialmente los amarillos y rojos; con el .rdf puede usar el campo del diseño o su Origen, y sin él debe completar CONSULTA.COLUMNA. El color no valida que el nombre exista. El prompt también permite elegir tablas en columnas explícitas cuando las capturas muestran bloques al costado (sección 13.6).
 
 Para un reporte que no existe en Oracle Reports, `docs\PROMPT_IA_NUEVO_REPORTE.txt` hace lo mismo desde cero: la IA pregunta lo que falta (para qué es, filtros, tablas y columnas, qué va en la cabecera y qué se repite, grupos, totales, comportamiento), propone un plan con el SQL de cada consulta y el contenido de cada zona de la hoja y, cuando usted lo confirma, entrega el Word con el formato de nuestros reportes (encabezado con textos fijos, fecha, hora y usuario de impresión; título centrado; cabecera en cuadrícula; tablas con banda gris; pie con usuario y página) y un `q_<consulta>.sql` por consulta. Los marcadores nombran `CONSULTA.COLUMNA` con los alias del SELECT y van en negro; los filtros son `:P_NOMBRE` (texto: las fechas se convierten con `TO_DATE`) y se imprimen con `{{FIELD:P_NOMBRE}}`. Cree el proyecto con «Nuevo desde Word…» sin reporte original y copie los `q_*.sql` en `generado\`: la ventana agrega las consultas nuevas y declara cada `:P_…` como filtro con su Page Item (y deja de tratar su `{{FIELD:P_…}}` como constante). Las reglas de los marcadores y el script son los del prompt de plantillas: `tools\build_prompts.py` arma este prompt a partir de aquel, y los tests comprueban que esté al día y que su ejemplo compile sin errores.
 
-Se mantienen las restricciones de seguridad del modo simple (sin macros, campos de Word ni contenido externo). Las imágenes solo se admiten como marca del lugar de un archivo de Static Application Files (sección 13.9): el contenido de la imagen del Word nunca se usa. Se admiten celdas combinadas horizontal y verticalmente en tablas de maquetación. En tablas de datos, la combinación vertical puede ocupar filas estáticas de cabecera o de totales de una misma consulta, o títulos consecutivos del mismo grupo que se imprimen juntos. No puede cruzar una fila de detalle ni grupos distintos. Las filas que comparten una celda se mantienen juntas al paginar. No se admiten tablas anidadas. El texto se ajusta automáticamente al ancho de cada celda después de sustituir los marcadores; la fila crece para contenerlo, incluso si Word tenía una altura exacta. Las fuentes se imprimen como Helvetica; negrita, cursiva, subrayado y tachado sí se imprimen (cualquier tipo de subrayado sale como línea simple).
+Se mantienen las restricciones de seguridad de la sección 4.4 (sin macros, campos de Word ni contenido externo). Las imágenes solo se admiten como marca del lugar de un archivo de Static Application Files (sección 13.9): el contenido de la imagen del Word nunca se usa. Se admiten celdas combinadas horizontal y verticalmente en tablas de maquetación. En tablas de datos, la combinación vertical puede ocupar filas estáticas de cabecera o de totales de una misma consulta, o títulos consecutivos del mismo grupo que se imprimen juntos. No puede cruzar una fila de detalle ni grupos distintos. Las filas que comparten una celda se mantienen juntas al paginar. No se admiten tablas anidadas. El texto se ajusta automáticamente al ancho de cada celda después de sustituir los marcadores; la fila crece para contenerlo, incluso si Word tenía una altura exacta. Las fuentes se imprimen como Helvetica; negrita, cursiva, subrayado y tachado sí se imprimen (cualquier tipo de subrayado sale como línea simple).
 
 Ejemplo comentado (extracto de `proyectos\demo\estado_cuenta\estado_cuenta.docx`, un ejemplo ficticio):
 
@@ -992,7 +844,7 @@ Pie de Word:  Generado por {{APP_USER}}   [{{PAGE}}] DE [{{PAGES}}]
 
 El `.report.json` es JSON estricto: no admite comentarios ni una coma después del último elemento.
 
-| Oracle Reports | Modo layout |
+| Oracle Reports | En este compilador |
 |---|---|
 | User Parameter | parameters (Page Item y tipo); en SQL sigue siendo :P_NOMBRE |
 | System Parameter | {{APP_USER}}, {{GENERATED_AT}}, {{PAGE}}, {{PAGES}} |
@@ -1108,7 +960,7 @@ Reglas:
 
 La conversión del `.rdf` usa `rwconverter.exe`, que viene con Reports Builder. Se busca en `D:\oracle\Middleware\FR_Home\bin` y `C:\oracle\Middleware\FR_Home\bin`; si está en otra ruta, defina la variable de entorno `RWCONVERTER`. El XML convertido queda en `generado\<nombre>.reports.xml` y el proyecto lo referencia con la clave `reports_model`, de modo que no se vuelve a convertir al compilar.
 
-En el modo layout, la clave opcional `disposition` del `.report.json` define cómo entrega APEX el PDF: `"attachment"` (predeterminado) lo descarga con el nombre de `file_name`; `"inline"` lo abre en el navegador, pero entonces Chrome propone guardarlo como `wwv_flow.accept` porque la página viene de un Submit; `"viewer"` lo abre en una pestaña nueva sin descargarlo ni recargar la página. Después de cambiarla, pulse Compilar y vuelva a copiar el proceso en APEX.
+La clave opcional `disposition` del `.report.json` define cómo entrega APEX el PDF: `"attachment"` (predeterminado) lo descarga con el nombre de `file_name`; `"inline"` lo abre en el navegador, pero entonces Chrome propone guardarlo como `wwv_flow.accept` porque la página viene de un Submit; `"viewer"` lo abre en una pestaña nueva sin descargarlo ni recargar la página. Después de cambiarla, pulse Compilar y vuelva a copiar el proceso en APEX.
 
 Con `"viewer"`, el proceso es un Ajax Callback llamado `VER_<ID del reporte>` y el botón usa una Dynamic Action con el JavaScript que trae `apex_process.sql` al final, entre `/*` y `*/`. El PDF se guarda en la tabla `RPT_VISOR_PDF` con un código aleatorio y la pestaña lo muestra desde ORDS, en una dirección que termina en `<file_name>.pdf`: al guardarlo, el navegador propone ese nombre. Al cerrar o recargar la pestaña el PDF se borra; si el navegador no avisa, deja de entregarse a los 10 minutos y el job `RPT_VISOR_PURGA`, que corre cada 10 minutos, lo borra. Requiere instalar una vez `sql/modo_layout/rpt_visor.sql` en el parsing schema, con ORDS habilitado en ese esquema. La dirección no pide usuario: la protegen el código aleatorio, su vida corta y el borrado al cerrar.
 ### Marcas explícitas de encabezado en tablas de datos
@@ -1149,7 +1001,7 @@ Estas tres marcas se pueden colocar en una celda de la fila, no se imprimen en e
 
 ### 13.5 Guía de marcadores con ejemplos
 
-Esta sección reúne todos los marcadores del modo layout, ordenados por para qué sirven. En los ejemplos, cada línea es una fila de una tabla de Word y `|` separa las celdas. Las **directivas** (GROUP, GROUP_END, SHOW_IF, HIDE_EMPTY, SHOW_EMPTY, KEEP, WRAP, REPORT_BOTTOM…) no se imprimen: solo le dicen al compilador qué hacer con la fila, la celda o el párrafo donde están.
+Esta sección reúne todos los marcadores, ordenados por para qué sirven. En los ejemplos, cada línea es una fila de una tabla de Word y `|` separa las celdas. Las **directivas** (GROUP, GROUP_END, SHOW_IF, HIDE_EMPTY, SHOW_EMPTY, KEEP, WRAP, REPORT_BOTTOM…) no se imprimen: solo le dicen al compilador qué hacer con la fila, la celda o el párrafo donde están.
 
 Con el RDF/XML cargado, en lugar de `CONSULTA.COLUMNA` puede escribir el nombre del campo de Oracle Reports (`{{FIELD:F_NOMBRE}}`, `{{GROUP:F_AULA}}`); el compilador lo traduce y la revisión del Word muestra en qué lo convirtió.
 
@@ -1391,7 +1243,7 @@ Lima, {{GENERATED_AT|DD/MM/YYYY}}
 
 ### 13.6 Tablas laterales con continuación explícita
 
-En modo layout se pueden imprimir tablas independientes en dos o tres columnas con anchos definidos. Cada tabla conserva su columna y espera automáticamente a la tabla anterior de esa misma columna. La etiqueta AFTER permite esperar además a una tabla vecina. El contenido posterior al grupo comienza debajo de todas sus tablas.
+Se pueden imprimir tablas independientes en dos o tres columnas con anchos definidos. Cada tabla conserva su columna y espera automáticamente a la tabla anterior de esa misma columna. La etiqueta AFTER permite esperar además a una tabla vecina. El contenido posterior al grupo comienza debajo de todas sus tablas.
 
 Escriba las directivas en párrafos propios del cuerpo, fuera de tablas. Con esta alternativa, las tablas siguen separadas y en orden de declaración en Word; el motor interpreta las etiquetas para colocarlas al costado en el PDF. También puede diseñarlas con columnas nativas de Word, según la sección 13.7. No use tablas flotantes ni anidadas.
 
@@ -1464,7 +1316,7 @@ LAYOUT-SIDE-002 identifica configuraciones de columnas o saltos de Word inválid
 
 ### 13.8 Bordes punteados y otros estilos
 
-El modo layout conserva el tipo, grosor y color de cada lado de las celdas, tanto en tablas de maquetación como de datos y en las tablas de encabezado/pie. En Word seleccione las celdas y use Diseño de tabla > Bordes > Bordes y sombreado para escoger el estilo, el ancho y el color y aplicarlos a los lados deseados.
+El compilador conserva el tipo, grosor y color de cada lado de las celdas, tanto en tablas de maquetación como de datos y en las tablas de encabezado/pie. En Word seleccione las celdas y use Diseño de tabla > Bordes > Bordes y sombreado para escoger el estilo, el ancho y el color y aplicarlos a los lados deseados.
 
 | Estilo de Word | Código del estilo |
 |---|---|
@@ -1485,8 +1337,6 @@ El grosor se expresa en puntos. En dobles y triples representa el ancho total de
 El JSON conserva `[grosor_pt, color_RGB]` para un borde continuo y agrega el estilo como tercer elemento cuando hace falta: `[0.75,"000000","dotted"]` o `[1.5,"003366","double"]`. Las plantillas antiguas de dos elementos siguen funcionando. El prompt de IA permite usar `borde(celda, abajo=(0.75, NEGRO, "dotted"))` y `caja(celda, ancho=1.5, estilo="double")`.
 
 Los estilos decorativos no admitidos, como wave, doubleWave, relieves y combinaciones thinThick, se aproximan a continuo con LAYOUT-BORDER-001. Un color inválido pasa a negro con LAYOUT-BORDER-002. La vista previa muestra puntos, guiones y dobles; aproxima a guiones los patrones punto-raya y a doble el triple. Revise esos patrones en el PDF real de Oracle.
-
-El modo simple con APEX_DATA_EXPORT conserva sus bordes continuos y avisa con DOCX-STYLE-015 si el Word pide otro estilo. Para estos patrones use un proyecto de modo layout. No se cambia automáticamente el modo de un proyecto existente.
 
 Para actualizar Oracle ejecute `sql/modo_layout/install.sql` desde su carpeta. Si actualiza archivos por separado, ejecute `rpt_pdf.pks`, `rpt_pdf.pkb` y `rpt_layout.pkb`, en ese orden, y compruebe que los paquetes estén VALID. La nueva opción p_style de RPT_PDF.LINE es opcional: las llamadas anteriores siguen siendo válidas. Recompile los reportes para incorporar los estilos del Word.
 
@@ -1567,9 +1417,7 @@ El Texto alternativo admite `{{FIELD:...}}` para que el archivo dependa de los d
 | LAYOUT-IMAGE-002 | El nombre del archivo tiene marcas distintas de `{{FIELD:...}}` (o `{{COLUMN:...}}` en una fila de datos) | Deje solo texto y `{{FIELD:...}}` |
 | LAYOUT-IMAGE-003 | Imagen flotante anclada al párrafo que solo tiene `{{GROUP_BOTTOM:...}}` | Arrastre su ancla a un párrafo con contenido de la tabla de cierre |
 | LAYOUT-IMAGE-004 | Imagen en un párrafo de espacio entre columnas laterales | Póngala dentro de una de las tablas de las columnas |
-| LAYOUT-IMAGE-005 | Imagen dentro de un hipervínculo, un campo o un contenido que el modo layout no lee | Muévala a un párrafo o a una celda |
-
-El modo simple sigue rechazando las imágenes.
+| LAYOUT-IMAGE-005 | Imagen dentro de un hipervínculo, un campo o un contenido que el compilador no lee | Muévala a un párrafo o a una celda |
 
 ## Glosario
 
@@ -1589,4 +1437,4 @@ El modo simple sigue rechazando las imágenes.
 | Actualizar el Word | Tomar los cambios del Word guardado; la ventana lo hace sola al guardar con Ctrl+S |
 | Compilar | Generar el package, `apex_process.sql`, `layout.json` y `validation.json` desde el Word, el SQL y el proyecto |
 | Proceso APEX | El bloque PL/SQL de `apex_process.sql` que se pega en la página |
-| Package del reporte | `rpt_<código>.sql`: se instala en la base en cada compilación (modo layout) |
+| Package del reporte | `rpt_<código>.sql`: se instala en la base en cada compilación |

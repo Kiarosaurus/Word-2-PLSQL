@@ -44,16 +44,15 @@ class AppTestCase(unittest.TestCase):
 
 class ServiceTests(AppTestCase):
     def test_library_lists_projects_and_skips_versions_and_temporary_folders(self) -> None:
-        save_version(self.root / "demo" / "entidades", "manual")
+        save_version(self.root / "demo" / "estado_cuenta", "manual")
         (self.root / "_temporal" / "x" / "generado").mkdir(parents=True)
         (self.root / "_temporal" / "x" / "generado" / "x.report.json").write_text("{}", encoding="utf-8")
         ids = [project.id for project in find_projects(self.root)]
-        self.assertEqual(ids, ["demo/entidades", "demo/estado_cuenta"])
+        self.assertEqual(ids, ["demo/estado_cuenta"])
         library = {item["id"]: item for item in self.bench.library()["projects"]}
-        self.assertEqual(library["demo/entidades"]["mode"], "simple")
-        self.assertEqual(library["demo/estado_cuenta"]["mode"], "layout")
+        self.assertNotIn("mode", library["demo/estado_cuenta"])
         self.assertEqual(library["demo/estado_cuenta"]["state"], "new")
-        self.assertTrue(library["demo/entidades"]["has_word"])
+        self.assertTrue(library["demo/estado_cuenta"]["has_word"])
 
     def test_open_lists_only_the_sql_the_user_writes(self) -> None:
         details = self.bench.open("demo/estado_cuenta")
@@ -67,22 +66,22 @@ class ServiceTests(AppTestCase):
             self.bench.open("no/existe")
 
     def test_compile_saves_a_valid_version_and_the_library_notices_later_changes(self) -> None:
-        self.bench.open("demo/entidades")
+        self.bench.open("demo/estado_cuenta")
         validated = self.bench.validate()
         self.assertTrue(validated["valid"], validated["items"])
-        self.assertEqual(validated["project"], "demo/entidades")
+        self.assertEqual(validated["project"], "demo/estado_cuenta")
         compiled = self.bench.compile()
         self.assertTrue(compiled["compiled"], compiled["items"])
         self.assertTrue(compiled["version"]["valid"])
         self.assertIn("apex_process.sql", " ".join(compiled["artifacts"]))
         self.assertIn("BEGIN", self.bench.process_text().upper())
         state = {item["id"]: item["state"] for item in self.bench.library()["projects"]}
-        self.assertEqual(state["demo/entidades"], "valid")
+        self.assertEqual(state["demo/estado_cuenta"], "valid")
         query = editable_sql(self.bench.current)[0]
         future = time.time() + 10
         os.utime(query, (future, future))
         state = {item["id"]: item["state"] for item in self.bench.library()["projects"]}
-        self.assertEqual(state["demo/entidades"], "changed")
+        self.assertEqual(state["demo/estado_cuenta"], "changed")
 
     def test_sql_is_saved_with_its_line_endings_and_detects_outside_changes(self) -> None:
         self.bench.open("demo/estado_cuenta")
@@ -103,7 +102,7 @@ class ServiceTests(AppTestCase):
 
     def test_only_editable_sql_of_the_open_project_can_be_read_or_written(self) -> None:
         self.bench.open("demo/estado_cuenta")
-        for name in ("../estado_cuenta.docx", "../../entidades/generado/entidades.sql", "layout.json",
+        for name in ("../estado_cuenta.docx", "../../otro/generado/q_otro.sql", "layout.json",
                      "../rpt_estado_cuenta.sql"):
             with self.assertRaises(ServiceError, msg=name):
                 self.bench.read_sql(name)
@@ -128,11 +127,10 @@ class ServiceTests(AppTestCase):
         with self.assertRaises(ServiceError):
             self.bench.new_from_docx(str(ROOT / "templates" / "estado_cuenta_layout.docx"), "4x")
         source = Path(self._tmp.name) / "ventas.docx"
-        shutil.copy2(self.root / "demo" / "entidades" / "entidades.docx", source)
+        shutil.copy2(ROOT / "templates" / "estado_cuenta_layout.docx", source)
         created = self.bench.new_from_docx(str(source), "42")
         self.assertTrue(created["created"], created["items"])
         self.assertEqual(created["project"]["id"], "P42 - ventas")          # la carpeta lleva la página
-        self.assertIn("P42_", created["summary"])
         self.assertEqual(self.bench.suggested_page(str(source)), "42")
         self.assertTrue(self.bench.replaced_by(str(source)))
         again = self.bench.new_from_docx(str(source), "42", replace=True)
@@ -160,6 +158,7 @@ class ServiceTests(AppTestCase):
             self.bench.review_sql("../../otro.sql", "select 1 from dual")
 
     def test_preview_comes_from_the_last_valid_layout(self) -> None:
+        shutil.copytree(self.root / "demo" / "estado_cuenta", self.root / "demo" / "otro")
         self.bench.open("demo/estado_cuenta")
         page = self.bench.preview("normal")                          # sin validar todavía: valida primero
         self.assertEqual((page["project"], page["mode"], page["stale"]), ("demo/estado_cuenta", "normal", False))
@@ -175,8 +174,8 @@ class ServiceTests(AppTestCase):
         self.assertIn("ESTADO DE CUENTA DEL ALUMNO", stale["html"])
         with self.assertRaises(ServiceError):
             self.bench.preview("otro")
-        self.bench.open("demo/entidades")
-        self.assertEqual(self.bench.preview("normal")["project"], "demo/entidades")
+        self.bench.open("demo/otro")
+        self.assertEqual(self.bench.preview("normal")["project"], "demo/otro")
 
     def test_base_version_of_migrated_sql(self) -> None:
         from corporate_report_compiler.studio import create_from_rdf
@@ -334,24 +333,24 @@ class ApiTests(AppTestCase):
         self.assertIn("Abra un proyecto", self.api.read_sql("q.sql")["error"])
 
     def test_saving_sql_or_the_word_revalidates_in_the_background(self) -> None:
-        details = self.api.open_project("demo/entidades")
-        self.assertEqual(details["id"], "demo/entidades")
+        details = self.api.open_project("demo/estado_cuenta")
+        self.assertEqual(details["id"], "demo/estado_cuenta")
         self.api.validate()
         wait_for(lambda: self.events("validated"))
         self.assertTrue(self.events("validated")[0]["result"]["valid"])
-        self.assertEqual(self.events("validating")[0]["project"], "demo/entidades")
+        self.assertEqual(self.events("validating")[0]["project"], "demo/estado_cuenta")
 
-        sql = self.api.read_sql("entidades.sql")
-        self.api.save_sql("entidades.sql", sql["text"] + "\n-- revisado\n", sql["stamp"])
+        sql = self.api.read_sql("q_caja.sql")
+        self.api.save_sql("q_caja.sql", sql["text"] + "\n-- revisado\n", sql["stamp"])
         wait_for(lambda: len(self.events("validated")) == 2)
         self.assertEqual(self.events("changed"), [])         # lo guardó la ventana: no es un cambio externo
 
         self.api._watcher.interval = 0.05
-        docx = self.root / "demo" / "entidades" / "entidades.docx"
+        docx = self.root / "demo" / "estado_cuenta" / "estado_cuenta.docx"
         stamp = time.time() + 30
         os.utime(docx, (stamp, stamp))                       # como si Word lo guardara
         wait_for(lambda: self.events("changed"))
-        self.assertEqual(self.events("changed")[0]["files"], ["entidades.docx"])
+        self.assertEqual(self.events("changed")[0]["files"], ["estado_cuenta.docx"])
         self.assertTrue(self.events("changed")[0]["word"])
         wait_for(lambda: len(self.events("validated")) == 3)
 
@@ -374,7 +373,7 @@ class ApiTests(AppTestCase):
             def destroy(self) -> None:
                 self.pages.append("cerrada")
 
-        self.api.open_project("demo/entidades")
+        self.api.open_project("demo/estado_cuenta")
         self.assertIn("<html", self.api.preview("estres")["html"])
         self.assertIn("desconocido", self.api.preview("otro")["error"])
         big = PreviewWindow()
@@ -396,7 +395,7 @@ class ApiTests(AppTestCase):
         self.assertTrue(self.api._closing())
 
     def test_compile_and_restore_go_through_the_api(self) -> None:
-        self.api.open_project("demo/entidades")
+        self.api.open_project("demo/estado_cuenta")
         compiled = self.api.compile()
         self.assertTrue(compiled["compiled"], compiled)
         versions = self.api.versions()["versions"]

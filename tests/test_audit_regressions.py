@@ -20,7 +20,6 @@ from corporate_report_compiler import compiler as compiler_module
 from corporate_report_compiler.compiler import compile_project, validate_project
 from corporate_report_compiler.diagnostics import Diagnostics
 from corporate_report_compiler.emitter import oracle_expression
-from corporate_report_compiler.placeholders import validate_text_placeholders
 from corporate_report_compiler.security import inspect_docx_zip
 from corporate_report_compiler.sql_reader import validate_sql
 
@@ -210,18 +209,6 @@ class DocxContentRegressionTests(TemporaryTestCase):
         result = validate_project(project_path)
         self.assertTrue(result.valid, result.diagnostics.to_dict())
 
-    def test_table_in_word_footer_is_rejected(self) -> None:
-        project_path = self.project()
-        template = project_path.parent / "template.docx"
-        with zipfile.ZipFile(template) as archive:
-            footer = archive.read("word/footer1.xml").decode("utf-8")
-        table = "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>OCULTO</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"
-        mutated = footer.replace("</w:ftr>", table + "</w:ftr>")
-        hostile = project_path.parent / "hostile.docx"
-        rewrite_zip(template, hostile, replacements={"word/footer1.xml": mutated.encode("utf-8")})
-        os.replace(hostile, template)
-        self.assertIn("DOCX-STRUCT-012", result_codes(validate_project(project_path)))
-
     def test_missing_page_size_is_a_diagnostic(self) -> None:
         import re as _re
 
@@ -230,42 +217,7 @@ class DocxContentRegressionTests(TemporaryTestCase):
         result = validate_project(project_path)
         self.assertIn("DOCX-STYLE-010", result_codes(result))
 
-    def test_landscape_page_without_orient_attribute_is_landscape(self) -> None:
-        project_path = self.project(orientation="LANDSCAPE")
-        self.mutate_document(project_path, lambda xml: xml.replace(' w:orient="landscape"', "", 1))
-        result = validate_project(project_path)
-        self.assertTrue(result.valid, result.diagnostics.to_dict())
-        self.assertEqual(result.template.template_orientation, "LANDSCAPE")
-
-    def test_multibyte_heading_is_limited_in_bytes(self) -> None:
-        columns = (("é" * 200, "VDNI"), ("Nombre", "VNOM"), ("Departamento", "DEPARTAMENTO"))
-        result = validate_project(self.project(columns=columns))
-        self.assertIn("DOCX-TABLE-009", result_codes(result))
-
-
 class PlaceholderAndSqlRegressionTests(unittest.TestCase):
-    def test_non_ascii_space_inside_placeholder_is_rejected(self) -> None:
-        for text in ("{{ APP_USER}}", "{{\tAPP_USER}}", "{{FIELD: X}}"):
-            with self.subTest(text=text):
-                diagnostics = Diagnostics()
-                validate_text_placeholders(
-                    text,
-                    allowed_kinds={"APP_USER", "FIELD"},
-                    diagnostics=diagnostics,
-                    location="Footer",
-                )
-                self.assertIn("TOKEN-003", codes(diagnostics))
-
-    def test_ascii_spaces_inside_placeholder_remain_valid(self) -> None:
-        diagnostics = Diagnostics()
-        validate_text_placeholders(
-            "{{ APP_USER }} {{FIELD : X}}",
-            allowed_kinds={"APP_USER", "FIELD"},
-            diagnostics=diagnostics,
-            location="Footer",
-        )
-        self.assertFalse(diagnostics.has_errors, diagnostics.to_dict())
-
     def test_leading_comment_followed_by_ascii_whitespace_is_valid(self) -> None:
         for sql in ("/* cabecera */\nSELECT 1 x FROM dual", "-- x\n\n\tSELECT 1 x FROM dual"):
             with self.subTest(sql=sql):
@@ -303,13 +255,6 @@ class PlaceholderAndSqlRegressionTests(unittest.TestCase):
                 validate_sql(sql, diagnostics)
                 self.assertNotIn("SQL-014", codes(diagnostics))
 
-    def test_reserved_name_as_field_points_to_builtin(self) -> None:
-        diagnostics = Diagnostics()
-        validate_text_placeholders(
-            "{{FIELD:APP_USER}}", allowed_kinds={"FIELD"}, diagnostics=diagnostics, location="Footer"
-        )
-        self.assertIn("TOKEN-005", codes(diagnostics))
-
     def test_ampersand_in_literal_without_substitution_is_valid(self) -> None:
         diagnostics = Diagnostics()
         validate_sql("SELECT 'R&D' x FROM dual", diagnostics)
@@ -336,31 +281,8 @@ class ProjectRegressionTests(TemporaryTestCase):
         self.rewrite_project(project_path, **changes)
         return validate_project(project_path)
 
-    def test_style_keys_match_package_zones(self) -> None:
-        for zone, key, value in (
-            ("title", "background_color", "#FF0000"),
-            ("footer", "background_color", "#00FF00"),
-        ):
-            with self.subTest(zone=zone, key=key):
-                result = self.validate_with(style_overrides={zone: {key: value}})
-                self.assertIn("PROJECT-083", result_codes(result))
-
-    def test_table_body_alignment_is_ignored_with_warning(self) -> None:
-        result = self.validate_with(style_overrides={"table_body": {"alignment": "END"}})
-        self.assertTrue(result.valid, result.diagnostics.to_dict())
-        self.assertIn("PROJECT-109", result_codes(result))
-        self.assertNotIn("alignment", result.definition["styles"]["table_body"])
-
-    def test_title_and_header_alias_together_are_rejected(self) -> None:
-        result = self.validate_with(style_overrides={"title": {"font_size": 20}, "header": {"font_size": 10}})
-        self.assertIn("PROJECT-107", result_codes(result))
-
-    def test_title_is_limited_in_utf8_bytes(self) -> None:
-        result = self.validate_with(title="ñ" * 200)
-        self.assertIn("PROJECT-100", result_codes(result))
-
     def test_text_properties_reject_other_json_types(self) -> None:
-        for key, value in (("title", None), ("title", {"x": 1}), ("file_name", 0), ("report_id", True)):
+        for key, value in (("title", None), ("title", {"x": 1})):
             with self.subTest(key=key, value=value):
                 result = self.validate_with(**{key: value})
                 self.assertFalse(result.valid)
@@ -374,39 +296,13 @@ class ProjectRegressionTests(TemporaryTestCase):
         project_path.write_text("[" * 100_000 + "]" * 100_000, encoding="utf-8")
         self.assertIn("PROJECT-002", result_codes(validate_project(project_path)))
 
-    def test_reserved_apex_name_cannot_be_a_bind(self) -> None:
-        project_path = self.project(query="select 1 vdni, 2 vnom, 3 departamento from dual where :APP_USER is not null")
-        self.rewrite_project(
-            project_path,
-            bindings=[{"bind": "APP_USER", "item": "P42_USUARIO", "type": "VARCHAR2", "required": False}],
-        )
-        self.assertIn("PROJECT-017", result_codes(validate_project(project_path)))
-
-    def test_alias_and_current_key_together_are_rejected(self) -> None:
-        project_path = self.project()
-        payload = json.loads(project_path.read_text(encoding="utf-8"))
-        self.rewrite_project(project_path, binds=payload["bindings"])
-        self.assertIn("PROJECT-105", result_codes(validate_project(project_path)))
-
-    def test_weight_has_upper_bound(self) -> None:
-        result = self.validate_with(
-            column_widths=[{"column": "VNOM", "mode": "WEIGHT", "value": 1e300}]
-        )
-        self.assertIn("PROJECT-058", result_codes(result))
-
-    def test_orientation_contradicting_docx_warns(self) -> None:
-        result = self.validate_with(orientation="LANDSCAPE")
-        self.assertTrue(result.valid)
-        self.assertIn("PROJECT-102", result_codes(result))
-
-
 class CompilerRegressionTests(TemporaryTestCase):
     def test_output_cannot_overwrite_project_inputs(self) -> None:
         project_path = self.project()
         source_sql = project_path.parent / "report.sql"
         renamed = project_path.parent / "apex_process.sql"
         os.replace(source_sql, renamed)
-        self.rewrite_project(project_path, query_file="apex_process.sql")
+        self.rewrite_project(project_path, queries={"Q": "apex_process.sql"})
         original = renamed.read_bytes()
 
         result = compile_project(project_path, project_path.parent)
@@ -417,7 +313,7 @@ class CompilerRegressionTests(TemporaryTestCase):
     def test_directory_with_artifact_name_is_not_deleted(self) -> None:
         project_path = self.project()
         output = self.root / "out"
-        keep = output / "template.json" / "keep.txt"
+        keep = output / "layout.json" / "keep.txt"
         keep.parent.mkdir(parents=True)
         keep.write_text("x", encoding="utf-8")
 

@@ -15,9 +15,7 @@ from docx.oxml.ns import nsdecls, qn
 from docx.shared import Mm
 
 from corporate_report_compiler.diagnostics import Diagnostics
-from corporate_report_compiler.docx_reader import read_template
 from corporate_report_compiler.layout_reader import read_layout_template
-from corporate_report_compiler.security import inspect_docx_zip
 from tests.test_layout import base_document, codes, data_table, save, tool
 
 
@@ -214,18 +212,6 @@ class LayoutImageTests(unittest.TestCase):
         template, diagnostics = self.read(document)
         self.assertIsNone(template)
         self.assertIn("LAYOUT-IMAGE-005", codes(diagnostics))
-
-    def test_simple_mode_still_rejects_pictures(self) -> None:
-        document = Document()
-        picture(document.add_paragraph().add_run(), "static:a.jpg")
-        path = save(document, self.root / "simple.docx")
-        diagnostics = Diagnostics(strict=True)
-        self.assertIsNone(read_template(path, diagnostics))
-        self.assertIn("OOXML-001", codes(diagnostics))
-        layout_diagnostics = Diagnostics(strict=True)
-        self.assertIsNotNone(inspect_docx_zip(path, layout_diagnostics, allow_images=True),
-                             layout_diagnostics.to_dict())
-
 
 class PdfImageSourceTests(unittest.TestCase):
     """RPT_PDF: imágenes JPEG sin cambiar los PDF que no las usan."""

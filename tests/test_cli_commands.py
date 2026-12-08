@@ -161,10 +161,9 @@ class ReferenceCommandTests(DemoProject):
         self.assertEqual(code, EXIT_OK)
         self.assertIn("{{COLUMN:CONSULTA.COLUMNA}}", out)
         self.assertNotIn("KEEP_BOTTOM", out)
-        code, out, _ = run("marcadores", "--modo", "simple", "--json")
+        code, out, _ = run("marcadores", "--json")
         kinds = {spec["kind"] for spec in json.loads(out)["data"]["markers"]}
-        self.assertIn("COLUMN", kinds)
-        self.assertNotIn("SUM", kinds)
+        self.assertLessEqual({"COLUMN", "SUM", "GROUP", "KEEP_BOTTOM"}, kinds)
 
     def test_preview_writes_the_html(self) -> None:
         target = Path(self.temporary.name) / "vista.html"

@@ -99,7 +99,6 @@ class AdminTests(unittest.TestCase):
         palette = self.bench.marker_palette()
         self.assertIn("SEDE_NUEVA", palette["queries"]["ALUMNO"])
         self.assertNotIn("SEDE", palette["queries"]["ALUMNO"])
-        self.assertFalse(palette["stale"])
 
     def test_a_new_q_sql_in_generado_is_added_to_the_project(self) -> None:
         folder = self.report.parent

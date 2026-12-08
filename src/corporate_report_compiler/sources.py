@@ -315,7 +315,7 @@ def _sources(project_path: Path) -> list[_Source]:
         return []
     raw, folder = parts
     sources: list[_Source] = []
-    files = list((raw.get("queries") or {}).values()) + ([raw["query_file"]] if raw.get("query_file") else [])
+    files = list((raw.get("queries") or {}).values())
     for name in sorted(map(str, files)):
         path = folder / str(name)
         try:

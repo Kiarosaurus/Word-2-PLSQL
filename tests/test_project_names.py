@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 from pathlib import Path
 import shutil
 import tempfile
@@ -18,7 +19,15 @@ from corporate_report_compiler.project_names import (
 from corporate_report_compiler.workspace import folder_renames, import_docx
 
 ROOT = Path(__file__).resolve().parents[1]
-ENTIDADES = ROOT / "proyectos" / "demo" / "entidades" / "entidades.docx"
+PLANTILLA = ROOT / "templates" / "estado_cuenta_layout.docx"
+
+
+def declare_item(report: Path, item: str) -> None:
+    """Declara un parámetro con su Page Item: de ahí sale la página del nombre de la carpeta."""
+
+    raw = json.loads(Path(report).read_text(encoding="utf-8"))
+    raw["parameters"] = [{"name": "P_COD", "item": item, "type": "VARCHAR2"}]
+    Path(report).write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 class NamesTests(unittest.TestCase):
@@ -75,7 +84,7 @@ class FolderTests(unittest.TestCase):
 
     def test_loading_the_word_again_reuses_the_renamed_folder(self) -> None:
         source = Path(self._tmp.name) / "ventas.docx"
-        shutil.copy2(ENTIDADES, source)
+        shutil.copy2(PLANTILLA, source)
         first = import_docx(source, projects_root=self.root, page="42")
         self.assertTrue(first.written)
         renamed = rename_folder(first.paths.project_dir, "P42 - ventas - Ventas del mes")
@@ -86,8 +95,9 @@ class FolderTests(unittest.TestCase):
 
     def test_folder_renames_and_the_command(self) -> None:
         source = Path(self._tmp.name) / "ventas.docx"
-        shutil.copy2(ENTIDADES, source)
+        shutil.copy2(PLANTILLA, source)
         loaded = import_docx(source, projects_root=self.root, page="42")
+        declare_item(loaded.paths.project, "P42_COD")
         rename_folder(loaded.paths.project_dir, "ventas - Ventas del mes")
         pending = folder_renames(self.root)
         self.assertEqual([(folder.name, name) for folder, name in pending],
@@ -136,7 +146,7 @@ class ServiceNamingTests(unittest.TestCase):
         self.word = WordStub()
         self.bench.word = self.word
         self.source = Path(self._tmp.name) / "ventas.docx"
-        shutil.copy2(ENTIDADES, self.source)
+        shutil.copy2(PLANTILLA, self.source)
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
@@ -219,7 +229,7 @@ class ClosingTests(unittest.TestCase):
         self.api = Api(self.bench)
         self.window = FakeWindow()
         self.api._attach(self.window)
-        self.api.open_project("demo/entidades")
+        self.api.open_project("demo/estado_cuenta")
 
     def tearDown(self) -> None:
         self.api._unwatch()
@@ -242,7 +252,7 @@ class ClosingTests(unittest.TestCase):
         self.assertTrue(self.api._closing())                          # abierto pero guardado: cierra
         self.word.unsaved = True
         self.assertFalse(self.api._closing())
-        self.assertEqual(self.closing_event(), {"type": "closing", "file": None, "word": "entidades.docx"})
+        self.assertEqual(self.closing_event(), {"type": "closing", "file": None, "word": "estado_cuenta.docx"})
         self.assertEqual(self.api.word_save(), {"saved": True})
         self.api.close_window()
         self.assertTrue(self.window.destroyed.wait(5))
@@ -250,24 +260,24 @@ class ClosingTests(unittest.TestCase):
 
     def test_sql_and_word_together(self) -> None:
         self.word.open = self.word.unsaved = True
-        self.api.set_unsaved("q_entidades.sql")
+        self.api.set_unsaved("q_alumno.sql")
         self.assertFalse(self.api._closing())
-        self.assertEqual(self.closing_event()["file"], "q_entidades.sql")
-        self.assertEqual(self.closing_event()["word"], "entidades.docx")
+        self.assertEqual(self.closing_event()["file"], "q_alumno.sql")
+        self.assertEqual(self.closing_event()["word"], "estado_cuenta.docx")
 
     def test_rename_through_the_api_keeps_watching_the_new_folder(self) -> None:
         reopened = []
         self.bench.open_word = lambda opener=None: reopened.append(self.bench.current.docx.name)
-        result = self.api.rename_project("Entidades financieras")
+        result = self.api.rename_project("Estado de cuenta")
         self.assertTrue(result["renamed"], result)
         self.assertTrue(result["details"]["id"].startswith("demo/"))
-        self.assertIn("entidades - Entidades financieras", result["details"]["id"])
+        self.assertIn("estado_cuenta - Estado de cuenta", result["details"]["id"])
         self.assertIsNotNone(self.api._watcher)
         self.assertEqual(reopened, [])                                # el Word no estaba abierto
         self.word.open = True
         again = self.api.rename_project("", True, False)
         self.assertTrue(again["reopen"])
-        self.assertEqual(reopened, ["entidades.docx"])
+        self.assertEqual(reopened, ["estado_cuenta.docx"])
 
 
 if __name__ == "__main__":

@@ -264,34 +264,6 @@ def _paragraph_has_images(block: dict[str, Any]) -> bool:
     return bool(block.get("im")) or any("img" in run for line in block.get("ln", []) for run in line)
 
 
-def is_layout_docx(path: Path) -> bool:
-    """Plantilla en modo layout: usa marcadores con CONSULTA.COLUMNA."""
-
-    try:
-        document = Document(str(path))
-    except Exception:
-        return False
-    text = document.element.xml
-    if SIDE_DIRECTIVE.search(text):
-        return True
-    if any((cols := section._sectPr.find(qn("w:cols"))) is not None
-           and (cols.get(qn("w:num"), "1") != "1" or len(cols.findall(qn("w:col"))) > 1)
-           for section in document.sections):
-        return True
-    if re.search(r"\{\{\s*(AUTO|COLUMN|FIELD|SUM|AVG|COUNT)\s*:\s*[A-Za-z][\w$#]*\.", text) or re.search(r"\{\{\s*(AUTO|SUM|AVG|COUNT)\s*:", text):
-        return True
-    # El modo simple admite una sola tabla y ninguna en encabezado o pie: más que eso es
-    # modo layout aunque los marcadores aún estén sin completar ({{COLUMN:}}).
-    if len(document.tables) != 1:
-        return True
-    if len(document.tables[0].rows) == 1 and len(document.tables[0].rows[0].cells) == 1:
-        return True
-    return any(
-        bool(zone.tables)
-        for section in document.sections
-        for zone in (section.header, section.footer)
-        if not zone.is_linked_to_previous
-    )
 
 
 class _Reader:
@@ -452,7 +424,7 @@ class _Reader:
             shown = self._show(match.group(0))
             self._current_token = match.group(0)
             inner = match.group(1).strip(" ").upper()
-            if report_empty_marker(match.group(0), inner, self.diagnostics, location, "LAYOUT-TOKEN-008", layout=True):
+            if report_empty_marker(match.group(0), inner, self.diagnostics, location, "LAYOUT-TOKEN-008"):
                 continue
             parsed = MARKER_PATTERN.match(inner)
             if parsed is None:

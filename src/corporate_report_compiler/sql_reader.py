@@ -139,7 +139,7 @@ def validate_sql(sql: str, diagnostics: Diagnostics) -> tuple[str, ...]:
     if substitution:
         diagnostics.error(
             "SQL-013",
-            "La consulta contiene una sustitución APEX &ITEM.; use un bind :NOMBRE mapeado en 'bindings'.",
+            "La consulta contiene una sustitución APEX &ITEM.; use un bind :NOMBRE declarado en 'parameters'.",
             location=f"carácter {substitution.start() + 1}",
         )
     elif re.search(substitution_pattern, sql):

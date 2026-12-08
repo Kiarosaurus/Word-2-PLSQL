@@ -38,8 +38,6 @@ proyectos/**/*.bak
 .generado-*/
 .compiled-*/
 
-# Legacy local compiler output
-examples/
 
 # Oracle Reports runtime log; can contain local report details
 /reports.log
