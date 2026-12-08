@@ -90,6 +90,24 @@ def project_docx(report: Path) -> Path | None:
     return project_template(report, Diagnostics())
 
 
+# Ejemplo de referencia: la ventana lo copia a proyectos/demo/ si falta, para que se pueda abrir y
+# modificar sin tocar el original (que usan las pruebas y la documentación).
+DEMO_ID = "demo/cuenta_academica"
+DEMO_SOURCE = Path(__file__).resolve().parents[3] / "fixtures" / "academico" / "cuenta_academica"
+
+
+def ensure_demo(root: Path) -> None:
+    """Copia el ejemplo de referencia a ``root/demo/`` si no está (o le falta su proyecto)."""
+
+    import shutil
+
+    target = Path(root) / DEMO_ID
+    if (target / "generado").is_dir() or not DEMO_SOURCE.is_dir():
+        return
+    shutil.copytree(DEMO_SOURCE, target, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns(".versiones", "_temporal", "__pycache__"))
+
+
 def find_projects(root: Path) -> list[ProjectRef]:
     """Proyectos de ``proyectos/``: cada ``<carpeta>/generado/<nombre>.report.json``."""
 
@@ -161,8 +179,9 @@ def diagnostics_payload(result: CompilationResult, project: ProjectRef | None = 
 class Workbench:
     """Estado de la ventana: la carpeta de proyectos y el proyecto abierto."""
 
-    def __init__(self, root: Path | None = None) -> None:
+    def __init__(self, root: Path | None = None, *, demo: bool | None = None) -> None:
         self.root = Path(root or default_projects_root()).resolve()
+        self.demo = root is None if demo is None else demo     # la carpeta real siempre muestra el ejemplo
         self.current: ProjectRef | None = None
         # Revisión del SQL: lo que el reporte espera de cada consulta (de la última validación
         # correcta) y lo ya revisado por archivo, para no volver a leer lo que no cambió.
@@ -176,6 +195,11 @@ class Workbench:
 
     # ------------------------------------------------------------ biblioteca
     def library(self) -> dict[str, Any]:
+        if self.demo:
+            try:
+                ensure_demo(self.root)
+            except OSError:
+                pass                                # sin permiso de escritura: la biblioteca sigue sin el ejemplo
         projects = []
         for project in find_projects(self.root):
             versions = list_versions(project.folder)
@@ -201,6 +225,7 @@ class Workbench:
                 **naming, "page_mismatch": mismatch,
                 "state": state, "state_text": text, "modified": _stamp(modified),
                 "modified_ts": modified or 0, "has_word": project.docx is not None and project.docx.exists(),
+                "demo": project.id == DEMO_ID,
             })
         return {"root": str(self.root), "projects": projects}
 

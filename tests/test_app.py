@@ -419,3 +419,34 @@ class ApiTests(AppTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DemoLibraryTests(unittest.TestCase):
+    """El ejemplo de referencia siempre aparece en la biblioteca real, como copia de trabajo."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "proyectos"
+        self.root.mkdir()
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_demo_is_copied_once_and_flagged(self) -> None:
+        workbench = Workbench(self.root, demo=True)
+        projects = workbench.library()["projects"]
+        self.assertEqual([item["id"] for item in projects if item["demo"]], ["demo/cuenta_academica"])
+        note = self.root / "demo" / "cuenta_academica" / "nota.txt"
+        note.write_text("cambio del usuario", encoding="utf-8")
+        workbench.library()                                   # no se vuelve a copiar encima
+        self.assertTrue(note.exists())
+        self.assertFalse((self.root / "demo" / "cuenta_academica" / ".versiones").exists())
+
+    def test_demo_is_recreated_if_deleted(self) -> None:
+        workbench = Workbench(self.root, demo=True)
+        workbench.library()
+        shutil.rmtree(self.root / "demo")
+        self.assertTrue(any(item["demo"] for item in workbench.library()["projects"]))
+
+    def test_other_roots_do_not_get_the_demo(self) -> None:
+        self.assertEqual(Workbench(self.root).library()["projects"], [])

@@ -125,9 +125,21 @@ async function showLibrary() {
   $("filter").focus();
 }
 
+// Orden de la biblioteca (se recuerda): dentro de cada grupo; el ejemplo va siempre al final, aparte.
+const SORTS = {
+  page: byPage,
+  name: (a, b) => (a.code || a.name).localeCompare(b.code || b.name, "es") || byPage(a, b),
+  recent: (a, b) => (b.modified_ts || 0) - (a.modified_ts || 0) || byPage(a, b),
+  state: (a, b) => STATE_ORDER.indexOf(a.state) - STATE_ORDER.indexOf(b.state) || byPage(a, b),
+};
+const STATE_ORDER = ["changed", "new", "valid"];       // primero lo que tiene trabajo pendiente
+
 function renderLibrary() {
   const query = plain($("filter").value.trim());
-  const list = state.projects.filter((item) => !query || plain(item.id).includes(query));
+  const sort = SORTS[$("sort").value] || byPage;
+  const matches = state.projects.filter((item) => !query || plain(item.id).includes(query));
+  const demo = matches.filter((item) => item.demo);
+  const list = matches.filter((item) => !item.demo);
   const box = $("projects");
   box.replaceChildren();
   const last = localStorage.getItem("last");
@@ -136,9 +148,8 @@ function renderLibrary() {
     box.append(el("div", { class: "group-title" }, "Último abierto"), projectItem(recent));
   }
   if (!list.length) {
-    box.append(el("p", { class: "empty" }, state.projects.length ? "Ningún proyecto coincide." :
-      "Todavía no hay proyectos. Cree uno desde un Word o desde Oracle Reports."));
-    return;
+    box.append(el("p", { class: "empty" }, state.projects.some((item) => !item.demo) ? "Ningún proyecto coincide." :
+      "Todavía no hay proyectos. Cree uno desde un Word o desde Oracle Reports, o abra el ejemplo."));
   }
   const groups = new Map();
   for (const item of list) {
@@ -148,7 +159,11 @@ function renderLibrary() {
   }
   for (const [group, items] of [...groups].sort(([a], [b]) => (a === "" ? -1 : b === "" ? 1 : a.localeCompare(b)))) {
     box.append(el("div", { class: "group-title" }, group || "En la carpeta principal"));
-    for (const item of items.sort(byPage)) box.append(projectItem(item));
+    for (const item of items.sort(sort)) box.append(projectItem(item));
+  }
+  if (demo.length) {
+    box.append(el("div", { class: "group-title demo" }, "Ejemplo de referencia"));
+    for (const item of demo) box.append(projectItem(item));
   }
 }
 
@@ -161,9 +176,10 @@ function projectTitle(item) {
 }
 
 function projectItem(item) {
-  return el("button", { class: "project-item", title: item.id, onclick: () => run(() => openProject(item.id)) },
+  return el("button", { class: `project-item${item.demo ? " demo" : ""}`, title: item.id,
+                        onclick: () => run(() => openProject(item.id)) },
     el("span", { class: `dot ${item.state}` }),
-    el("span", { class: "name" }, ...projectTitle(item)),
+    el("span", { class: "name" }, ...projectTitle(item), item.demo ? el("span", { class: "demo-tag" }, "Demo") : null),
     el("span", { class: "state" }, sentence(item.state_text) + "." + (item.modified ? ` Modificado el ${item.modified}.` : "")
       + (item.has_word ? "" : " Falta el Word.")),
     item.page_mismatch ? el("span", { class: "state mismatch" }, item.page_mismatch) : null);
@@ -2336,6 +2352,11 @@ function dblinkButtons(item) {
 // ------------------------------------------------------------------ eventos
 function bind() {
   $("filter").addEventListener("input", renderLibrary);
+  try { $("sort").value = localStorage.getItem("library.sort") || "page"; } catch (error) { /* sin almacenamiento */ }
+  $("sort").addEventListener("change", () => {
+    try { localStorage.setItem("library.sort", $("sort").value); } catch (error) { /* sin almacenamiento */ }
+    renderLibrary();
+  });
   $("new-docx").addEventListener("click", () => run(newFromDocx));
   $("new-help").addEventListener("click", () => run(() => showWordHelp()));
   $("new-rdf").addEventListener("click", () => run(newFromRdf));

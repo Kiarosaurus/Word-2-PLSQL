@@ -17,7 +17,14 @@
         <button id="new-rdf">Nuevo desde Oracle Reports…</button>
       </div>
     </header>
-    <div class="search"><input id="filter" type="search" placeholder="Buscar por página, código o descripción" autocomplete="off"></div>
+    <div class="search"><input id="filter" type="search" placeholder="Buscar por página, código o descripción" autocomplete="off">
+      <label class="sort">Ordenar por
+        <select id="sort">
+          <option value="page">Página</option>
+          <option value="name">Nombre</option>
+          <option value="recent">Última modificación</option>
+          <option value="state">Estado</option>
+        </select></label></div>
     <div id="projects" class="scroll"></div>
     <footer class="foot">
       <span id="root" class="muted"></span>

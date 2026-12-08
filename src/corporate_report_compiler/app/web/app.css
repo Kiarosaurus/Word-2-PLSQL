@@ -19,6 +19,8 @@
   --warning-wash: #fbf3e2;
   --ok: #2d6a3e;
   --ok-wash: #e9f3ec;
+  --demo: #6b4fbb;
+  --demo-wash: #f4f1fb;
   --display: Bahnschrift, "Segoe UI Variable Display", "Segoe UI", sans-serif;
   --mono: "Cascadia Mono", Consolas, "Courier New", monospace;
 }
@@ -113,8 +115,10 @@ input::placeholder { color: var(--faint); }
 #p-mode { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; }
 
 /* --------------------------------------------------------------- biblioteca */
-.search { padding: 12px 16px 4px; }
-.search input { width: 100%; }
+.search { display: flex; gap: 12px; align-items: center; padding: 12px 16px 4px; }
+.search input { flex: 1; min-width: 0; }
+.search .sort { display: flex; gap: 6px; align-items: center; margin: 0; font-size: 12px; color: var(--muted);
+                white-space: nowrap; }
 #projects { padding: 0 0 16px; }
 .group-title {
   margin: 16px 16px 4px; font: 600 13px/1.2 var(--display); color: var(--muted);
@@ -137,6 +141,13 @@ input::placeholder { color: var(--faint); }
 .dot.valid { background: var(--ok); border-color: var(--ok); }
 .dot.changed { background: linear-gradient(135deg, var(--warning-mark) 50%, transparent 50%); border-color: var(--warning-mark); }
 .dot.new { background: none; }
+/* El ejemplo de referencia: aparte, al final, con su propio color (violeta: no es un estado). */
+.group-title.demo { color: var(--demo); }
+.project-item.demo { background: var(--demo-wash); box-shadow: inset 3px 0 0 var(--demo); }
+.project-item.demo:hover { background: color-mix(in srgb, var(--demo) 14%, var(--sheet)); }
+.demo-tag { margin-left: 8px; padding: 1px 7px; border-radius: 9px; vertical-align: 2px;
+            font: 600 10.5px/1.4 "Segoe UI", sans-serif; letter-spacing: .04em; text-transform: uppercase;
+            color: #fff; background: var(--demo); }
 .empty { color: var(--muted); padding: 28px 16px; }
 
 .foot {
