@@ -87,13 +87,13 @@ class ItemsTests(DemoProject):
     def test_lists_the_items(self) -> None:
         code, out, _ = run("items", "--project", self.folder, "--json")
         self.assertEqual(code, EXIT_OK)
-        self.assertEqual([item["item"] for item in json.loads(out)["data"]["items"]], ["P71_COD_ALUMNO"])
+        self.assertEqual([item["item"] for item in json.loads(out)["data"]["items"]], ["P71_COD_ALUMNO", "P71_CON_MORA"])
 
     def test_changing_the_page_renames_items_and_folder_and_recompiles(self) -> None:
         code, out, _ = run("items", "--project", self.folder, "--pagina", "72", "--json")
         self.assertEqual(code, EXIT_OK, out)
         data = json.loads(out)["data"]
-        self.assertEqual(data["renamed"], {"P71_COD_ALUMNO": "P72_COD_ALUMNO"})
+        self.assertEqual(data["renamed"], {"P71_COD_ALUMNO": "P72_COD_ALUMNO", "P71_CON_MORA": "P72_CON_MORA"})
         self.assertTrue(data["compiled"])
         folder = self.folder_now()
         self.assertEqual(folder.name, "P72 - cuenta_academica")

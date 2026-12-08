@@ -26,6 +26,16 @@ def quiet(*argv) -> int:
         return main([str(value) for value in argv])
 
 
+def unmark_headers(docx: Path) -> None:
+    """Quita {{TABLE_HEADER…}} de la demo: sus títulos quedan sin marca, como en un Word sin revisar."""
+
+    document = Document(str(docx))
+    for node in document.element.body.iter(qn("w:t")):
+        if node.text and "TABLE_HEADER" in node.text:
+            node.text = re.sub(r"\{\{TABLE_HEADER(?:_REPEAT)?:[A-Z_]+\}\}", "", node.text)
+    document.save(str(docx))
+
+
 class InferenceTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -34,6 +44,7 @@ class InferenceTests(unittest.TestCase):
                         ignore=shutil.ignore_patterns(".versiones", "*.bak"))
         self.report = self.folder / "generado" / "cuenta_academica.report.json"
         self.docx = self.folder / "cuenta_academica.docx"
+        unmark_headers(self.docx)
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
@@ -64,7 +75,8 @@ class InferenceTests(unittest.TestCase):
 
     def test_header_rows_are_reported_with_an_exact_fix(self) -> None:
         found = self.infer()
-        self.assertEqual([item.code for item in found], ["LAYOUT-INFER-002"] * 4)
+        # CAJA y TRANSFERENCIAS; CUOTAS y ATRASOS tienen fila de grupo marcada (no reciben este aviso).
+        self.assertEqual([item.code for item in found], ["LAYOUT-INFER-002"] * 2)
         self.assertEqual(found[0].severity, "WARNING")
         self.assertIn("Las filas 1 y 2 de la tabla CAJA no tienen marca: se tomaron como títulos", found[0].message)
         self.assertIn("Corrección propuesta: {{TABLE_HEADER_REPEAT:CAJA}}PAGOS REGISTRADOS EN CAJA.", found[0].suggestion)
@@ -86,7 +98,7 @@ class InferenceTests(unittest.TestCase):
         self.assertEqual(self.infer(), [])
         text = "\n".join(node.text or "" for node in Document(str(self.docx)).element.body.iter(qn("w:t")))
         self.assertIn("{{GROUP:CAJA.ANIO}}", text)
-        self.assertIn("{{TABLE_HEADER_REPEAT:CUOTAS}}", text)
+        self.assertIn("{{TABLE_HEADER_REPEAT:TRANSFERENCIAS}}", text)
         self.assertEqual(self.compile_to("despues"), before)
 
     def test_explicit_turns_them_into_errors(self) -> None:
@@ -113,8 +125,13 @@ class ProposalTests(unittest.TestCase):
     def test_warnings_do_not_block_and_the_change_is_described(self) -> None:
         from corporate_report_compiler.review import blocking, describe_fix
 
-        report = ROOT / "fixtures" / "academico" / "cuenta_academica" / "generado" / "cuenta_academica.report.json"
-        issues = validate_project(report, strict=True, check_sql=False).diagnostics.marker_issues
+        with tempfile.TemporaryDirectory() as folder:
+            copy = Path(folder) / "cuenta_academica"
+            shutil.copytree(ROOT / "fixtures" / "academico" / "cuenta_academica", copy,
+                            ignore=shutil.ignore_patterns(".versiones", "*.bak"))
+            unmark_headers(copy / "cuenta_academica.docx")
+            report = copy / "generado" / "cuenta_academica.report.json"
+            issues = validate_project(report, strict=True, check_sql=False).diagnostics.marker_issues
         self.assertTrue(issues)
         self.assertEqual({issue["severity"] for issue in issues}, {"WARNING"})
         self.assertEqual(blocking(issues), [])

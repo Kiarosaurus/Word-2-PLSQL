@@ -26,6 +26,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+from typing import Any
 
 from .diagnostics import Diagnostics
 from .messages import explain_oserror
@@ -51,6 +52,22 @@ def _io_message(exc: BaseException) -> str:
     if isinstance(exc, (OSError, ValueError)):
         return explain_oserror(exc)
     return str(exc)
+
+
+def row_if_parameters(layout: Any) -> set[str]:
+    """Parámetros de los {{SHOW_IF_PARAM:NOMBRE='valor'}} del Word: el proyecto los declara como VARCHAR2."""
+
+    found: set[str] = set()
+    if isinstance(layout, dict):
+        condition = layout.get("row_if")
+        if isinstance(condition, (list, tuple)) and condition:
+            found.add(str(condition[0]).upper())
+        for value in layout.values():
+            found |= row_if_parameters(value)
+    elif isinstance(layout, list):
+        for item in layout:
+            found |= row_if_parameters(item)
+    return found
 
 
 def default_projects_root() -> Path:
@@ -690,6 +707,7 @@ def _import_layout_docx(source: Path, root: Path, *, replace: bool, page: str = 
         if plan.externals:
             notes.append("Funciones de la base de datos que usan las fórmulas (deben existir en el parsing schema): "
                          + ", ".join(sorted(plan.externals)) + ".")
+    parameter_names |= row_if_parameters(template.layout)
     constants = {}
     plain_document = not template.data_tables and not query_names
     for name in sorted(template.fields):
@@ -1104,12 +1122,14 @@ def update_docx(project_path: Path, docx_path: Path) -> DocxUpdate:
         elif name not in constants:
             constants[name] = name
             result.added_constants.append(name)
+    parameter_names |= row_if_parameters(template.layout)
     declared = {str(entry.get("name", "")).upper() for entry in raw.get("parameters") or []
                 if isinstance(entry, dict)}
     page = current_page(project) or PAGE_PLACEHOLDER
     parameters = list(raw.get("parameters") or [])
     for name in sorted(parameter_names - declared):
-        kind = PARAMETER_TYPES_FROM_REPORTS.get((model.parameters[name]["datatype"] or "").lower(), "VARCHAR2")
+        kind = (PARAMETER_TYPES_FROM_REPORTS.get((model.parameters[name]["datatype"] or "").lower(), "VARCHAR2")
+                if model is not None and name in model.parameters else "VARCHAR2")
         item = name[2:] if name.startswith("P_") and len(name) > 2 else name
         entry = {"name": name, "item": f"P{page}_{item}"[:128], "type": kind, "required": False}
         if kind == "DATE":

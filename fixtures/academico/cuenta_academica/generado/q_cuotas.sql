@@ -9,4 +9,4 @@ select c.anio,
   from pruebap_alumno_cuota c
  where c.cod_alumno = :P_COD_ALUMNO
    and c.estado = 'P'
- order by c.nro_cuota
+ order by c.anio, c.nro_cuota

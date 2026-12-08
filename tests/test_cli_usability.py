@@ -111,8 +111,8 @@ class RowIfQuotesTests(DemoCopy):
         self.edit(lambda raw: raw["parameters"].append({"name": "MES", "item": "P1_MES", "type": "VARCHAR2"}))
         result = validate_project(self.report)
         self.assertTrue(result.valid, result.diagnostics.to_dict())
-        rows = next(block["rs"] for block in result.definition["layout"]["body"]
-                    if block["k"] == "G" and any("row_if" in row for row in block["rs"]))
+        rows = [block["rs"] for block in result.definition["layout"]["body"]           # la tabla agregada al final
+                if block["k"] == "G" and any("row_if" in row for row in block["rs"])][-1]
         self.assertEqual([row.get("row_if") for row in rows], [("MES", "12"), None])
         self.assertNotIn(RIGHT_QUOTE, json.dumps(rows, ensure_ascii=False))
 

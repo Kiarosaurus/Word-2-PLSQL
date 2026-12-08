@@ -1,11 +1,19 @@
 #!/usr/bin/env python3
 """Genera la plantilla de demostración del modo layout: fixtures/academico/cuenta_academica/cuenta_academica.docx.
 
-Estado de cuenta ficticio de un alumno, con la apariencia típica de un
-reporte de Oracle Reports y todo lo que el modo layout admite: tablas de
-maquetación con bordes visibles, blancos o sin borde; cuatro tablas de datos
-con cabecera repetida y totales; un recuadro de resumen; y encabezado y pie de
-Word con número de página ({{PAGE}} DE {{PAGES}}).
+Estado de cuenta ficticio de una alumna, con la apariencia típica de un reporte de Oracle Reports. Usa
+todos los marcadores de un reporte hecho en Word (los ejemplos (?) de la paleta son recortes de esta
+demo); solo faltan AUTO, SHOW_EMPTY y WRAP, que son de los reportes importados de Oracle Reports:
+
+- encabezado y pie de Word: constantes, REPORT_TITLE, GENERATED_AT, APP_USER, PAGE y PAGES;
+- ficha de la alumna con FIELD y una observación con LABEL_IF;
+- pagos en caja: TABLE_HEADER, COLUMN, SUM y COUNT;
+- cuotas por pagar por año: TABLE_HEADER_REPEAT, GROUP_REPEAT y GROUP_END_NO_BREAK con COUNT y AVG;
+- meses atrasados, una notificación por año: GROUP con HIDE_EMPTY, SHOW_IF_NONZERO, GROUP_END_BREAK
+  y GROUP_BOTTOM;
+- resumen dentro de KEEP … KEEP_END, con una fila SHOW_IF_PARAM (P_CON_MORA);
+- «Dónde pagar»: COLUMNS, TABLE, AFTER y COLUMNS_END;
+- firmas de conformidad con REPORT_BOTTOM.
 
 Uso::
 
@@ -16,6 +24,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from pathlib import Path
+import re
 import shutil
 import tempfile
 from xml.etree import ElementTree as ET
@@ -248,6 +257,83 @@ def data_table(document, *, title: str, title_span: int, headings: list[str], ce
     spacer(document, 5)
 
 
+def money(column: str, kind: str = "COLUMN") -> str:
+    return "{{%s:%s|%s}}" % (kind, column, MONEY)
+
+
+def report_table(document, *, widths: list[float], aligns: list[str], rows: list[tuple]):
+    """Tabla de datos con las filas de un reporte de Oracle Reports, en orden.
+
+    rows: ("band", título, columnas) | ("head", textos) | ("group", texto a todo el ancho)
+    | ("detail", textos) | ("close" o "total", {columna: texto o (texto, columnas)}).
+    """
+    table = new_table(document, len(rows), widths)
+    count = len(widths)
+    for r_index, (kind, *spec) in enumerate(rows):
+        cells = table.rows[r_index].cells
+        if kind == "band":
+            title, span = spec
+            band = cells[0].merge(cells[span - 1])
+            fill(band, BAND)
+            text_cell(band, title, italic=True, size=7.5)
+        elif kind == "head":
+            for index, heading in enumerate(spec[0]):
+                visible = re.sub(r"\{\{[^}]*\}\}", "", heading)
+                if visible:
+                    box(cells[index], 0.5)
+                text_cell(cells[index], heading, align="C", italic=True)
+        elif kind == "group":
+            group = cells[0].merge(cells[count - 1])
+            border(group, bottom=(0.5, BLACK))
+            text_cell(group, spec[0], size=7.5, bold=True)
+        elif kind == "detail":
+            for index, text in enumerate(spec[0]):
+                if text:
+                    border(cells[index], bottom=(0.25, LIGHT))
+                    text_cell(cells[index], text, align=aligns[index])
+        else:
+            for index, value in sorted(spec[0].items()):
+                text, span = value if isinstance(value, tuple) else (value, 1)
+                cell = cells[index].merge(cells[index + span - 1]) if span > 1 else cells[index]
+                amount = "{{SUM:" in text
+                if amount:
+                    fill(cell, GREY)
+                    box(cell, 0.5)
+                text_cell(cell, text, align="R" if amount or span == 1 else "L", bold=kind == "total" and amount,
+                          italic=not amount)
+    spacer(document, 5)
+    return table
+
+
+def info_box(document, title: str, lines: list[str]):
+    """Cuadro de texto fijo con borde: título opcional y una línea por fila."""
+    table = new_table(document, len(lines) + (1 if title else 0), [88], pad_mm=1.5)
+    rows = list(table.rows)
+    if title:
+        fill(rows[0].cells[0], GREY)
+        text_cell(rows[0].cells[0], title, size=7.5, bold=True)
+    for row, line in zip(rows[1 if title else 0:], lines):
+        text_cell(row.cells[0], line, size=7)
+    for index, row in enumerate(rows):
+        border(row.cells[0], left=(0.5, BLACK), right=(0.5, BLACK),
+               top=(0.5, BLACK) if index == 0 else None, bottom=(0.5, BLACK) if index == len(rows) - 1 else None)
+    return table
+
+
+def signatures(document, labels: list[str], *, marker: str = ""):
+    """Líneas de firma lado a lado; ``marker`` va al inicio de la primera celda (GROUP_BOTTOM)."""
+    widths = []
+    for _ in labels:
+        widths += [70, 20]
+    table = new_table(document, 2, widths[:-1], center=True)
+    for index, label in enumerate(labels):
+        line, name = table.rows[0].cells[index * 2], table.rows[1].cells[index * 2]
+        text_cell(line, (marker if index == 0 else "") + " ", size=14)
+        border(line, bottom=(0.75, BLACK))
+        text_cell(name, label, align="C", size=7)
+    return table
+
+
 # ---------------------------------------------------------------- documento
 def build() -> Document:
     document = Document()
@@ -341,56 +427,79 @@ def build() -> Document:
     box(band, 0.75)
     spacer(document, 6)
 
-    data_table(
-        document, title="PAGOS REGISTRADOS EN CAJA", title_span=5,
-        headings=["Año", "Mes", "Caja", "N° Cuota", "Pensión", "Servicios", "Descuento", "Mora",
-                  "TOTAL", "Boleta", "Importe"],
-        cells=["{{COLUMN:CAJA.ANIO}}", "{{COLUMN:CAJA.MES}}", "{{COLUMN:CAJA.CAJA}}",
-               "{{COLUMN:CAJA.NRO_CUOTA}}", "{{COLUMN:CAJA.PENSION|%s}}" % MONEY,
-               "{{COLUMN:CAJA.SERVICIOS|%s}}" % MONEY, "{{COLUMN:CAJA.DESCUENTO|%s}}" % MONEY,
-               "{{COLUMN:CAJA.MORA|%s}}" % MONEY, "{{COLUMN:CAJA.TOTAL|%s}}" % MONEY,
-               "{{COLUMN:CAJA.BOLETA}}", "{{COLUMN:CAJA.IMPORTE|%s}}" % MONEY],
-        widths=[7, 11.4, 14, 13.9, 18, 16, 16, 14, 20, 24, 20],
-        aligns=["L", "C", "C", "C", "R", "R", "R", "R", "R", "C", "R"],
-        totals={4: "{{SUM:CAJA.PENSION|%s}}" % MONEY, 5: "{{SUM:CAJA.SERVICIOS|%s}}" % MONEY,
-                7: "{{SUM:CAJA.MORA|%s}}" % MONEY, 8: "{{SUM:CAJA.TOTAL|%s}}" % MONEY},
-    )
-    data_table(
-        document, title="CUOTAS POR PAGAR", title_span=5,
-        headings=["Año", "Mes", "Caja", "N° Cuota", "Pensión", "Servicios", "", "TOTAL"],
-        cells=["{{COLUMN:CUOTAS.ANIO}}", "{{COLUMN:CUOTAS.MES}}", "{{COLUMN:CUOTAS.CAJA}}",
-               "{{COLUMN:CUOTAS.NRO_CUOTA}}", "{{COLUMN:CUOTAS.PENSION|%s}}" % MONEY,
-               "{{COLUMN:CUOTAS.SERVICIOS|%s}}" % MONEY, "", "{{COLUMN:CUOTAS.TOTAL|%s}}" % MONEY],
-        widths=[7, 11.4, 14, 13.9, 18, 16, 30, 20],
-        aligns=["L", "C", "C", "R", "R", "R", "L", "R"],
-        totals={4: "{{SUM:CUOTAS.PENSION|%s}}" % MONEY, 5: "{{SUM:CUOTAS.SERVICIOS|%s}}" % MONEY,
-                7: "{{SUM:CUOTAS.TOTAL|%s}}" % MONEY},
-    )
-    data_table(
-        document, title="PAGOS POR TRANSFERENCIA BANCARIA", title_span=5,
-        headings=["N°", "Fecha", "N° Operación", "N° Cuota", "Pensión", "Servicios", "Descuento", "Mora", "TOTAL"],
-        cells=["{{COLUMN:TRANSFERENCIAS.NRO}}", "{{COLUMN:TRANSFERENCIAS.FECHA|DD/MM/YYYY}}",
-               "{{COLUMN:TRANSFERENCIAS.NRO_OPERACION}}", "{{COLUMN:TRANSFERENCIAS.NRO_CUOTA}}",
-               "{{COLUMN:TRANSFERENCIAS.PENSION|%s}}" % MONEY, "{{COLUMN:TRANSFERENCIAS.SERVICIOS|%s}}" % MONEY,
-               "{{COLUMN:TRANSFERENCIAS.DESCUENTO|%s}}" % MONEY, "{{COLUMN:TRANSFERENCIAS.MORA|%s}}" % MONEY,
-               "{{COLUMN:TRANSFERENCIAS.TOTAL|%s}}" % MONEY],
-        widths=[7, 18.4, 21, 13.9, 18, 16, 16, 14, 20],
-        aligns=["C", "C", "C", "C", "R", "R", "R", "R", "R"],
-        totals={4: "{{SUM:TRANSFERENCIAS.PENSION|%s}}" % MONEY, 5: "{{SUM:TRANSFERENCIAS.SERVICIOS|%s}}" % MONEY,
-                6: "{{SUM:TRANSFERENCIAS.DESCUENTO|%s}}" % MONEY, 7: "{{SUM:TRANSFERENCIAS.MORA|%s}}" % MONEY,
-                8: "{{SUM:TRANSFERENCIAS.TOTAL|%s}}" % MONEY},
-    )
-    data_table(
-        document, title="MESES CON PAGO ATRASADO", title_span=5,
-        headings=["Año", "Mes", "", "N°", "", "", "", "Importe"],
-        cells=["{{COLUMN:ATRASOS.ANIO}}", "{{COLUMN:ATRASOS.MES}}", "", "{{COLUMN:ATRASOS.NRO}}", "", "", "",
-               "{{COLUMN:ATRASOS.IMPORTE|%s}}" % MONEY],
-        widths=[7, 11.4, 14, 13.9, 18, 16, 30, 20],
-        aligns=["L", "C", "L", "R", "L", "L", "L", "R"],
-        totals={7: "{{SUM:ATRASOS.IMPORTE|%s}}" % MONEY},
-    )
+    # Observación opcional del alumno: el rótulo solo sale si hay texto.
+    note = tight(document.add_paragraph())
+    run(note, "{{LABEL_IF:ALUMNO.OBSERVACION|Observación:}} ", size=7.5, bold=True)
+    run(note, "{{FIELD:ALUMNO.OBSERVACION}}", size=7.5, italic=True)
+    spacer(document, 6)
 
-    # Recuadro de resumen: tabla centrada con borde exterior y sin bordes internos.
+    # Pagos en caja: títulos una sola vez (es una tabla corta) y cantidad de cuotas pagadas.
+    caja = ["Año", "Mes", "Caja", "N° Cuota", "Pensión", "Servicios", "Descuento", "Mora", "TOTAL", "Boleta",
+            "Importe"]
+    caja[0] = "{{TABLE_HEADER:CAJA}}" + caja[0]
+    report_table(
+        document, widths=[7, 11.4, 14, 13.9, 18, 16, 16, 14, 20, 24, 20],
+        aligns=["L", "C", "C", "C", "R", "R", "R", "R", "R", "C", "R"],
+        rows=[("band", "PAGOS REGISTRADOS EN CAJA", 5),
+              ("head", caja),
+              ("detail", ["{{COLUMN:CAJA.ANIO}}", "{{COLUMN:CAJA.MES}}", "{{COLUMN:CAJA.CAJA}}",
+                          "{{COLUMN:CAJA.NRO_CUOTA}}", money("CAJA.PENSION"), money("CAJA.SERVICIOS"),
+                          money("CAJA.DESCUENTO"), money("CAJA.MORA"), money("CAJA.TOTAL"),
+                          "{{COLUMN:CAJA.BOLETA}}", money("CAJA.IMPORTE")]),
+              ("total", {0: ("Cuotas pagadas: {{COUNT:CAJA.NRO_CUOTA}}", 4), 4: money("CAJA.PENSION", "SUM"),
+                         5: money("CAJA.SERVICIOS", "SUM"), 7: money("CAJA.MORA", "SUM"),
+                         8: money("CAJA.TOTAL", "SUM")})])
+
+    # Cuotas por pagar: varias hojas. Los títulos y el año se repiten arriba de cada hoja; cada año
+    # cierra con su subtotal y el siguiente sigue en la misma hoja.
+    cuotas = ["", "Mes", "Caja", "N° Cuota", "Pensión", "Servicios", "", "TOTAL"]
+    cuotas[0] = "{{TABLE_HEADER_REPEAT:CUOTAS}}"
+    report_table(
+        document, widths=[7, 11.4, 14, 13.9, 18, 16, 30, 20],
+        aligns=["L", "C", "C", "C", "R", "R", "R", "R"],
+        rows=[("band", "CUOTAS POR PAGAR", 5),
+              ("head", cuotas),
+              ("group", "{{GROUP_REPEAT:CUOTAS.ANIO}}Año {{FIELD:CUOTAS.ANIO}}"),
+              ("detail", ["", "{{COLUMN:CUOTAS.MES}}", "{{COLUMN:CUOTAS.CAJA}}", "{{COLUMN:CUOTAS.NRO_CUOTA}}",
+                          money("CUOTAS.PENSION"), money("CUOTAS.SERVICIOS"), "", money("CUOTAS.TOTAL")]),
+              ("close", {0: ("{{GROUP_END_NO_BREAK:CUOTAS.ANIO}}Subtotal {{FIELD:CUOTAS.ANIO}}: "
+                             "{{COUNT:CUOTAS.NRO_CUOTA}} cuotas", 4),
+                         4: money("CUOTAS.PENSION", "SUM"), 5: money("CUOTAS.SERVICIOS", "SUM"),
+                         6: ("Promedio {{AVG:CUOTAS.TOTAL|%s}}" % MONEY, 1),
+                         7: money("CUOTAS.TOTAL", "SUM")})])
+
+    report_table(
+        document, widths=[7, 18.4, 21, 13.9, 18, 16, 16, 14, 20],
+        aligns=["C", "C", "C", "C", "R", "R", "R", "R", "R"],
+        rows=[("band", "PAGOS POR TRANSFERENCIA BANCARIA", 5),
+              ("head", ["{{TABLE_HEADER:TRANSFERENCIAS}}N°", "Fecha", "N° Operación", "N° Cuota", "Pensión", "Servicios", "Descuento", "Mora",
+                        "TOTAL"]),
+              ("detail", ["{{COLUMN:TRANSFERENCIAS.NRO}}", "{{COLUMN:TRANSFERENCIAS.FECHA|DD/MM/YYYY}}",
+                          "{{COLUMN:TRANSFERENCIAS.NRO_OPERACION}}", "{{COLUMN:TRANSFERENCIAS.NRO_CUOTA}}",
+                          money("TRANSFERENCIAS.PENSION"), money("TRANSFERENCIAS.SERVICIOS"),
+                          money("TRANSFERENCIAS.DESCUENTO"), money("TRANSFERENCIAS.MORA"),
+                          money("TRANSFERENCIAS.TOTAL")]),
+              ("total", {4: money("TRANSFERENCIAS.PENSION", "SUM"), 5: money("TRANSFERENCIAS.SERVICIOS", "SUM"),
+                         6: money("TRANSFERENCIAS.DESCUENTO", "SUM"), 7: money("TRANSFERENCIAS.MORA", "SUM"),
+                         8: money("TRANSFERENCIAS.TOTAL", "SUM")})])
+
+    # Meses atrasados: una notificación por año, cada una en su hoja y con firma al pie. Los meses ya
+    # regularizados no se imprimen, ni el año que quedó sin meses pendientes.
+    report_table(
+        document, widths=[7, 18, 18, 47, 20, 20],
+        aligns=["L", "C", "C", "L", "R", "R"],
+        rows=[("band", "NOTIFICACIÓN DE MESES CON PAGO ATRASADO", 4),
+              ("head", ["{{TABLE_HEADER_REPEAT:ATRASOS}}", "Mes", "N° Atraso", "Concepto", "Importe", "Pendiente"]),
+              ("group", "{{GROUP:ATRASOS.ANIO}}{{HIDE_EMPTY}}Año {{FIELD:ATRASOS.ANIO}}"),
+              ("detail", ["{{SHOW_IF_NONZERO:ATRASOS.PENDIENTE}}", "{{COLUMN:ATRASOS.MES}}", "{{COLUMN:ATRASOS.NRO}}",
+                          "Pensión y servicios del mes", money("ATRASOS.IMPORTE"), money("ATRASOS.PENDIENTE")]),
+              ("close", {0: ("{{GROUP_END_BREAK:ATRASOS.ANIO}}Pendiente del año {{FIELD:ATRASOS.ANIO}}", 4),
+                         4: money("ATRASOS.IMPORTE", "SUM"), 5: money("ATRASOS.PENDIENTE", "SUM")})])
+    signatures(document, ["Recibí la notificación", "Tesorería"], marker="{{GROUP_BOTTOM:ATRASOS.ANIO}}")
+    tight(document.add_paragraph(), mark_size=2).add_run("{{GROUP_END_BREAK:ATRASOS.ANIO}}")
+
+    # Resumen: no se parte entre dos hojas. La fila del recargo solo sale si se pide (P_CON_MORA = 'S').
+    tight(document.add_paragraph(), mark_size=2).add_run("{{KEEP}}")
     rows = [
         ("Costo total del programa", "+", "COSTO_TOTAL"),
         ("Pagos registrados en caja", "-", "PAGOS_CAJA"),
@@ -399,7 +508,7 @@ def build() -> Document:
         ("Otros abonos", "-", "OTROS_ABONOS"),
         ("Devoluciones", "+", "DEVOLUCIONES"),
     ]
-    summary = new_table(document, len(rows) + 2, [85, 12, 28], center=True, pad_mm=1.5)
+    summary = new_table(document, len(rows) + 3, [85, 12, 28], center=True, pad_mm=1.5)
     head = summary.rows[0].cells[0].merge(summary.rows[0].cells[2])
     text_cell(head, "RESUMEN DE LA CUENTA DEL ALUMNO", align="C", size=8, bold=True)
     for index, (label, sign, column) in enumerate(rows, start=1):
@@ -411,6 +520,10 @@ def build() -> Document:
     text_cell(last[0], "Saldo Pendiente", align="R", size=8, italic=True)
     text_cell(last[1], "S/", align="C", size=8, italic=True)
     text_cell(last[2], "{{FIELD:RESUMEN.SALDO|%s}}" % MONEY, align="R", size=8, bold=True)
+    extra = summary.rows[len(rows) + 2].cells
+    text_cell(extra[0], "{{SHOW_IF_PARAM:P_CON_MORA='S'}}Recargo por mora proyectado (no incluido en el saldo)",
+              align="R", size=7, italic=True)
+    text_cell(extra[2], "{{FIELD:RESUMEN.MORA_PROYECTADA|%s}}" % MONEY, align="R", size=7, italic=True)
     outer = (0.75, BLACK)
     count = len(summary.rows)
     for r_index, row in enumerate(summary.rows):
@@ -425,6 +538,34 @@ def build() -> Document:
                    bottom=outer if r_index == count - 1 else ((0.75, BLACK) if keep_bottom else None),
                    left=outer if c_index == 0 else None,
                    right=outer if c_index == 2 or r_index == 0 else None)
+    tight(document.add_paragraph(), mark_size=2).add_run("{{KEEP_END}}")
+    spacer(document, 6)
+
+    # Dónde pagar: dos cuadros lado a lado y una nota que espera al más largo.
+    for text in ("{{COLUMNS:88,88|4}}", "{{TABLE:A|1}}"):
+        tight(document.add_paragraph(), mark_size=2).add_run(text)
+    info_box(document, "DÓNDE PAGAR", [
+        "Caja de la sede: lunes a viernes, de 8:00 a 18:00.",
+        "Transferencia a la cuenta recaudadora 000-1234567-0-89.",
+    ])
+    tight(document.add_paragraph(), mark_size=2).add_run("{{TABLE:B|2}}")
+    info_box(document, "ANTES DE PAGAR", [
+        "Indique su código de alumno como referencia.",
+        "Las cuotas vencen el día 15 de cada mes.",
+        "Desde el día 16 se aplica el recargo mensual por mora.",
+        "Los pagos por transferencia se registran en 48 horas.",
+    ])
+    tight(document.add_paragraph(), mark_size=2).add_run("{{TABLE:C|1}}{{AFTER:B}}")
+    info_box(document, "", ["Conserve sus comprobantes hasta el final del programa."])
+    tight(document.add_paragraph(), mark_size=2).add_run("{{COLUMNS_END}}")
+    spacer(document, 6)
+
+    # Firmas de conformidad: al pie de la última hoja.
+    closing = tight(document.add_paragraph())
+    run(closing, "{{REPORT_BOTTOM}}Declaro haber recibido este estado de cuenta y estar conforme con los importes.",
+        size=7.5)
+    spacer(document, 10)
+    signatures(document, ["Firma del alumno", "Tesorería"])
     tight(document.add_paragraph(), mark_size=2)
 
     properties = document.core_properties

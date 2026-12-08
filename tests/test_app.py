@@ -448,5 +448,23 @@ class DemoLibraryTests(unittest.TestCase):
         shutil.rmtree(self.root / "demo")
         self.assertTrue(any(item["demo"] for item in workbench.library()["projects"]))
 
+    def test_an_untouched_copy_of_an_older_demo_is_renewed(self) -> None:
+        from corporate_report_compiler.app.service import DEMO_MARK, demo_fingerprint
+
+        Workbench(self.root, demo=True).library()
+        folder = self.root / "demo" / "cuenta_academica"
+        query = folder / "generado" / "q_caja.sql"
+        query.write_text("-- versión anterior de la demo\nselect 1 from dual\n", encoding="utf-8")
+        (folder / DEMO_MARK).write_text(demo_fingerprint(folder), encoding="utf-8")    # se copió así
+        Workbench(self.root, demo=True).library()
+        self.assertNotIn("versión anterior", query.read_text(encoding="utf-8"))
+
+    def test_a_demo_changed_by_the_user_is_kept(self) -> None:
+        Workbench(self.root, demo=True).library()
+        query = self.root / "demo" / "cuenta_academica" / "generado" / "q_caja.sql"
+        query.write_text("-- mi cambio\nselect 1 from dual\n", encoding="utf-8")
+        Workbench(self.root, demo=True).library()
+        self.assertIn("mi cambio", query.read_text(encoding="utf-8"))
+
     def test_other_roots_do_not_get_the_demo(self) -> None:
         self.assertEqual(Workbench(self.root).library()["projects"], [])

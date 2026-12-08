@@ -18,6 +18,9 @@ select a.cod_alumno,
        a.nro_cuotas,
        a.servicios_total,
        a.costo_programa + a.servicios_total             as deuda_total,
-       a.recargo_mensual
+       a.recargo_mensual,
+       case when a.beca > 0
+            then 'Beca parcial por rendimiento académico, aplicada a la pensión.'
+       end                                              as observacion
   from pruebap_alumno a
  where a.cod_alumno = :P_COD_ALUMNO

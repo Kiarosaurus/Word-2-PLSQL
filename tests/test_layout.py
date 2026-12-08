@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import shutil
+import re
 import sys
 import tempfile
 import unittest
@@ -13,6 +14,7 @@ from pathlib import Path
 from tests.support import private_project, private_project_test, private_report, private_word, private_xml
 
 from docx import Document
+from docx.oxml.ns import qn
 from docx.shared import Mm
 
 from corporate_report_compiler.compiler import compile_project, validate_project
@@ -92,8 +94,8 @@ class LayoutReaderTests(unittest.TestCase):
         self.assertEqual([block["k"] for block in layout["header"]], ["G", "P"])
         self.assertEqual([block["k"] for block in layout["footer"]], ["G"])
         cuotas = next(block for block in layout["body"] if block.get("q") == "CUOTAS")
-        self.assertEqual(cuotas["sm"], ["PENSION", "SERVICIOS", "TOTAL"])
-        self.assertEqual(len(cuotas["hd"]), 2)          # banda + títulos, se repiten por página
+        self.assertEqual(cuotas["sm"], ["NRO_CUOTA", "PENSION", "SERVICIOS", "TOTAL"])
+        self.assertEqual(len(cuotas["hd"]), 3)          # banda, títulos y año: se repiten por página
         grid = layout["body"][0]
         self.assertEqual(grid["k"], "G")
         band = grid["rs"][0]["cs"][0]
@@ -102,6 +104,23 @@ class LayoutReaderTests(unittest.TestCase):
         label = grid["rs"][1]["cs"][0]
         self.assertEqual(label["b"]["r"][1], "FFFFFF")
         self.assertNotIn("t", label["b"])
+
+    def test_demo_uses_every_marker_of_a_word_report(self) -> None:
+        """La demo es la referencia de los ejemplos (?) de la paleta: usa todos los marcadores.
+
+        Salvo los que solo tienen sentido en un reporte importado de Oracle Reports: AUTO y SHOW_EMPTY
+        (necesitan el RDF) y WRAP (los campos de alto fijo de Reports).
+        """
+
+        from corporate_report_compiler.markers import catalog
+
+        document = Document(DEMO / "cuenta_academica.docx")
+        parts = [document.element.body] + [part._element for section in document.sections
+                                           for part in (section.header, section.footer)]
+        text = "".join(node.text or "" for part in parts for node in part.iter(qn("w:t")))
+        used = set(re.findall(r"\{\{\s*([A-Z_]+)", text))
+        expected = {spec["kind"] for spec in catalog()} - {"AUTO", "SHOW_EMPTY", "WRAP"}
+        self.assertEqual(expected - used, set())
 
     @private_project_test
     def test_reports_hierarchy_uses_one_detail_pass_and_group_subtotals(self) -> None:
@@ -1338,8 +1357,8 @@ class LayoutProjectTests(unittest.TestCase):
         generated, process_directory = workspace_outputs(self.project)
         result = compile_project(self.project, generated, process_directory=process_directory)
         self.assertTrue(result.valid, result.diagnostics.to_dict())
-        rows = next(block["rs"] for block in result.definition["layout"]["body"]
-                    if block["k"] == "G" and any("row_if" in row for row in block["rs"]))
+        rows = [block["rs"] for block in result.definition["layout"]["body"]           # la tabla agregada al final
+                if block["k"] == "G" and any("row_if" in row for row in block["rs"])][-1]
         self.assertEqual([row.get("row_if") for row in rows], [("MES", "12"), ("MES", "12"), None])
         self.assertNotIn("{{SHOW_IF_PARAM:", json.dumps(rows))
         package = (process_directory / "rpt_cuenta_academica.sql").read_text(encoding="utf-8")

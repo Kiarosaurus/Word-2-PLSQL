@@ -96,16 +96,60 @@ DEMO_ID = "demo/cuenta_academica"
 DEMO_SOURCE = Path(__file__).resolve().parents[3] / "fixtures" / "academico" / "cuenta_academica"
 
 
+DEMO_MARK = ".demo"        # huella de lo que se copió: si la copia sigue igual, se puede renovar
+# Copias de una demo anterior hechas antes de que existiera la huella (sin modificar por el usuario).
+_OLD_DEMOS = {"94b4470e0ed2730782373afb2e489ca5cfa04fad932cfb80311fbd4d9ef5d533"}
+
+
+def demo_fingerprint(folder: Path) -> str:
+    """Huella de lo que el usuario edita en la demo: el Word, el proyecto y sus consultas.
+
+    No incluye lo que escribe la compilación (layout.json, el package, el Process), y los finales de
+    línea no cuentan: Git los puede cambiar al copiar.
+    """
+
+    import hashlib
+
+    digest = hashlib.sha256()
+    sources = [folder / "cuenta_academica.docx", *sorted((folder / "generado").glob("*.report.json")),
+               *sorted((folder / "generado").glob("q_*.sql"))]
+    for path in sources:
+        if not path.is_file():
+            continue
+        data = path.read_bytes()
+        if path.suffix != ".docx":
+            data = data.replace(b"\r\n", b"\n")
+        digest.update(path.relative_to(folder).as_posix().encode("utf-8") + b"\0")
+        digest.update(hashlib.sha256(data).digest())
+    return digest.hexdigest()
+
+
 def ensure_demo(root: Path) -> None:
-    """Copia el ejemplo de referencia a ``root/demo/`` si no está (o le falta su proyecto)."""
+    """Deja en ``root/demo/`` una copia de trabajo del ejemplo de referencia.
+
+    La crea si falta. Si existe y el usuario no la modificó (su huella es la de lo que se copió), la
+    renueva cuando el ejemplo cambió; si la modificó, no la toca.
+    """
 
     import shutil
 
-    target = Path(root) / DEMO_ID
-    if (target / "generado").is_dir() or not DEMO_SOURCE.is_dir():
+    if not DEMO_SOURCE.is_dir():
         return
+    target = Path(root) / DEMO_ID
+    current = demo_fingerprint(DEMO_SOURCE)
+    if (target / "generado").is_dir():
+        mark = target / DEMO_MARK
+        copied = mark.read_text(encoding="utf-8").strip() if mark.is_file() else None
+        mine = demo_fingerprint(target)
+        if mine == current:
+            if copied != current:
+                mark.write_text(current, encoding="utf-8")
+            return
+        if mine != copied and not (copied is None and mine in _OLD_DEMOS):
+            return                                  # el usuario la cambió: es suya
     shutil.copytree(DEMO_SOURCE, target, dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns(".versiones", "_temporal", "__pycache__"))
+    (target / DEMO_MARK).write_text(current, encoding="utf-8")
 
 
 def find_projects(root: Path) -> list[ProjectRef]:

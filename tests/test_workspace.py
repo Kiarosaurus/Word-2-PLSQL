@@ -103,7 +103,7 @@ class ImportDocxTests(unittest.TestCase):
         project = self.demo_copy()
         add_parameters(project, {"name": "P_ANIO", "item": "P71_ANIO", "type": "NUMBER"})
         items = page_items(project)
-        self.assertEqual([item.item for item in items], ["P71_COD_ALUMNO", "P71_ANIO"])
+        self.assertEqual([item.item for item in items], ["P71_COD_ALUMNO", "P71_CON_MORA", "P71_ANIO"])
         self.assertEqual(items[0].use, ":P_COD_ALUMNO (VARCHAR2)")
 
         change = rename_items(project, {"P71_COD_ALUMNO": "p71_alumno", "P71_ANIO": "P72_ANIO"})

@@ -6,7 +6,7 @@
   },
   "source": {
     "file_name": "cuenta_academica.docx",
-    "sha256": "33f2249e4c765e973cb5838a5af25c73dce70daef1ea9874ba7090e5f18e42eb"
+    "sha256": "64b8bba488a115a81013a09f1137a451f9c20f4c9ab8a86472d977f3da514b31"
   },
   "report": {
     "id": "CUENTA_ACADEMICA",
@@ -22,19 +22,28 @@
       "type": "VARCHAR2",
       "format_mask": null,
       "required": true
+    },
+    {
+      "name": "P_CON_MORA",
+      "item": "P71_CON_MORA",
+      "type": "VARCHAR2",
+      "format_mask": null,
+      "required": false,
+      "default": "S",
+      "default_source": "project"
     }
   ],
   "queries": {
     "ALUMNO": {
       "file": "q_alumno.sql",
-      "sql": "-- Q_ALUMNO: grupo maestro (una fila). Las columnas de fórmula (importe neto,\n-- cuota mensual, deuda total) van como expresiones del SELECT.\nselect a.cod_alumno,\n       a.carrera,\n       a.nombre,\n       a.fec_matricula,\n       a.modalidad,\n       a.sede,\n       a.costo_programa,\n       a.saldo_anterior,\n       a.seguro,\n       a.beca,\n       nvl(a.costo_programa, 0) + nvl(a.saldo_anterior, 0)\n         + nvl(a.seguro, 0) - nvl(a.beca, 0)            as importe_neto,\n       a.cuota_pension,\n       a.cuota_servicios,\n       a.cuota_pension + a.cuota_servicios              as cuota_mensual,\n       a.nro_cuotas,\n       a.servicios_total,\n       a.costo_programa + a.servicios_total             as deuda_total,\n       a.recargo_mensual\n  from pruebap_alumno a\n where a.cod_alumno = :P_COD_ALUMNO",
+      "sql": "-- Q_ALUMNO: grupo maestro (una fila). Las columnas de fórmula (importe neto,\n-- cuota mensual, deuda total) van como expresiones del SELECT.\nselect a.cod_alumno,\n       a.carrera,\n       a.nombre,\n       a.fec_matricula,\n       a.modalidad,\n       a.sede,\n       a.costo_programa,\n       a.saldo_anterior,\n       a.seguro,\n       a.beca,\n       nvl(a.costo_programa, 0) + nvl(a.saldo_anterior, 0)\n         + nvl(a.seguro, 0) - nvl(a.beca, 0)            as importe_neto,\n       a.cuota_pension,\n       a.cuota_servicios,\n       a.cuota_pension + a.cuota_servicios              as cuota_mensual,\n       a.nro_cuotas,\n       a.servicios_total,\n       a.costo_programa + a.servicios_total             as deuda_total,\n       a.recargo_mensual,\n       case when a.beca > 0\n            then 'Beca parcial por rendimiento académico, aplicada a la pensión.'\n       end                                              as observacion\n  from pruebap_alumno a\n where a.cod_alumno = :P_COD_ALUMNO",
       "binds": [
         "P_COD_ALUMNO"
       ]
     },
     "ATRASOS": {
       "file": "q_atrasos.sql",
-      "sql": "-- Q_ATRASOS: meses con pago atrasado.\nselect a.anio,\n       lpad(a.mes, 2, '0')  as mes,\n       a.nro,\n       a.importe\n  from pruebap_alumno_atraso a\n where a.cod_alumno = :P_COD_ALUMNO\n order by a.nro",
+      "sql": "-- Q_ATRASOS: meses con pago atrasado. Las transferencias regularizan los meses más\n-- antiguos: esos quedan con pendiente 0 (la notificación no los imprime).\nselect a.anio,\n       lpad(a.mes, 2, '0')  as mes,\n       a.nro,\n       a.importe,\n       case when sum(a.importe) over (order by a.nro) <= t.abonado\n            then 0 else a.importe\n       end                  as pendiente\n  from pruebap_alumno_atraso a\n cross join (select nvl(sum(x.pension + x.servicios + nvl(x.mora, 0)), 0) as abonado\n               from pruebap_alumno_transferencia x\n              where x.cod_alumno = :P_COD_ALUMNO) t\n where a.cod_alumno = :P_COD_ALUMNO\n order by a.anio, a.nro",
       "binds": [
         "P_COD_ALUMNO"
       ]
@@ -48,14 +57,14 @@
     },
     "CUOTAS": {
       "file": "q_cuotas.sql",
-      "sql": "-- Q_CUOTAS: cuotas por pagar.\nselect c.anio,\n       lpad(c.mes, 2, '0')        as mes,\n       c.caja,\n       c.nro_cuota,\n       c.pension,\n       c.servicios,\n       c.pension + c.servicios    as total\n  from pruebap_alumno_cuota c\n where c.cod_alumno = :P_COD_ALUMNO\n   and c.estado = 'P'\n order by c.nro_cuota",
+      "sql": "-- Q_CUOTAS: cuotas por pagar.\nselect c.anio,\n       lpad(c.mes, 2, '0')        as mes,\n       c.caja,\n       c.nro_cuota,\n       c.pension,\n       c.servicios,\n       c.pension + c.servicios    as total\n  from pruebap_alumno_cuota c\n where c.cod_alumno = :P_COD_ALUMNO\n   and c.estado = 'P'\n order by c.anio, c.nro_cuota",
       "binds": [
         "P_COD_ALUMNO"
       ]
     },
     "RESUMEN": {
       "file": "q_resumen.sql",
-      "sql": "-- Q_RESUMEN: columnas de resumen calculadas en SQL.\nselect r.*,\n       r.costo_total - r.pagos_caja - r.becas\n         - r.pagos_transferencia - nvl(r.otros_abonos, 0) + r.devoluciones   as saldo\n  from (select a.costo_programa + a.servicios_total                    as costo_total,\n               (select nvl(sum(c.pension + c.servicios), 0)\n                  from pruebap_alumno_cuota c\n                 where c.cod_alumno = a.cod_alumno\n                   and c.estado = 'C')                                 as pagos_caja,\n               nvl(a.beca, 0)                                          as becas,\n               (select nvl(sum(t.pension + t.servicios + nvl(t.mora, 0)), 0)\n                  from pruebap_alumno_transferencia t\n                 where t.cod_alumno = a.cod_alumno)                    as pagos_transferencia,\n               cast(null as number)                                    as otros_abonos,\n               0                                                       as devoluciones\n          from pruebap_alumno a\n         where a.cod_alumno = :P_COD_ALUMNO) r",
+      "sql": "-- Q_RESUMEN: columnas de resumen calculadas en SQL.\nselect r.*,\n       r.costo_total - r.pagos_caja - r.becas\n         - r.pagos_transferencia - nvl(r.otros_abonos, 0) + r.devoluciones   as saldo\n  from (select a.costo_programa + a.servicios_total                    as costo_total,\n               (select nvl(sum(c.pension + c.servicios), 0)\n                  from pruebap_alumno_cuota c\n                 where c.cod_alumno = a.cod_alumno\n                   and c.estado = 'C')                                 as pagos_caja,\n               nvl(a.beca, 0)                                          as becas,\n               (select nvl(sum(t.pension + t.servicios + nvl(t.mora, 0)), 0)\n                  from pruebap_alumno_transferencia t\n                 where t.cod_alumno = a.cod_alumno)                    as pagos_transferencia,\n               cast(null as number)                                    as otros_abonos,\n               0                                                       as devoluciones,\n               (select nvl(sum(x.importe), 0)\n                  from pruebap_alumno_atraso x\n                 where x.cod_alumno = a.cod_alumno) * a.recargo_mensual / 100  as mora_proyectada\n          from pruebap_alumno a\n         where a.cod_alumno = :P_COD_ALUMNO) r",
       "binds": [
         "P_COD_ALUMNO"
       ]
@@ -1698,6 +1707,39 @@
         ]
       },
       {
+        "k": "P",
+        "al": "L",
+        "bf": 0.0,
+        "af": 0.0,
+        "es": 11.0,
+        "ln": [
+          [
+            {
+              "t": "{{LABEL_IF:ALUMNO.OBSERVACION|Observación:}} ",
+              "f": 2,
+              "s": 7.5,
+              "c": "000000"
+            },
+            {
+              "t": "{{FIELD:ALUMNO.OBSERVACION}}",
+              "f": 3,
+              "s": 7.5,
+              "c": "000000"
+            }
+          ]
+        ]
+      },
+      {
+        "k": "P",
+        "al": "L",
+        "bf": 0.0,
+        "af": 0.0,
+        "es": 6.0,
+        "ln": [
+          []
+        ]
+      },
+      {
         "k": "D",
         "q": "CAJA",
         "x": 0.0,
@@ -2344,7 +2386,8 @@
                   }
                 ]
               }
-            ]
+            ],
+            "ho": true
           }
         ],
         "bd": {
@@ -2701,7 +2744,7 @@
             "cs": [
               {
                 "c": 0,
-                "sp": 1,
+                "sp": 4,
                 "fl": null,
                 "va": "T",
                 "b": {},
@@ -2713,64 +2756,14 @@
                     "af": 0.0,
                     "es": 6.0,
                     "ln": [
-                      []
-                    ]
-                  }
-                ]
-              },
-              {
-                "c": 1,
-                "sp": 1,
-                "fl": null,
-                "va": "T",
-                "b": {},
-                "ps": [
-                  {
-                    "k": "P",
-                    "al": "L",
-                    "bf": 0.0,
-                    "af": 0.0,
-                    "es": 6.0,
-                    "ln": [
-                      []
-                    ]
-                  }
-                ]
-              },
-              {
-                "c": 2,
-                "sp": 1,
-                "fl": null,
-                "va": "T",
-                "b": {},
-                "ps": [
-                  {
-                    "k": "P",
-                    "al": "L",
-                    "bf": 0.0,
-                    "af": 0.0,
-                    "es": 6.0,
-                    "ln": [
-                      []
-                    ]
-                  }
-                ]
-              },
-              {
-                "c": 3,
-                "sp": 1,
-                "fl": null,
-                "va": "T",
-                "b": {},
-                "ps": [
-                  {
-                    "k": "P",
-                    "al": "L",
-                    "bf": 0.0,
-                    "af": 0.0,
-                    "es": 6.0,
-                    "ln": [
-                      []
+                      [
+                        {
+                          "t": "Cuotas pagadas: {{COUNT:CAJA.NRO_CUOTA}}",
+                          "f": 3,
+                          "s": 7.0,
+                          "c": "000000"
+                        }
+                      ]
                     ]
                   }
                 ]
@@ -2809,7 +2802,7 @@
                       [
                         {
                           "t": "{{SUM:CAJA.PENSION|FM999G999G990D00}}",
-                          "f": 1,
+                          "f": 2,
                           "s": 7.0,
                           "c": "000000"
                         }
@@ -2852,7 +2845,7 @@
                       [
                         {
                           "t": "{{SUM:CAJA.SERVICIOS|FM999G999G990D00}}",
-                          "f": 1,
+                          "f": 2,
                           "s": 7.0,
                           "c": "000000"
                         }
@@ -2914,7 +2907,7 @@
                       [
                         {
                           "t": "{{SUM:CAJA.MORA|FM999G999G990D00}}",
-                          "f": 1,
+                          "f": 2,
                           "s": 7.0,
                           "c": "000000"
                         }
@@ -2957,7 +2950,7 @@
                       [
                         {
                           "t": "{{SUM:CAJA.TOTAL|FM999G999G990D00}}",
-                          "f": 1,
+                          "f": 2,
                           "s": 7.0,
                           "c": "000000"
                         }
@@ -3009,6 +3002,7 @@
         ],
         "sm": [
           "MORA",
+          "NRO_CUOTA",
           "PENSION",
           "SERVICIOS",
           "TOTAL"
@@ -3143,24 +3137,7 @@
                 "sp": 1,
                 "fl": null,
                 "va": "T",
-                "b": {
-                  "t": [
-                    0.5,
-                    "000000"
-                  ],
-                  "b": [
-                    0.5,
-                    "000000"
-                  ],
-                  "l": [
-                    0.5,
-                    "000000"
-                  ],
-                  "r": [
-                    0.5,
-                    "000000"
-                  ]
-                },
+                "b": {},
                 "ps": [
                   {
                     "k": "P",
@@ -3169,14 +3146,7 @@
                     "af": 0.0,
                     "es": 6.0,
                     "ln": [
-                      [
-                        {
-                          "t": "Año",
-                          "f": 3,
-                          "s": 7.0,
-                          "c": "000000"
-                        }
-                      ]
+                      []
                     ]
                   }
                 ]
@@ -3405,7 +3375,7 @@
                 "ps": [
                   {
                     "k": "P",
-                    "al": "L",
+                    "al": "C",
                     "bf": 0.0,
                     "af": 0.0,
                     "es": 6.0,
@@ -3458,7 +3428,50 @@
                   }
                 ]
               }
-            ]
+            ],
+            "hrep": true
+          },
+          {
+            "h": 0.0,
+            "hr": "auto",
+            "cs": [
+              {
+                "c": 0,
+                "sp": 8,
+                "fl": null,
+                "va": "T",
+                "b": {
+                  "b": [
+                    0.5,
+                    "000000"
+                  ]
+                },
+                "ps": [
+                  {
+                    "k": "P",
+                    "al": "L",
+                    "bf": 0.0,
+                    "af": 0.0,
+                    "es": 6.0,
+                    "ln": [
+                      [
+                        {
+                          "t": "Año {{COLUMN:CUOTAS.ANIO}}",
+                          "f": 2,
+                          "s": 7.5,
+                          "c": "000000"
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              }
+            ],
+            "g": [
+              "ANIO"
+            ],
+            "gh": true,
+            "gr": true
           }
         ],
         "bd": {
@@ -3470,12 +3483,7 @@
               "sp": 1,
               "fl": null,
               "va": "T",
-              "b": {
-                "b": [
-                  0.25,
-                  "D9D9D9"
-                ]
-              },
+              "b": {},
               "ps": [
                 {
                   "k": "P",
@@ -3484,14 +3492,7 @@
                   "af": 0.0,
                   "es": 6.0,
                   "ln": [
-                    [
-                      {
-                        "t": "{{COLUMN:CUOTAS.ANIO}}",
-                        "f": 1,
-                        "s": 7.0,
-                        "c": "000000"
-                      }
-                    ]
+                    []
                   ]
                 }
               ]
@@ -3572,7 +3573,7 @@
               "ps": [
                 {
                   "k": "P",
-                  "al": "R",
+                  "al": "C",
                   "bf": 0.0,
                   "af": 0.0,
                   "es": 6.0,
@@ -3703,243 +3704,208 @@
             }
           ]
         },
-        "ft": [
-          {
-            "h": 0.0,
-            "hr": "auto",
-            "cs": [
-              {
-                "c": 0,
-                "sp": 1,
-                "fl": null,
-                "va": "T",
-                "b": {},
-                "ps": [
-                  {
-                    "k": "P",
-                    "al": "L",
-                    "bf": 0.0,
-                    "af": 0.0,
-                    "es": 6.0,
-                    "ln": [
-                      []
-                    ]
-                  }
-                ]
-              },
-              {
-                "c": 1,
-                "sp": 1,
-                "fl": null,
-                "va": "T",
-                "b": {},
-                "ps": [
-                  {
-                    "k": "P",
-                    "al": "L",
-                    "bf": 0.0,
-                    "af": 0.0,
-                    "es": 6.0,
-                    "ln": [
-                      []
-                    ]
-                  }
-                ]
-              },
-              {
-                "c": 2,
-                "sp": 1,
-                "fl": null,
-                "va": "T",
-                "b": {},
-                "ps": [
-                  {
-                    "k": "P",
-                    "al": "L",
-                    "bf": 0.0,
-                    "af": 0.0,
-                    "es": 6.0,
-                    "ln": [
-                      []
-                    ]
-                  }
-                ]
-              },
-              {
-                "c": 3,
-                "sp": 1,
-                "fl": null,
-                "va": "T",
-                "b": {},
-                "ps": [
-                  {
-                    "k": "P",
-                    "al": "L",
-                    "bf": 0.0,
-                    "af": 0.0,
-                    "es": 6.0,
-                    "ln": [
-                      []
-                    ]
-                  }
-                ]
-              },
-              {
-                "c": 4,
-                "sp": 1,
-                "fl": "D9D9D9",
-                "va": "T",
-                "b": {
-                  "t": [
-                    0.5,
-                    "000000"
-                  ],
-                  "b": [
-                    0.5,
-                    "000000"
-                  ],
-                  "l": [
-                    0.5,
-                    "000000"
-                  ],
-                  "r": [
-                    0.5,
-                    "000000"
-                  ]
-                },
-                "ps": [
-                  {
-                    "k": "P",
-                    "al": "R",
-                    "bf": 0.0,
-                    "af": 0.0,
-                    "es": 6.0,
-                    "ln": [
-                      [
-                        {
-                          "t": "{{SUM:CUOTAS.PENSION|FM999G999G990D00}}",
-                          "f": 1,
-                          "s": 7.0,
-                          "c": "000000"
-                        }
-                      ]
-                    ]
-                  }
-                ]
-              },
-              {
-                "c": 5,
-                "sp": 1,
-                "fl": "D9D9D9",
-                "va": "T",
-                "b": {
-                  "t": [
-                    0.5,
-                    "000000"
-                  ],
-                  "b": [
-                    0.5,
-                    "000000"
-                  ],
-                  "l": [
-                    0.5,
-                    "000000"
-                  ],
-                  "r": [
-                    0.5,
-                    "000000"
-                  ]
-                },
-                "ps": [
-                  {
-                    "k": "P",
-                    "al": "R",
-                    "bf": 0.0,
-                    "af": 0.0,
-                    "es": 6.0,
-                    "ln": [
-                      [
-                        {
-                          "t": "{{SUM:CUOTAS.SERVICIOS|FM999G999G990D00}}",
-                          "f": 1,
-                          "s": 7.0,
-                          "c": "000000"
-                        }
-                      ]
-                    ]
-                  }
-                ]
-              },
-              {
-                "c": 6,
-                "sp": 1,
-                "fl": null,
-                "va": "T",
-                "b": {},
-                "ps": [
-                  {
-                    "k": "P",
-                    "al": "L",
-                    "bf": 0.0,
-                    "af": 0.0,
-                    "es": 6.0,
-                    "ln": [
-                      []
-                    ]
-                  }
-                ]
-              },
-              {
-                "c": 7,
-                "sp": 1,
-                "fl": "D9D9D9",
-                "va": "T",
-                "b": {
-                  "t": [
-                    0.5,
-                    "000000"
-                  ],
-                  "b": [
-                    0.5,
-                    "000000"
-                  ],
-                  "l": [
-                    0.5,
-                    "000000"
-                  ],
-                  "r": [
-                    0.5,
-                    "000000"
-                  ]
-                },
-                "ps": [
-                  {
-                    "k": "P",
-                    "al": "R",
-                    "bf": 0.0,
-                    "af": 0.0,
-                    "es": 6.0,
-                    "ln": [
-                      [
-                        {
-                          "t": "{{SUM:CUOTAS.TOTAL|FM999G999G990D00}}",
-                          "f": 1,
-                          "s": 7.0,
-                          "c": "000000"
-                        }
-                      ]
-                    ]
-                  }
-                ]
-              }
-            ]
-          }
-        ],
+        "ft": [],
         "sm": [
+          "NRO_CUOTA",
           "PENSION",
           "SERVICIOS",
           "TOTAL"
-        ]
+        ],
+        "gf": {
+          "g": [
+            "ANIO"
+          ],
+          "rs": [
+            {
+              "h": 0.0,
+              "hr": "auto",
+              "cs": [
+                {
+                  "c": 0,
+                  "sp": 4,
+                  "fl": null,
+                  "va": "T",
+                  "b": {},
+                  "ps": [
+                    {
+                      "k": "P",
+                      "al": "L",
+                      "bf": 0.0,
+                      "af": 0.0,
+                      "es": 6.0,
+                      "ln": [
+                        [
+                          {
+                            "t": "Subtotal {{FIELD:CUOTAS.ANIO}}: {{COUNT:CUOTAS.NRO_CUOTA}} cuotas",
+                            "f": 3,
+                            "s": 7.0,
+                            "c": "000000"
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "c": 4,
+                  "sp": 1,
+                  "fl": "D9D9D9",
+                  "va": "T",
+                  "b": {
+                    "t": [
+                      0.5,
+                      "000000"
+                    ],
+                    "b": [
+                      0.5,
+                      "000000"
+                    ],
+                    "l": [
+                      0.5,
+                      "000000"
+                    ],
+                    "r": [
+                      0.5,
+                      "000000"
+                    ]
+                  },
+                  "ps": [
+                    {
+                      "k": "P",
+                      "al": "R",
+                      "bf": 0.0,
+                      "af": 0.0,
+                      "es": 6.0,
+                      "ln": [
+                        [
+                          {
+                            "t": "{{SUM:CUOTAS.PENSION|FM999G999G990D00}}",
+                            "f": 1,
+                            "s": 7.0,
+                            "c": "000000"
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "c": 5,
+                  "sp": 1,
+                  "fl": "D9D9D9",
+                  "va": "T",
+                  "b": {
+                    "t": [
+                      0.5,
+                      "000000"
+                    ],
+                    "b": [
+                      0.5,
+                      "000000"
+                    ],
+                    "l": [
+                      0.5,
+                      "000000"
+                    ],
+                    "r": [
+                      0.5,
+                      "000000"
+                    ]
+                  },
+                  "ps": [
+                    {
+                      "k": "P",
+                      "al": "R",
+                      "bf": 0.0,
+                      "af": 0.0,
+                      "es": 6.0,
+                      "ln": [
+                        [
+                          {
+                            "t": "{{SUM:CUOTAS.SERVICIOS|FM999G999G990D00}}",
+                            "f": 1,
+                            "s": 7.0,
+                            "c": "000000"
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "c": 6,
+                  "sp": 1,
+                  "fl": null,
+                  "va": "T",
+                  "b": {},
+                  "ps": [
+                    {
+                      "k": "P",
+                      "al": "R",
+                      "bf": 0.0,
+                      "af": 0.0,
+                      "es": 6.0,
+                      "ln": [
+                        [
+                          {
+                            "t": "Promedio {{AVG:CUOTAS.TOTAL|FM999G999G990D00}}",
+                            "f": 3,
+                            "s": 7.0,
+                            "c": "000000"
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "c": 7,
+                  "sp": 1,
+                  "fl": "D9D9D9",
+                  "va": "T",
+                  "b": {
+                    "t": [
+                      0.5,
+                      "000000"
+                    ],
+                    "b": [
+                      0.5,
+                      "000000"
+                    ],
+                    "l": [
+                      0.5,
+                      "000000"
+                    ],
+                    "r": [
+                      0.5,
+                      "000000"
+                    ]
+                  },
+                  "ps": [
+                    {
+                      "k": "P",
+                      "al": "R",
+                      "bf": 0.0,
+                      "af": 0.0,
+                      "es": 6.0,
+                      "ln": [
+                        [
+                          {
+                            "t": "{{SUM:CUOTAS.TOTAL|FM999G999G990D00}}",
+                            "f": 1,
+                            "s": 7.0,
+                            "c": "000000"
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "nb": true
+        }
       },
       {
         "k": "P",
@@ -4472,7 +4438,8 @@
                   }
                 ]
               }
-            ]
+            ],
+            "ho": true
           }
         ],
         "bd": {
@@ -4875,7 +4842,7 @@
                       [
                         {
                           "t": "{{SUM:TRANSFERENCIAS.PENSION|FM999G999G990D00}}",
-                          "f": 1,
+                          "f": 2,
                           "s": 7.0,
                           "c": "000000"
                         }
@@ -4918,7 +4885,7 @@
                       [
                         {
                           "t": "{{SUM:TRANSFERENCIAS.SERVICIOS|FM999G999G990D00}}",
-                          "f": 1,
+                          "f": 2,
                           "s": 7.0,
                           "c": "000000"
                         }
@@ -4961,7 +4928,7 @@
                       [
                         {
                           "t": "{{SUM:TRANSFERENCIAS.DESCUENTO|FM999G999G990D00}}",
-                          "f": 1,
+                          "f": 2,
                           "s": 7.0,
                           "c": "000000"
                         }
@@ -5004,7 +4971,7 @@
                       [
                         {
                           "t": "{{SUM:TRANSFERENCIAS.MORA|FM999G999G990D00}}",
-                          "f": 1,
+                          "f": 2,
                           "s": 7.0,
                           "c": "000000"
                         }
@@ -5047,7 +5014,7 @@
                       [
                         {
                           "t": "{{SUM:TRANSFERENCIAS.TOTAL|FM999G999G990D00}}",
-                          "f": 1,
+                          "f": 2,
                           "s": 7.0,
                           "c": "000000"
                         }
@@ -5083,12 +5050,10 @@
         "x": 0.0,
         "w": [
           6.98,
-          11.39,
-          13.99,
-          13.9,
           17.99,
-          16.0,
-          29.99,
+          17.99,
+          46.99,
+          19.98,
           19.98
         ],
         "pd": [
@@ -5104,7 +5069,7 @@
             "cs": [
               {
                 "c": 0,
-                "sp": 5,
+                "sp": 4,
                 "fl": "BFBFBF",
                 "va": "T",
                 "b": {},
@@ -5118,7 +5083,7 @@
                     "ln": [
                       [
                         {
-                          "t": "MESES CON PAGO ATRASADO",
+                          "t": "NOTIFICACIÓN DE MESES CON PAGO ATRASADO",
                           "f": 3,
                           "s": 7.5,
                           "c": "000000"
@@ -5129,45 +5094,26 @@
                 ]
               },
               {
+                "c": 4,
+                "sp": 1,
+                "fl": null,
+                "va": "T",
+                "b": {},
+                "ps": [
+                  {
+                    "k": "P",
+                    "al": "L",
+                    "bf": 0.0,
+                    "af": 0.0,
+                    "es": 6.0,
+                    "ln": [
+                      []
+                    ]
+                  }
+                ]
+              },
+              {
                 "c": 5,
-                "sp": 1,
-                "fl": null,
-                "va": "T",
-                "b": {},
-                "ps": [
-                  {
-                    "k": "P",
-                    "al": "L",
-                    "bf": 0.0,
-                    "af": 0.0,
-                    "es": 6.0,
-                    "ln": [
-                      []
-                    ]
-                  }
-                ]
-              },
-              {
-                "c": 6,
-                "sp": 1,
-                "fl": null,
-                "va": "T",
-                "b": {},
-                "ps": [
-                  {
-                    "k": "P",
-                    "al": "L",
-                    "bf": 0.0,
-                    "af": 0.0,
-                    "es": 6.0,
-                    "ln": [
-                      []
-                    ]
-                  }
-                ]
-              },
-              {
-                "c": 7,
                 "sp": 1,
                 "fl": null,
                 "va": "T",
@@ -5196,24 +5142,7 @@
                 "sp": 1,
                 "fl": null,
                 "va": "T",
-                "b": {
-                  "t": [
-                    0.5,
-                    "000000"
-                  ],
-                  "b": [
-                    0.5,
-                    "000000"
-                  ],
-                  "l": [
-                    0.5,
-                    "000000"
-                  ],
-                  "r": [
-                    0.5,
-                    "000000"
-                  ]
-                },
+                "b": {},
                 "ps": [
                   {
                     "k": "P",
@@ -5222,14 +5151,7 @@
                     "af": 0.0,
                     "es": 6.0,
                     "ln": [
-                      [
-                        {
-                          "t": "Año",
-                          "f": 3,
-                          "s": 7.0,
-                          "c": "000000"
-                        }
-                      ]
+                      []
                     ]
                   }
                 ]
@@ -5282,16 +5204,40 @@
                 "sp": 1,
                 "fl": null,
                 "va": "T",
-                "b": {},
+                "b": {
+                  "t": [
+                    0.5,
+                    "000000"
+                  ],
+                  "b": [
+                    0.5,
+                    "000000"
+                  ],
+                  "l": [
+                    0.5,
+                    "000000"
+                  ],
+                  "r": [
+                    0.5,
+                    "000000"
+                  ]
+                },
                 "ps": [
                   {
                     "k": "P",
-                    "al": "L",
+                    "al": "C",
                     "bf": 0.0,
                     "af": 0.0,
                     "es": 6.0,
                     "ln": [
-                      []
+                      [
+                        {
+                          "t": "N° Atraso",
+                          "f": 3,
+                          "s": 7.0,
+                          "c": "000000"
+                        }
+                      ]
                     ]
                   }
                 ]
@@ -5329,7 +5275,7 @@
                     "ln": [
                       [
                         {
-                          "t": "N°",
+                          "t": "Concepto",
                           "f": 3,
                           "s": 7.0,
                           "c": "000000"
@@ -5341,63 +5287,6 @@
               },
               {
                 "c": 4,
-                "sp": 1,
-                "fl": null,
-                "va": "T",
-                "b": {},
-                "ps": [
-                  {
-                    "k": "P",
-                    "al": "L",
-                    "bf": 0.0,
-                    "af": 0.0,
-                    "es": 6.0,
-                    "ln": [
-                      []
-                    ]
-                  }
-                ]
-              },
-              {
-                "c": 5,
-                "sp": 1,
-                "fl": null,
-                "va": "T",
-                "b": {},
-                "ps": [
-                  {
-                    "k": "P",
-                    "al": "L",
-                    "bf": 0.0,
-                    "af": 0.0,
-                    "es": 6.0,
-                    "ln": [
-                      []
-                    ]
-                  }
-                ]
-              },
-              {
-                "c": 6,
-                "sp": 1,
-                "fl": null,
-                "va": "T",
-                "b": {},
-                "ps": [
-                  {
-                    "k": "P",
-                    "al": "L",
-                    "bf": 0.0,
-                    "af": 0.0,
-                    "es": 6.0,
-                    "ln": [
-                      []
-                    ]
-                  }
-                ]
-              },
-              {
-                "c": 7,
                 "sp": 1,
                 "fl": null,
                 "va": "T",
@@ -5438,8 +5327,93 @@
                     ]
                   }
                 ]
+              },
+              {
+                "c": 5,
+                "sp": 1,
+                "fl": null,
+                "va": "T",
+                "b": {
+                  "t": [
+                    0.5,
+                    "000000"
+                  ],
+                  "b": [
+                    0.5,
+                    "000000"
+                  ],
+                  "l": [
+                    0.5,
+                    "000000"
+                  ],
+                  "r": [
+                    0.5,
+                    "000000"
+                  ]
+                },
+                "ps": [
+                  {
+                    "k": "P",
+                    "al": "C",
+                    "bf": 0.0,
+                    "af": 0.0,
+                    "es": 6.0,
+                    "ln": [
+                      [
+                        {
+                          "t": "Pendiente",
+                          "f": 3,
+                          "s": 7.0,
+                          "c": "000000"
+                        }
+                      ]
+                    ]
+                  }
+                ]
               }
-            ]
+            ],
+            "hrep": true
+          },
+          {
+            "h": 0.0,
+            "hr": "auto",
+            "cs": [
+              {
+                "c": 0,
+                "sp": 6,
+                "fl": null,
+                "va": "T",
+                "b": {
+                  "b": [
+                    0.5,
+                    "000000"
+                  ]
+                },
+                "ps": [
+                  {
+                    "k": "P",
+                    "al": "L",
+                    "bf": 0.0,
+                    "af": 0.0,
+                    "es": 6.0,
+                    "ln": [
+                      [
+                        {
+                          "t": "Año {{COLUMN:ATRASOS.ANIO}}",
+                          "f": 2,
+                          "s": 7.5,
+                          "c": "000000"
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              }
+            ],
+            "g": [
+              "ANIO"
+            ],
+            "hx": true
           }
         ],
         "bd": {
@@ -5465,14 +5439,7 @@
                   "af": 0.0,
                   "es": 6.0,
                   "ln": [
-                    [
-                      {
-                        "t": "{{COLUMN:ATRASOS.ANIO}}",
-                        "f": 1,
-                        "s": 7.0,
-                        "c": "000000"
-                      }
-                    ]
+                    []
                   ]
                 }
               ]
@@ -5513,16 +5480,28 @@
               "sp": 1,
               "fl": null,
               "va": "T",
-              "b": {},
+              "b": {
+                "b": [
+                  0.25,
+                  "D9D9D9"
+                ]
+              },
               "ps": [
                 {
                   "k": "P",
-                  "al": "L",
+                  "al": "C",
                   "bf": 0.0,
                   "af": 0.0,
                   "es": 6.0,
                   "ln": [
-                    []
+                    [
+                      {
+                        "t": "{{COLUMN:ATRASOS.NRO}}",
+                        "f": 1,
+                        "s": 7.0,
+                        "c": "000000"
+                      }
+                    ]
                   ]
                 }
               ]
@@ -5541,14 +5520,14 @@
               "ps": [
                 {
                   "k": "P",
-                  "al": "R",
+                  "al": "L",
                   "bf": 0.0,
                   "af": 0.0,
                   "es": 6.0,
                   "ln": [
                     [
                       {
-                        "t": "{{COLUMN:ATRASOS.NRO}}",
+                        "t": "Pensión y servicios del mes",
                         "f": 1,
                         "s": 7.0,
                         "c": "000000"
@@ -5560,63 +5539,6 @@
             },
             {
               "c": 4,
-              "sp": 1,
-              "fl": null,
-              "va": "T",
-              "b": {},
-              "ps": [
-                {
-                  "k": "P",
-                  "al": "L",
-                  "bf": 0.0,
-                  "af": 0.0,
-                  "es": 6.0,
-                  "ln": [
-                    []
-                  ]
-                }
-              ]
-            },
-            {
-              "c": 5,
-              "sp": 1,
-              "fl": null,
-              "va": "T",
-              "b": {},
-              "ps": [
-                {
-                  "k": "P",
-                  "al": "L",
-                  "bf": 0.0,
-                  "af": 0.0,
-                  "es": 6.0,
-                  "ln": [
-                    []
-                  ]
-                }
-              ]
-            },
-            {
-              "c": 6,
-              "sp": 1,
-              "fl": null,
-              "va": "T",
-              "b": {},
-              "ps": [
-                {
-                  "k": "P",
-                  "al": "L",
-                  "bf": 0.0,
-                  "af": 0.0,
-                  "es": 6.0,
-                  "ln": [
-                    []
-                  ]
-                }
-              ]
-            },
-            {
-              "c": 7,
               "sp": 1,
               "fl": null,
               "va": "T",
@@ -5645,16 +5567,422 @@
                   ]
                 }
               ]
+            },
+            {
+              "c": 5,
+              "sp": 1,
+              "fl": null,
+              "va": "T",
+              "b": {
+                "b": [
+                  0.25,
+                  "D9D9D9"
+                ]
+              },
+              "ps": [
+                {
+                  "k": "P",
+                  "al": "R",
+                  "bf": 0.0,
+                  "af": 0.0,
+                  "es": 6.0,
+                  "ln": [
+                    [
+                      {
+                        "t": "{{COLUMN:ATRASOS.PENDIENTE|FM999G999G990D00}}",
+                        "f": 1,
+                        "s": 7.0,
+                        "c": "000000"
+                      }
+                    ]
+                  ]
+                }
+              ]
             }
           ]
         },
-        "ft": [
+        "ft": [],
+        "sm": [
+          "IMPORTE",
+          "PENDIENTE"
+        ],
+        "gf": {
+          "g": [
+            "ANIO"
+          ],
+          "rs": [
+            {
+              "h": 0.0,
+              "hr": "auto",
+              "cs": [
+                {
+                  "c": 0,
+                  "sp": 4,
+                  "fl": null,
+                  "va": "T",
+                  "b": {},
+                  "ps": [
+                    {
+                      "k": "P",
+                      "al": "L",
+                      "bf": 0.0,
+                      "af": 0.0,
+                      "es": 6.0,
+                      "ln": [
+                        [
+                          {
+                            "t": "Pendiente del año {{FIELD:ATRASOS.ANIO}}",
+                            "f": 3,
+                            "s": 7.0,
+                            "c": "000000"
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "c": 4,
+                  "sp": 1,
+                  "fl": "D9D9D9",
+                  "va": "T",
+                  "b": {
+                    "t": [
+                      0.5,
+                      "000000"
+                    ],
+                    "b": [
+                      0.5,
+                      "000000"
+                    ],
+                    "l": [
+                      0.5,
+                      "000000"
+                    ],
+                    "r": [
+                      0.5,
+                      "000000"
+                    ]
+                  },
+                  "ps": [
+                    {
+                      "k": "P",
+                      "al": "R",
+                      "bf": 0.0,
+                      "af": 0.0,
+                      "es": 6.0,
+                      "ln": [
+                        [
+                          {
+                            "t": "{{SUM:ATRASOS.IMPORTE|FM999G999G990D00}}",
+                            "f": 1,
+                            "s": 7.0,
+                            "c": "000000"
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "c": 5,
+                  "sp": 1,
+                  "fl": "D9D9D9",
+                  "va": "T",
+                  "b": {
+                    "t": [
+                      0.5,
+                      "000000"
+                    ],
+                    "b": [
+                      0.5,
+                      "000000"
+                    ],
+                    "l": [
+                      0.5,
+                      "000000"
+                    ],
+                    "r": [
+                      0.5,
+                      "000000"
+                    ]
+                  },
+                  "ps": [
+                    {
+                      "k": "P",
+                      "al": "R",
+                      "bf": 0.0,
+                      "af": 0.0,
+                      "es": 6.0,
+                      "ln": [
+                        [
+                          {
+                            "t": "{{SUM:ATRASOS.PENDIENTE|FM999G999G990D00}}",
+                            "f": 1,
+                            "s": 7.0,
+                            "c": "000000"
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "hx": true,
+          "tb": {
+            "x": 10.03,
+            "w": [
+              69.99,
+              19.98,
+              69.99
+            ],
+            "pd": [
+              0.79,
+              0.0,
+              0.79,
+              0.0
+            ],
+            "rs": [
+              {
+                "h": 0.0,
+                "hr": "auto",
+                "cs": [
+                  {
+                    "c": 0,
+                    "sp": 1,
+                    "fl": null,
+                    "va": "T",
+                    "b": {
+                      "b": [
+                        0.75,
+                        "000000"
+                      ]
+                    },
+                    "ps": [
+                      {
+                        "k": "P",
+                        "al": "L",
+                        "bf": 0.0,
+                        "af": 0.0,
+                        "es": 6.0,
+                        "ln": [
+                          [
+                            {
+                              "t": " ",
+                              "f": 1,
+                              "s": 14.0,
+                              "c": "000000"
+                            }
+                          ]
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "c": 1,
+                    "sp": 1,
+                    "fl": null,
+                    "va": "T",
+                    "b": {},
+                    "ps": [
+                      {
+                        "k": "P",
+                        "al": "L",
+                        "bf": 0.0,
+                        "af": 0.0,
+                        "es": 6.0,
+                        "ln": [
+                          []
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "c": 2,
+                    "sp": 1,
+                    "fl": null,
+                    "va": "T",
+                    "b": {
+                      "b": [
+                        0.75,
+                        "000000"
+                      ]
+                    },
+                    "ps": [
+                      {
+                        "k": "P",
+                        "al": "L",
+                        "bf": 0.0,
+                        "af": 0.0,
+                        "es": 6.0,
+                        "ln": [
+                          [
+                            {
+                              "t": " ",
+                              "f": 1,
+                              "s": 14.0,
+                              "c": "000000"
+                            }
+                          ]
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "h": 0.0,
+                "hr": "auto",
+                "cs": [
+                  {
+                    "c": 0,
+                    "sp": 1,
+                    "fl": null,
+                    "va": "T",
+                    "b": {},
+                    "ps": [
+                      {
+                        "k": "P",
+                        "al": "C",
+                        "bf": 0.0,
+                        "af": 0.0,
+                        "es": 6.0,
+                        "ln": [
+                          [
+                            {
+                              "t": "Recibí la notificación",
+                              "f": 1,
+                              "s": 7.0,
+                              "c": "000000"
+                            }
+                          ]
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "c": 1,
+                    "sp": 1,
+                    "fl": null,
+                    "va": "T",
+                    "b": {},
+                    "ps": [
+                      {
+                        "k": "P",
+                        "al": "L",
+                        "bf": 0.0,
+                        "af": 0.0,
+                        "es": 6.0,
+                        "ln": [
+                          []
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "c": 2,
+                    "sp": 1,
+                    "fl": null,
+                    "va": "T",
+                    "b": {},
+                    "ps": [
+                      {
+                        "k": "P",
+                        "al": "C",
+                        "bf": 0.0,
+                        "af": 0.0,
+                        "es": 6.0,
+                        "ln": [
+                          [
+                            {
+                              "t": "Tesorería",
+                              "f": 1,
+                              "s": 7.0,
+                              "c": "000000"
+                            }
+                          ]
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "bottom": true
+        },
+        "vis": [
+          [
+            "PENDIENTE"
+          ]
+        ],
+        "vh": true
+      },
+      {
+        "k": "P",
+        "al": "L",
+        "bf": 0.0,
+        "af": 0.0,
+        "es": 5.0,
+        "ln": [
+          []
+        ],
+        "group_only": true
+      },
+      {
+        "k": "G",
+        "x": 10.03,
+        "w": [
+          69.99,
+          19.98,
+          69.99
+        ],
+        "pd": [
+          0.79,
+          0.0,
+          0.79,
+          0.0
+        ],
+        "rs": [
           {
             "h": 0.0,
             "hr": "auto",
             "cs": [
               {
                 "c": 0,
+                "sp": 1,
+                "fl": null,
+                "va": "T",
+                "b": {
+                  "b": [
+                    0.75,
+                    "000000"
+                  ]
+                },
+                "ps": [
+                  {
+                    "k": "P",
+                    "al": "L",
+                    "bf": 0.0,
+                    "af": 0.0,
+                    "es": 6.0,
+                    "ln": [
+                      [
+                        {
+                          "t": " ",
+                          "f": 1,
+                          "s": 14.0,
+                          "c": "000000"
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              },
+              {
+                "c": 1,
                 "sp": 1,
                 "fl": null,
                 "va": "T",
@@ -5668,6 +5996,69 @@
                     "es": 6.0,
                     "ln": [
                       []
+                    ]
+                  }
+                ]
+              },
+              {
+                "c": 2,
+                "sp": 1,
+                "fl": null,
+                "va": "T",
+                "b": {
+                  "b": [
+                    0.75,
+                    "000000"
+                  ]
+                },
+                "ps": [
+                  {
+                    "k": "P",
+                    "al": "L",
+                    "bf": 0.0,
+                    "af": 0.0,
+                    "es": 6.0,
+                    "ln": [
+                      [
+                        {
+                          "t": " ",
+                          "f": 1,
+                          "s": 14.0,
+                          "c": "000000"
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "h": 0.0,
+            "hr": "auto",
+            "cs": [
+              {
+                "c": 0,
+                "sp": 1,
+                "fl": null,
+                "va": "T",
+                "b": {},
+                "ps": [
+                  {
+                    "k": "P",
+                    "al": "C",
+                    "bf": 0.0,
+                    "af": 0.0,
+                    "es": 6.0,
+                    "ln": [
+                      [
+                        {
+                          "t": "Recibí la notificación",
+                          "f": 1,
+                          "s": 7.0,
+                          "c": "000000"
+                        }
+                      ]
                     ]
                   }
                 ]
@@ -5700,126 +6091,14 @@
                 "ps": [
                   {
                     "k": "P",
-                    "al": "L",
-                    "bf": 0.0,
-                    "af": 0.0,
-                    "es": 6.0,
-                    "ln": [
-                      []
-                    ]
-                  }
-                ]
-              },
-              {
-                "c": 3,
-                "sp": 1,
-                "fl": null,
-                "va": "T",
-                "b": {},
-                "ps": [
-                  {
-                    "k": "P",
-                    "al": "L",
-                    "bf": 0.0,
-                    "af": 0.0,
-                    "es": 6.0,
-                    "ln": [
-                      []
-                    ]
-                  }
-                ]
-              },
-              {
-                "c": 4,
-                "sp": 1,
-                "fl": null,
-                "va": "T",
-                "b": {},
-                "ps": [
-                  {
-                    "k": "P",
-                    "al": "L",
-                    "bf": 0.0,
-                    "af": 0.0,
-                    "es": 6.0,
-                    "ln": [
-                      []
-                    ]
-                  }
-                ]
-              },
-              {
-                "c": 5,
-                "sp": 1,
-                "fl": null,
-                "va": "T",
-                "b": {},
-                "ps": [
-                  {
-                    "k": "P",
-                    "al": "L",
-                    "bf": 0.0,
-                    "af": 0.0,
-                    "es": 6.0,
-                    "ln": [
-                      []
-                    ]
-                  }
-                ]
-              },
-              {
-                "c": 6,
-                "sp": 1,
-                "fl": null,
-                "va": "T",
-                "b": {},
-                "ps": [
-                  {
-                    "k": "P",
-                    "al": "L",
-                    "bf": 0.0,
-                    "af": 0.0,
-                    "es": 6.0,
-                    "ln": [
-                      []
-                    ]
-                  }
-                ]
-              },
-              {
-                "c": 7,
-                "sp": 1,
-                "fl": "D9D9D9",
-                "va": "T",
-                "b": {
-                  "t": [
-                    0.5,
-                    "000000"
-                  ],
-                  "b": [
-                    0.5,
-                    "000000"
-                  ],
-                  "l": [
-                    0.5,
-                    "000000"
-                  ],
-                  "r": [
-                    0.5,
-                    "000000"
-                  ]
-                },
-                "ps": [
-                  {
-                    "k": "P",
-                    "al": "R",
+                    "al": "C",
                     "bf": 0.0,
                     "af": 0.0,
                     "es": 6.0,
                     "ln": [
                       [
                         {
-                          "t": "{{SUM:ATRASOS.IMPORTE|FM999G999G990D00}}",
+                          "t": "Tesorería",
                           "f": 1,
                           "s": 7.0,
                           "c": "000000"
@@ -5832,19 +6111,7 @@
             ]
           }
         ],
-        "sm": [
-          "IMPORTE"
-        ]
-      },
-      {
-        "k": "P",
-        "al": "L",
-        "bf": 0.0,
-        "af": 0.0,
-        "es": 5.0,
-        "ln": [
-          []
-        ]
+        "group_only": true
       },
       {
         "k": "G",
@@ -6484,10 +6751,6 @@
                 "fl": null,
                 "va": "T",
                 "b": {
-                  "b": [
-                    0.75,
-                    "000000"
-                  ],
                   "l": [
                     0.75,
                     "000000"
@@ -6518,12 +6781,7 @@
                 "sp": 1,
                 "fl": null,
                 "va": "T",
-                "b": {
-                  "b": [
-                    0.75,
-                    "000000"
-                  ]
-                },
+                "b": {},
                 "ps": [
                   {
                     "k": "P",
@@ -6540,6 +6798,102 @@
                           "c": "000000"
                         }
                       ]
+                    ]
+                  }
+                ]
+              },
+              {
+                "c": 2,
+                "sp": 1,
+                "fl": null,
+                "va": "T",
+                "b": {
+                  "r": [
+                    0.75,
+                    "000000"
+                  ]
+                },
+                "ps": [
+                  {
+                    "k": "P",
+                    "al": "R",
+                    "bf": 0.0,
+                    "af": 0.0,
+                    "es": 6.0,
+                    "ln": [
+                      [
+                        {
+                          "t": "{{FIELD:RESUMEN.SALDO|FM999G999G990D00}}",
+                          "f": 2,
+                          "s": 8.0,
+                          "c": "000000"
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "h": 0.0,
+            "hr": "auto",
+            "cs": [
+              {
+                "c": 0,
+                "sp": 1,
+                "fl": null,
+                "va": "T",
+                "b": {
+                  "b": [
+                    0.75,
+                    "000000"
+                  ],
+                  "l": [
+                    0.75,
+                    "000000"
+                  ]
+                },
+                "ps": [
+                  {
+                    "k": "P",
+                    "al": "R",
+                    "bf": 0.0,
+                    "af": 0.0,
+                    "es": 6.0,
+                    "ln": [
+                      [
+                        {
+                          "t": "Recargo por mora proyectado (no incluido en el saldo)",
+                          "f": 3,
+                          "s": 7.0,
+                          "c": "000000"
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              },
+              {
+                "c": 1,
+                "sp": 1,
+                "fl": null,
+                "va": "T",
+                "b": {
+                  "b": [
+                    0.75,
+                    "000000"
+                  ]
+                },
+                "ps": [
+                  {
+                    "k": "P",
+                    "al": "L",
+                    "bf": 0.0,
+                    "af": 0.0,
+                    "es": 6.0,
+                    "ln": [
+                      []
                     ]
                   }
                 ]
@@ -6569,9 +6923,170 @@
                     "ln": [
                       [
                         {
-                          "t": "{{FIELD:RESUMEN.SALDO|FM999G999G990D00}}",
+                          "t": "{{FIELD:RESUMEN.MORA_PROYECTADA|FM999G999G990D00}}",
+                          "f": 3,
+                          "s": 7.0,
+                          "c": "000000"
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              }
+            ],
+            "row_if": [
+              "P_CON_MORA",
+              "S"
+            ]
+          }
+        ],
+        "kg": 1
+      },
+      {
+        "k": "P",
+        "al": "L",
+        "bf": 0.0,
+        "af": 0.0,
+        "es": 6.0,
+        "ln": [
+          []
+        ]
+      },
+      {
+        "k": "G",
+        "x": 0.0,
+        "w": [
+          87.98
+        ],
+        "pd": [
+          1.5,
+          0.0,
+          1.5,
+          0.0
+        ],
+        "rs": [
+          {
+            "h": 0.0,
+            "hr": "auto",
+            "cs": [
+              {
+                "c": 0,
+                "sp": 1,
+                "fl": "D9D9D9",
+                "va": "T",
+                "b": {
+                  "t": [
+                    0.5,
+                    "000000"
+                  ],
+                  "l": [
+                    0.5,
+                    "000000"
+                  ],
+                  "r": [
+                    0.5,
+                    "000000"
+                  ]
+                },
+                "ps": [
+                  {
+                    "k": "P",
+                    "al": "L",
+                    "bf": 0.0,
+                    "af": 0.0,
+                    "es": 6.0,
+                    "ln": [
+                      [
+                        {
+                          "t": "DÓNDE PAGAR",
                           "f": 2,
-                          "s": 8.0,
+                          "s": 7.5,
+                          "c": "000000"
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "h": 0.0,
+            "hr": "auto",
+            "cs": [
+              {
+                "c": 0,
+                "sp": 1,
+                "fl": null,
+                "va": "T",
+                "b": {
+                  "l": [
+                    0.5,
+                    "000000"
+                  ],
+                  "r": [
+                    0.5,
+                    "000000"
+                  ]
+                },
+                "ps": [
+                  {
+                    "k": "P",
+                    "al": "L",
+                    "bf": 0.0,
+                    "af": 0.0,
+                    "es": 6.0,
+                    "ln": [
+                      [
+                        {
+                          "t": "Caja de la sede: lunes a viernes, de 8:00 a 18:00.",
+                          "f": 1,
+                          "s": 7.0,
+                          "c": "000000"
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "h": 0.0,
+            "hr": "auto",
+            "cs": [
+              {
+                "c": 0,
+                "sp": 1,
+                "fl": null,
+                "va": "T",
+                "b": {
+                  "b": [
+                    0.5,
+                    "000000"
+                  ],
+                  "l": [
+                    0.5,
+                    "000000"
+                  ],
+                  "r": [
+                    0.5,
+                    "000000"
+                  ]
+                },
+                "ps": [
+                  {
+                    "k": "P",
+                    "al": "L",
+                    "bf": 0.0,
+                    "af": 0.0,
+                    "es": 6.0,
+                    "ln": [
+                      [
+                        {
+                          "t": "Transferencia a la cuenta recaudadora 000-1234567-0-89.",
+                          "f": 1,
+                          "s": 7.0,
                           "c": "000000"
                         }
                       ]
@@ -6581,17 +7096,532 @@
               }
             ]
           }
-        ]
+        ],
+        "side": {
+          "id": "A",
+          "lane": 1,
+          "width": 88.0,
+          "x": 0.0,
+          "start": true
+        }
+      },
+      {
+        "k": "G",
+        "x": 0.0,
+        "w": [
+          87.98
+        ],
+        "pd": [
+          1.5,
+          0.0,
+          1.5,
+          0.0
+        ],
+        "rs": [
+          {
+            "h": 0.0,
+            "hr": "auto",
+            "cs": [
+              {
+                "c": 0,
+                "sp": 1,
+                "fl": "D9D9D9",
+                "va": "T",
+                "b": {
+                  "t": [
+                    0.5,
+                    "000000"
+                  ],
+                  "l": [
+                    0.5,
+                    "000000"
+                  ],
+                  "r": [
+                    0.5,
+                    "000000"
+                  ]
+                },
+                "ps": [
+                  {
+                    "k": "P",
+                    "al": "L",
+                    "bf": 0.0,
+                    "af": 0.0,
+                    "es": 6.0,
+                    "ln": [
+                      [
+                        {
+                          "t": "ANTES DE PAGAR",
+                          "f": 2,
+                          "s": 7.5,
+                          "c": "000000"
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "h": 0.0,
+            "hr": "auto",
+            "cs": [
+              {
+                "c": 0,
+                "sp": 1,
+                "fl": null,
+                "va": "T",
+                "b": {
+                  "l": [
+                    0.5,
+                    "000000"
+                  ],
+                  "r": [
+                    0.5,
+                    "000000"
+                  ]
+                },
+                "ps": [
+                  {
+                    "k": "P",
+                    "al": "L",
+                    "bf": 0.0,
+                    "af": 0.0,
+                    "es": 6.0,
+                    "ln": [
+                      [
+                        {
+                          "t": "Indique su código de alumno como referencia.",
+                          "f": 1,
+                          "s": 7.0,
+                          "c": "000000"
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "h": 0.0,
+            "hr": "auto",
+            "cs": [
+              {
+                "c": 0,
+                "sp": 1,
+                "fl": null,
+                "va": "T",
+                "b": {
+                  "l": [
+                    0.5,
+                    "000000"
+                  ],
+                  "r": [
+                    0.5,
+                    "000000"
+                  ]
+                },
+                "ps": [
+                  {
+                    "k": "P",
+                    "al": "L",
+                    "bf": 0.0,
+                    "af": 0.0,
+                    "es": 6.0,
+                    "ln": [
+                      [
+                        {
+                          "t": "Las cuotas vencen el día 15 de cada mes.",
+                          "f": 1,
+                          "s": 7.0,
+                          "c": "000000"
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "h": 0.0,
+            "hr": "auto",
+            "cs": [
+              {
+                "c": 0,
+                "sp": 1,
+                "fl": null,
+                "va": "T",
+                "b": {
+                  "l": [
+                    0.5,
+                    "000000"
+                  ],
+                  "r": [
+                    0.5,
+                    "000000"
+                  ]
+                },
+                "ps": [
+                  {
+                    "k": "P",
+                    "al": "L",
+                    "bf": 0.0,
+                    "af": 0.0,
+                    "es": 6.0,
+                    "ln": [
+                      [
+                        {
+                          "t": "Desde el día 16 se aplica el recargo mensual por mora.",
+                          "f": 1,
+                          "s": 7.0,
+                          "c": "000000"
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "h": 0.0,
+            "hr": "auto",
+            "cs": [
+              {
+                "c": 0,
+                "sp": 1,
+                "fl": null,
+                "va": "T",
+                "b": {
+                  "b": [
+                    0.5,
+                    "000000"
+                  ],
+                  "l": [
+                    0.5,
+                    "000000"
+                  ],
+                  "r": [
+                    0.5,
+                    "000000"
+                  ]
+                },
+                "ps": [
+                  {
+                    "k": "P",
+                    "al": "L",
+                    "bf": 0.0,
+                    "af": 0.0,
+                    "es": 6.0,
+                    "ln": [
+                      [
+                        {
+                          "t": "Los pagos por transferencia se registran en 48 horas.",
+                          "f": 1,
+                          "s": 7.0,
+                          "c": "000000"
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "side": {
+          "id": "B",
+          "lane": 2,
+          "width": 88.0,
+          "x": 92.0
+        }
+      },
+      {
+        "k": "G",
+        "x": 0.0,
+        "w": [
+          87.98
+        ],
+        "pd": [
+          1.5,
+          0.0,
+          1.5,
+          0.0
+        ],
+        "rs": [
+          {
+            "h": 0.0,
+            "hr": "auto",
+            "cs": [
+              {
+                "c": 0,
+                "sp": 1,
+                "fl": null,
+                "va": "T",
+                "b": {
+                  "t": [
+                    0.5,
+                    "000000"
+                  ],
+                  "b": [
+                    0.5,
+                    "000000"
+                  ],
+                  "l": [
+                    0.5,
+                    "000000"
+                  ],
+                  "r": [
+                    0.5,
+                    "000000"
+                  ]
+                },
+                "ps": [
+                  {
+                    "k": "P",
+                    "al": "L",
+                    "bf": 0.0,
+                    "af": 0.0,
+                    "es": 6.0,
+                    "ln": [
+                      [
+                        {
+                          "t": "Conserve sus comprobantes hasta el final del programa.",
+                          "f": 1,
+                          "s": 7.0,
+                          "c": "000000"
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "side": {
+          "id": "C",
+          "lane": 1,
+          "width": 88.0,
+          "x": 0.0,
+          "after": "B",
+          "end": true
+        }
       },
       {
         "k": "P",
         "al": "L",
         "bf": 0.0,
         "af": 0.0,
-        "es": 2.0,
+        "es": 11.0,
+        "ln": [
+          [
+            {
+              "t": "Declaro haber recibido este estado de cuenta y estar conforme con los importes.",
+              "f": 1,
+              "s": 7.5,
+              "c": "000000"
+            }
+          ]
+        ],
+        "rb": true,
+        "bottom_only": true
+      },
+      {
+        "k": "P",
+        "al": "L",
+        "bf": 0.0,
+        "af": 0.0,
+        "es": 10.0,
         "ln": [
           []
-        ]
+        ],
+        "bottom_only": true
+      },
+      {
+        "k": "G",
+        "x": 10.03,
+        "w": [
+          69.99,
+          19.98,
+          69.99
+        ],
+        "pd": [
+          0.79,
+          0.0,
+          0.79,
+          0.0
+        ],
+        "rs": [
+          {
+            "h": 0.0,
+            "hr": "auto",
+            "cs": [
+              {
+                "c": 0,
+                "sp": 1,
+                "fl": null,
+                "va": "T",
+                "b": {
+                  "b": [
+                    0.75,
+                    "000000"
+                  ]
+                },
+                "ps": [
+                  {
+                    "k": "P",
+                    "al": "L",
+                    "bf": 0.0,
+                    "af": 0.0,
+                    "es": 6.0,
+                    "ln": [
+                      [
+                        {
+                          "t": " ",
+                          "f": 1,
+                          "s": 14.0,
+                          "c": "000000"
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              },
+              {
+                "c": 1,
+                "sp": 1,
+                "fl": null,
+                "va": "T",
+                "b": {},
+                "ps": [
+                  {
+                    "k": "P",
+                    "al": "L",
+                    "bf": 0.0,
+                    "af": 0.0,
+                    "es": 6.0,
+                    "ln": [
+                      []
+                    ]
+                  }
+                ]
+              },
+              {
+                "c": 2,
+                "sp": 1,
+                "fl": null,
+                "va": "T",
+                "b": {
+                  "b": [
+                    0.75,
+                    "000000"
+                  ]
+                },
+                "ps": [
+                  {
+                    "k": "P",
+                    "al": "L",
+                    "bf": 0.0,
+                    "af": 0.0,
+                    "es": 6.0,
+                    "ln": [
+                      [
+                        {
+                          "t": " ",
+                          "f": 1,
+                          "s": 14.0,
+                          "c": "000000"
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "h": 0.0,
+            "hr": "auto",
+            "cs": [
+              {
+                "c": 0,
+                "sp": 1,
+                "fl": null,
+                "va": "T",
+                "b": {},
+                "ps": [
+                  {
+                    "k": "P",
+                    "al": "C",
+                    "bf": 0.0,
+                    "af": 0.0,
+                    "es": 6.0,
+                    "ln": [
+                      [
+                        {
+                          "t": "Firma del alumno",
+                          "f": 1,
+                          "s": 7.0,
+                          "c": "000000"
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              },
+              {
+                "c": 1,
+                "sp": 1,
+                "fl": null,
+                "va": "T",
+                "b": {},
+                "ps": [
+                  {
+                    "k": "P",
+                    "al": "L",
+                    "bf": 0.0,
+                    "af": 0.0,
+                    "es": 6.0,
+                    "ln": [
+                      []
+                    ]
+                  }
+                ]
+              },
+              {
+                "c": 2,
+                "sp": 1,
+                "fl": null,
+                "va": "T",
+                "b": {},
+                "ps": [
+                  {
+                    "k": "P",
+                    "al": "C",
+                    "bf": 0.0,
+                    "af": 0.0,
+                    "es": 6.0,
+                    "ln": [
+                      [
+                        {
+                          "t": "Tesorería",
+                          "f": 1,
+                          "s": 7.0,
+                          "c": "000000"
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "bottom_only": true
       }
     ],
     "footer": [
@@ -6784,6 +7814,217 @@
                     "es": 6.0,
                     "ln": [
                       []
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "bottom": [
+      {
+        "k": "P",
+        "al": "L",
+        "bf": 0.0,
+        "af": 0.0,
+        "es": 11.0,
+        "ln": [
+          [
+            {
+              "t": "Declaro haber recibido este estado de cuenta y estar conforme con los importes.",
+              "f": 1,
+              "s": 7.5,
+              "c": "000000"
+            }
+          ]
+        ],
+        "rb": true
+      },
+      {
+        "k": "P",
+        "al": "L",
+        "bf": 0.0,
+        "af": 0.0,
+        "es": 10.0,
+        "ln": [
+          []
+        ]
+      },
+      {
+        "k": "G",
+        "x": 10.03,
+        "w": [
+          69.99,
+          19.98,
+          69.99
+        ],
+        "pd": [
+          0.79,
+          0.0,
+          0.79,
+          0.0
+        ],
+        "rs": [
+          {
+            "h": 0.0,
+            "hr": "auto",
+            "cs": [
+              {
+                "c": 0,
+                "sp": 1,
+                "fl": null,
+                "va": "T",
+                "b": {
+                  "b": [
+                    0.75,
+                    "000000"
+                  ]
+                },
+                "ps": [
+                  {
+                    "k": "P",
+                    "al": "L",
+                    "bf": 0.0,
+                    "af": 0.0,
+                    "es": 6.0,
+                    "ln": [
+                      [
+                        {
+                          "t": " ",
+                          "f": 1,
+                          "s": 14.0,
+                          "c": "000000"
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              },
+              {
+                "c": 1,
+                "sp": 1,
+                "fl": null,
+                "va": "T",
+                "b": {},
+                "ps": [
+                  {
+                    "k": "P",
+                    "al": "L",
+                    "bf": 0.0,
+                    "af": 0.0,
+                    "es": 6.0,
+                    "ln": [
+                      []
+                    ]
+                  }
+                ]
+              },
+              {
+                "c": 2,
+                "sp": 1,
+                "fl": null,
+                "va": "T",
+                "b": {
+                  "b": [
+                    0.75,
+                    "000000"
+                  ]
+                },
+                "ps": [
+                  {
+                    "k": "P",
+                    "al": "L",
+                    "bf": 0.0,
+                    "af": 0.0,
+                    "es": 6.0,
+                    "ln": [
+                      [
+                        {
+                          "t": " ",
+                          "f": 1,
+                          "s": 14.0,
+                          "c": "000000"
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "h": 0.0,
+            "hr": "auto",
+            "cs": [
+              {
+                "c": 0,
+                "sp": 1,
+                "fl": null,
+                "va": "T",
+                "b": {},
+                "ps": [
+                  {
+                    "k": "P",
+                    "al": "C",
+                    "bf": 0.0,
+                    "af": 0.0,
+                    "es": 6.0,
+                    "ln": [
+                      [
+                        {
+                          "t": "Firma del alumno",
+                          "f": 1,
+                          "s": 7.0,
+                          "c": "000000"
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              },
+              {
+                "c": 1,
+                "sp": 1,
+                "fl": null,
+                "va": "T",
+                "b": {},
+                "ps": [
+                  {
+                    "k": "P",
+                    "al": "L",
+                    "bf": 0.0,
+                    "af": 0.0,
+                    "es": 6.0,
+                    "ln": [
+                      []
+                    ]
+                  }
+                ]
+              },
+              {
+                "c": 2,
+                "sp": 1,
+                "fl": null,
+                "va": "T",
+                "b": {},
+                "ps": [
+                  {
+                    "k": "P",
+                    "al": "C",
+                    "bf": 0.0,
+                    "af": 0.0,
+                    "es": 6.0,
+                    "ln": [
+                      [
+                        {
+                          "t": "Tesorería",
+                          "f": 1,
+                          "s": 7.0,
+                          "c": "000000"
+                        }
+                      ]
                     ]
                   }
                 ]

@@ -12,6 +12,9 @@ select r.*,
                   from pruebap_alumno_transferencia t
                  where t.cod_alumno = a.cod_alumno)                    as pagos_transferencia,
                cast(null as number)                                    as otros_abonos,
-               0                                                       as devoluciones
+               0                                                       as devoluciones,
+               (select nvl(sum(x.importe), 0)
+                  from pruebap_alumno_atraso x
+                 where x.cod_alumno = a.cod_alumno) * a.recargo_mensual / 100  as mora_proyectada
           from pruebap_alumno a
          where a.cod_alumno = :P_COD_ALUMNO) r

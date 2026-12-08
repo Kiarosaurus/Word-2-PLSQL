@@ -5,6 +5,7 @@ declare
 begin
     l_pdf := rpt_cuenta_academica.build(
         p_cod_alumno => :P71_COD_ALUMNO,
+        p_con_mora => :P71_CON_MORA,        -- comentable. Valor default: 'S'
         p_app_user => :APP_USER
     );
     sys.htp.init;

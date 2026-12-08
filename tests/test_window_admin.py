@@ -36,11 +36,11 @@ class AdminTests(unittest.TestCase):
     def test_page_items_are_listed(self) -> None:
         data = self.bench.page_items()
         self.assertEqual(data["page"], "71")
-        self.assertEqual([item["item"] for item in data["items"]], ["P71_COD_ALUMNO"])
+        self.assertEqual([item["item"] for item in data["items"]], ["P71_COD_ALUMNO", "P71_CON_MORA"])
 
     def test_changing_the_page_renames_items_and_folder(self) -> None:
         result = self.bench.change_items("72")
-        self.assertEqual(result["renamed"], {"P71_COD_ALUMNO": "P72_COD_ALUMNO"})
+        self.assertEqual(result["renamed"], {"P71_COD_ALUMNO": "P72_COD_ALUMNO", "P71_CON_MORA": "P72_CON_MORA"})
         self.assertEqual(result["folder"], "P72 - cuenta_academica")
         self.assertEqual(self.bench.current.name, "P72 - cuenta_academica")
         self.assertTrue(result["version"])

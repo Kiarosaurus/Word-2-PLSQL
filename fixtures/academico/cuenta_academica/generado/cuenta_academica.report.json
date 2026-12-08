@@ -5,7 +5,8 @@
   "title": "ESTADO DE CUENTA DEL ALUMNO",
   "file_name": "cuenta_academica",
   "parameters": [
-    {"name": "P_COD_ALUMNO", "item": "P71_COD_ALUMNO", "type": "VARCHAR2", "required": true}
+    {"name": "P_COD_ALUMNO", "item": "P71_COD_ALUMNO", "type": "VARCHAR2", "required": true},
+    {"name": "P_CON_MORA", "item": "P71_CON_MORA", "type": "VARCHAR2", "required": false, "default": "S"}
   ],
   "queries": {
     "ALUMNO": "q_alumno.sql",
