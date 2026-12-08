@@ -986,7 +986,7 @@ class Workbench:
         return {"project": project.id, "catalog": catalog, "queries": self._query_columns()}
 
     @staticmethod
-    def marker_example(kind: str) -> dict[str, str]:
+    def marker_example(kind: str) -> dict[str, Any]:
         """Ejemplo de un marcador: el fragmento de Word y el recorte del PDF, con su descripción."""
 
         try:

@@ -801,7 +801,7 @@ function renderMarkers() {
       const notes = [spec.zone_text, spec.argument_help].filter(Boolean).join(" ");
       if (spec.popup) {          // marcadores con variantes u opciones: se eligen en su ventana
         box.append(el("div", { class: "mk-row" },
-          el("code", {}, POPUPS[spec.popup].label),
+          el("span", { class: "mk-name" }, el("code", {}, POPUPS[spec.popup].label), exampleButton(spec)),
           el("span", { class: "summary" }, spec.summary, el("span", { class: "mk-notes" }, POPUPS[spec.popup].notes)),
           el("span", { class: "actions" },
             el("button", { title: "Ver las variantes, copiarlas o insertarlas en Word",
@@ -846,23 +846,33 @@ function fitExample(root) {
   boxes.forEach((box) => { box.style.zoom = Math.max(scale, 0.4); });
 }
 
+// Una sola ventana: «Ver también» cambia el ejemplo en el lugar, sin abrir otra encima.
 async function openExample(kind) {
-  const data = await call("marker_example", kind);
-  const stage = el("div", { class: "example-stage" });
-  const root = stage.attachShadow({ mode: "open" });
-  root.innerHTML = data.html;
-  const refit = () => fitExample(root);
+  const box = el("div", { class: "example" });
+  let root = null;
+  const refit = () => { if (root) fitExample(root); };
+  const show = async (name) => {
+    const data = await call("marker_example", name);
+    const stage = el("div", { class: "example-stage" });
+    root = stage.attachShadow({ mode: "open" });
+    root.innerHTML = data.html;
+    box.replaceChildren(
+      el("p", { class: "example-lead" }, data.description),
+      stage,
+      el("div", { class: "example-notes" },
+        el("div", {}, el("h3", {}, "Cuándo usarlo"), el("p", {}, data.use)),
+        el("div", {}, el("h3", {}, "Error frecuente"), el("p", {}, data.mistake))),
+      data.related.length ? el("p", { class: "example-related" }, "Ver también:",
+        ...data.related.map((other) => el("button", { class: "chip", onclick: () => run(() => show(other)) }, other)))
+        : null);
+    $("modal-title").textContent = data.title;
+    $("modal-body").parentElement.scrollTop = 0;
+    requestAnimationFrame(refit);
+  };
+  await show(kind);
   $("modal").classList.add("example");
-  const shown = openPopup(data.title, () => [
-    el("p", { class: "example-lead" }, data.description),
-    stage,
-    el("div", { class: "example-notes" },
-      el("div", {}, el("h3", {}, "Cuándo usarlo"), el("p", {}, data.use)),
-      el("div", {}, el("h3", {}, "Error frecuente"), el("p", {}, data.mistake))),
-  ]);
-  requestAnimationFrame(refit);
   window.addEventListener("resize", refit);
-  await shown;
+  await openPopup($("modal-title").textContent, () => [box]);
   window.removeEventListener("resize", refit);
   $("modal").classList.remove("example");
 }
