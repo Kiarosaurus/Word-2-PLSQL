@@ -847,7 +847,7 @@ function renderMarkers() {
 // El ejemplo lo dibuja el compilador con su lector y su motor de vista previa: el recorte del PDF es
 // lo que imprime el reporte. Llega como HTML con sus estilos y se monta en una raíz Shadow DOM.
 function exampleButton(spec) {
-  if (!spec.example) return null;
+  if (!spec.has_example) return null;
   return el("button", { class: "mk-example", title: "Ver un ejemplo: cómo se escribe en el Word y cómo sale en el PDF",
                         "aria-label": `Ejemplo de ${spec.kind}`, onclick: () => run(() => openExample(spec.kind)) }, "?");
 }

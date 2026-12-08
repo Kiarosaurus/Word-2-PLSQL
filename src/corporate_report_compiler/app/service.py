@@ -1003,7 +1003,7 @@ class Workbench:
         examples = set(example_kinds())
         for spec in catalog:
             spec["insert_pair"] = _pairable(spec)
-            spec["example"] = spec["kind"] in examples
+            spec["has_example"] = spec["kind"] in examples
             if spec["kind"] in _POPUPS:
                 spec["popup"] = _POPUPS[spec["kind"]]
         # Lo que abre va antes de lo que cierra (GROUP … GROUP_END_BREAK, KEEP … KEEP_END).
