@@ -3,7 +3,7 @@
 - ``diagnostics_markdown()``: el catálogo de diagnósticos, desde ``diagnostic_codes`` (D-04).
 - ``markers_markdown()``: los marcadores en una página, desde ``markers.CATALOG`` (D-06).
 
-``tools/build_documentation.py`` los escribe en ``tools/doc_sources`` y los convierte a Word; una prueba
+``tools/build_documentation.py`` los escribe en ``tools/doc_sources``; una prueba
 falla si el Markdown guardado no coincide con lo que generan estas funciones.
 """
 

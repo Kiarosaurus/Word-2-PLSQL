@@ -1,6 +1,16 @@
 """Convierte documentación Markdown en documentos Word con el estilo corporativo.
 
-Las fuentes viven en ``tools/doc_sources``. Además del Markdown habitual
+Sin argumentos solo regenera los Markdown que salen del código (catálogo de marcadores y
+diagnósticos). La documentación se lee en Markdown; ``--word`` convierte el manual de uso
+(``docs/Manual_de_uso.md``) a Word cuando se necesite entregarlo así.
+
+El manual usa Markdown estándar más tres marcas invisibles en un visor: ``<!-- word:indice -->``
+… ``<!-- /word:indice -->`` (el índice, que en Word se arma con enlaces y páginas),
+``<!-- word:pagina -->`` (salto de página) y un bloque ``mermaid`` (el diagrama de rutas, que en
+Word se dibuja con una tabla). Las imágenes ``![leyenda](capturas_manual/x.png)`` se insertan con
+su leyenda.
+
+Las fuentes técnicas viven en ``tools/doc_sources``. Además del Markdown habitual
 (títulos, listas, tablas y bloques de código) se admite un bloque de diagrama
 de flujo que se dibuja con tablas nativas de Word, sin imágenes::
 
@@ -374,7 +384,7 @@ def normalize_links(text: str) -> str:
 def is_block_start(stripped: str) -> bool:
     return (
         not stripped
-        or stripped.startswith(("```", "|", "#", ":::"))
+        or stripped.startswith(("```", "|", "#", "<!-- word:", "!["))
         or LIST_ITEM.match(stripped) is not None
     )
 
@@ -397,9 +407,9 @@ def add_manual_index(document: Document, lines: list[str]) -> None:
     document.add_paragraph("Índice", style="Heading 1")
     page = 1
     for line in lines:
-        if line == ":::pagina":
+        if line.strip() == "<!-- word:pagina -->":
             page += 1
-        if not line.startswith("## "):
+        if not re.match(r"## \d", line):
             continue
         label = line[3:]
         paragraph = document.add_paragraph()
@@ -463,7 +473,7 @@ def markdown_to_docx(source: Path, destination: Path, title: str, subtitle: str)
     lines = source.read_text(encoding="utf-8").splitlines()
     document = Document()
     configure_document(document, title, subtitle)
-    manual = ":::indice" in lines
+    manual = "<!-- word:indice -->" in lines
     if manual:
         section = document.sections[0]
         normal = document.styles["Normal"]
@@ -484,29 +494,43 @@ def markdown_to_docx(source: Path, destination: Path, title: str, subtitle: str)
         if not stripped:
             index += 1
             continue
-        if stripped.startswith(":::"):
-            directive, _, argument = stripped.partition(" ")
-            if directive == ":::indice":
-                add_manual_index(document, lines)
-            elif directive == ":::pagina":
-                document.add_page_break()
-            elif directive == ":::rutas":
-                add_manual_flow(document)
-            elif directive == ":::captura":
-                filename, caption = argument.split(" ", 1)
-                image_file = source.parent / "capturas_manual" / filename
-                paragraph = document.add_paragraph()
-                paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                paragraph.paragraph_format.keep_with_next = True
-                shape = paragraph.add_run().add_picture(str(image_file), width=Cm(17))
-                shape._inline.docPr.set("descr", caption)
-                label = document.add_paragraph(caption)
-                label.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                label.runs[0].italic = True
-                label.runs[0].font.size = Pt(9)
-            else:
-                raise ValueError(f"Directiva de documentación desconocida: {directive}")
+        if stripped == "<!-- word:indice -->":
+            add_manual_index(document, lines)
+            while index < len(lines) and lines[index].strip() != "<!-- /word:indice -->":
+                index += 1
             index += 1
+            continue
+        if stripped == "<!-- word:pagina -->":
+            document.add_page_break()
+            index += 1
+            continue
+        if stripped == "```mermaid":
+            add_manual_flow(document)
+            index += 1
+            while index < len(lines) and lines[index].strip() != "```":
+                index += 1
+            index += 1
+            # La leyenda en cursiva que sigue al diagrama ya la escribe add_manual_flow.
+            while index < len(lines) and (not lines[index].strip() or lines[index].strip().startswith("*Figura")):
+                index += 1
+            continue
+        image = re.fullmatch(r"!\[(?P<caption>[^\]]+)\]\((?P<file>[^)]+)\)", stripped)
+        if image:
+            caption = image.group("caption")
+            image_file = source.parent / image.group("file")
+            paragraph = document.add_paragraph()
+            paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            paragraph.paragraph_format.keep_with_next = True
+            shape = paragraph.add_run().add_picture(str(image_file), width=Cm(17))
+            shape._inline.docPr.set("descr", caption)
+            label = document.add_paragraph(caption)
+            label.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            label.runs[0].italic = True
+            label.runs[0].font.size = Pt(9)
+            index += 1
+            # La leyenda en cursiva que sigue a la imagen ya se escribió bajo la imagen.
+            while index < len(lines) and (not lines[index].strip() or lines[index].strip() == f"*{caption}*"):
+                index += 1
             continue
         if stripped.startswith("```"):
             is_flow = stripped[3:].strip().lower() == "flujo"
@@ -590,11 +614,9 @@ def markdown_to_docx(source: Path, destination: Path, title: str, subtitle: str)
     document.save(destination)
 
 
-# El manual de usuario es el único documento Word publicado.
-DOCUMENTS = (
-    ("MANUAL.md", "deliverables/Manual_de_uso.docx", "Manual de uso",
-     "De una plantilla Word a un reporte en Oracle APEX 24.2"),
-)
+# El manual de usuario: se lee en Markdown y se convierte a Word solo con --word.
+MANUAL = (ROOT / "docs" / "Manual_de_uso.md", ROOT / "deliverables" / "Manual_de_uso.docx", "Manual de uso",
+          "De una plantilla Word a un reporte en Oracle APEX 24.2")
 
 # Documentos que se generan desde el código antes de convertirlos (nunca se editan a mano).
 GENERATED = {"DIAGNOSTICOS.md": "diagnostics_markdown", "MARCADORES.md": "markers_markdown"}
@@ -619,15 +641,26 @@ def generate_references() -> list[Path]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Convierte Markdown a Word.
+    """Regenera los Markdown que salen del código y, con ``--word``, el manual en Word.
 
-    Sin argumentos convierte la lista ``DOCUMENTS`` desde ``tools/doc_sources``.
-    Con argumentos: ``origen.md destino.docx "Título" "Subtítulo"``.
+    ``--word [destino.docx]``: convierte docs/Manual_de_uso.md (destino por omisión:
+    deliverables/Manual_de_uso.docx). Con cuatro argumentos convierte cualquier Markdown:
+    ``origen.md destino.docx "Título" "Subtítulo"``.
     """
 
     import sys
 
     args = sys.argv[1:] if argv is None else argv
+    if args and args[0] == "--word":
+        if len(args) > 2:
+            print("Uso: build_documentation.py --word [destino.docx]")
+            return 2
+        generate_references()
+        source, destination, title, subtitle = MANUAL
+        destination = Path(args[1]) if len(args) == 2 else destination
+        markdown_to_docx(source, destination, title, subtitle)
+        print(destination)
+        return 0
     if args:
         if len(args) != 4:
             print("Uso: build_documentation.py origen.md destino.docx \"Título\" \"Subtítulo\"")
@@ -635,11 +668,8 @@ def main(argv: list[str] | None = None) -> int:
         markdown_to_docx(Path(args[0]), Path(args[1]), args[2], args[3])
         print(args[1])
         return 0
-    generate_references()
-    for source, destination, title, subtitle in DOCUMENTS:
-        if (SOURCES / source).is_file():
-            markdown_to_docx(SOURCES / source, ROOT / destination, title, subtitle)
-            print(destination)
+    for path in generate_references():
+        print(path.relative_to(ROOT))
     return 0
 
 

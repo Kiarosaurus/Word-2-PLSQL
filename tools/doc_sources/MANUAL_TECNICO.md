@@ -610,7 +610,7 @@ select name, type, line, position, text
  order by name, sequence;
 ```
 
-Los packages y sus bodies deben figurar como `VALID`. No conceda `EXECUTE` a `PUBLIC` y mantenga `AUTHID CURRENT_USER`. `tools/doc_sources/SQL_README.md` explica cada archivo, el visor `rpt_visor.sql` y las actualizaciones; la sección 13.3 explica la publicación de cada reporte.
+Los packages y sus bodies deben figurar como `VALID`. No conceda `EXECUTE` a `PUBLIC` y mantenga `AUTHID CURRENT_USER`. `sql/README.md` explica cada archivo, el visor `rpt_visor.sql` y las actualizaciones; la sección 13.3 explica la publicación de cada reporte.
 
 ## 9. Integrar en una página APEX
 

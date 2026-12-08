@@ -104,7 +104,7 @@ Un fallo en los puntos 1 a 3 cambia el veredicto operativo a **NO-GO**.
 
 ## 8. Condiciones de empaquetado
 
-El ZIP incluye `src`, `tests`, `sql`, `templates`, `proyectos`, `deliverables`, `docs`, `tools`, la documentación Word, `README.md`, `pyproject.toml`, `requirements.txt`, los lanzadores y el acceso directo. Excluye `build/`, `qa/`, `.venv/`, `__pycache__`, `.pyc`, `.egg-info` y las salidas compiladas locales.
+El ZIP incluye `src`, `tests`, `sql`, `templates`, `proyectos`, `fixtures`, `docs`, `tools`, `README.md`, `pyproject.toml`, `requirements.txt`, los lanzadores y el acceso directo. Excluye `build/`, `qa/`, `.venv/`, `__pycache__`, `.pyc`, `.egg-info` y las salidas compiladas locales.
 
 ## 9. Ampliación de columnas laterales
 

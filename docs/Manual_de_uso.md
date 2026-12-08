@@ -1,28 +1,57 @@
 # Manual de uso
 
-Convierta un diseño en Word en un reporte PDF que se pueda ejecutar desde Oracle APEX 24.2. Si es la primera vez, siga el mapa de la página siguiente. Si ya tiene el proyecto abierto, use el índice para ir directo a su tarea.
+Convierta un diseño en Word en un reporte PDF que se pueda ejecutar desde Oracle APEX 24.2. Si es la primera vez, siga el mapa de la sección 01. Si ya tiene el proyecto abierto, use el índice para ir directo a su tarea.
 
-:::indice
+<!-- word:indice -->
+## Índice
+
+1. [Elija por dónde empezar](#01--elija-por-dónde-empezar)
+2. [Migre un reporte de Oracle Reports](#02--migre-un-reporte-de-oracle-reports)
+3. [Cree un reporte desde una idea](#03--cree-un-reporte-desde-una-idea)
+4. [Cargue el Word y abra el proyecto](#04--cargue-el-word-y-abra-el-proyecto)
+5. [Escriba o ajuste las consultas SQL](#05--escriba-o-ajuste-las-consultas-sql)
+6. [Ajuste el Word en la misma conversación](#06--ajuste-el-word-en-la-misma-conversación)
+7. [Revise Problemas y Vista previa](#07--revise-problemas-y-vista-previa)
+8. [Use Insertar para colocar marcadores](#08--use-insertar-para-colocar-marcadores)
+9. [Use Versiones y Proyecto](#09--use-versiones-y-proyecto)
+10. [Compile y prepare la instalación](#10--compile-y-prepare-la-instalación)
+11. [Ejecute el reporte en APEX](#11--ejecute-el-reporte-en-apex)
+
+<!-- /word:indice -->
 
 Las capturas se tomaron con datos ficticios de un inventario. Los nombres y colores que aparezcan en su pantalla dependen de su plantilla y de la validación.
 
 ¿Quiere consultar a una IA sobre el compilador? Adjunte `docs/Guia_IA.md`. Para pedirle que genere un Word, use además el prompt de su ruta.
 
-:::pagina
+<!-- word:pagina -->
 ## 01 · Elija por dónde empezar
 
 Abra `Abrir compilador.bat` desde la carpeta de la herramienta. En la biblioteca **Proyectos**, pulse **?** junto a **Nuevo desde Word…** para abrir la ayuda y copiar el prompt adecuado.
 
-:::rutas
+```mermaid
+flowchart TD
+    A["A · Migrar Oracle Reports<br/>Capturas del diseño y del PDF<br/>Prompt de plantilla"] --> A2["Word + RDF o XML<br/>si está disponible"]
+    B["B · Crear desde una idea<br/>Objetivo, filtros y esquema<br/>Prompt de reporte nuevo"] --> B2["Word + consultas<br/>q_&lt;consulta&gt;.sql"]
+    A2 --> C["Nuevo desde Word<br/>Crear el proyecto"]
+    B2 --> C
+    C --> D["Completar o revisar SQL<br/>Corregir problemas<br/>Revisar vista previa"]
+    D --> E["Compilar<br/>Paso a paso para APEX<br/>Ejecutar la página"]
+```
 
-:::captura biblioteca.png Figura 2. El botón ? abre los dos caminos. Nuevo desde Word crea el proyecto cuando ya tiene el .docx.
+*Figura 1. Las dos rutas llegan al mismo proyecto y siguen juntas hasta APEX.*
+
+![Figura 2. El botón ? abre los dos caminos. Nuevo desde Word crea el proyecto cuando ya tiene el .docx.](capturas_manual/biblioteca.png)
+
+*Figura 2. El botón ? abre los dos caminos. Nuevo desde Word crea el proyecto cuando ya tiene el .docx.*
 
 **Si ya tiene su Word**, vaya a **04 · Cargue el Word**. Si va a retocar un proyecto, empiece en **06 · Ajuste el diseño con la IA**.
 
-:::pagina
+<!-- word:pagina -->
 ## 02 · Migre un reporte de Oracle Reports
 
-:::captura ayuda.png Figura 3. En la ayuda, elija Tengo el reporte en Oracle Reports.
+![Figura 3. En la ayuda, elija Tengo el reporte en Oracle Reports.](capturas_manual/ayuda.png)
+
+*Figura 3. En la ayuda, elija Tengo el reporte en Oracle Reports.*
 
 1. En Reports Builder, abra el `.rdf` y entre a **Paper Layout**. Capture los encabezados, el detalle y los totales con zoom suficiente para leer los nombres técnicos, como `F_CODIGO`. Tome varias capturas si el diseño ocupa más de una pantalla.
 2. Ejecute el reporte antiguo o abra su PDF y capture cómo queda impreso con datos. Incluya la primera página, una continuación y la página de firmas si cambian entre sí. Tape los datos que la IA no necesita ver.
@@ -31,10 +60,12 @@ Abra `Abrir compilador.bat` desde la carpeta de la herramienta. En la biblioteca
 
 **Siguiente paso.** Importe ese Word junto con el `.rdf` o el XML exportado para reutilizar consultas, parámetros, fórmulas y máscaras. Conserve el Word diseñado con IA si la prioridad es reproducir la apariencia. **Nuevo desde Oracle Reports…** puede generar un Word inicial para empezar por la estructura.
 
-:::pagina
+<!-- word:pagina -->
 ## 03 · Cree un reporte desde una idea
 
-:::captura ruta-nueva.png Figura 4. Es un reporte nuevo incluye un prompt que le pide a la IA aclarar el objetivo antes de generar archivos.
+![Figura 4. Es un reporte nuevo incluye un prompt que le pide a la IA aclarar el objetivo antes de generar archivos.](capturas_manual/ruta-nueva.png)
+
+*Figura 4. Es un reporte nuevo incluye un prompt que le pide a la IA aclarar el objetivo antes de generar archivos.*
 
 1. Prepare el objetivo en una frase, quién lo usará, los filtros, las columnas, el orden y las sumas. Comparta la estructura de las tablas, un `DESCRIBE` o un `SELECT` de ejemplo. Puede añadir un boceto de la hoja o un ejemplo con datos ficticios.
 2. Pulse **Copiar el prompt** de **Es un reporte nuevo**. Péguelo y añada su pedido al final. Por ejemplo, «Quiero un inventario por categoría. Muestre artículo, categoría y unidades. El filtro de categoría es opcional».
@@ -43,7 +74,7 @@ Abra `Abrir compilador.bat` desde la carpeta de la herramienta. En la biblioteca
 
 **Siguiente paso.** Cargue el Word y complete las consultas en el proyecto.
 
-:::pagina
+<!-- word:pagina -->
 ## 04 · Cargue el Word y abra el proyecto
 
 1. En **Proyectos**, pulse **Nuevo desde Word…** y seleccione el `.docx`.
@@ -51,11 +82,13 @@ Abra `Abrir compilador.bat` desde la carpeta de la herramienta. En la biblioteca
 3. En **Reporte original**, elija el `.rdf` o `.xml` si está migrando. Déjelo vacío para un reporte nuevo. Pulse **Crear**.
 4. Pulse **Abrir Word** para editar la plantilla del proyecto. Guarde con **Ctrl+S** y revise **Problemas**. Para encontrar un marcador de una tarjeta, use **Ir al lugar en Word**, cuando esté disponible.
 
-:::captura proyecto.png Figura 5. La parte superior muestra el estado, las pestañas y los botones para abrir Word y compilar.
+![Figura 5. La parte superior muestra el estado, las pestañas y los botones para abrir Word y compilar.](capturas_manual/proyecto.png)
+
+*Figura 5. La parte superior muestra el estado, las pestañas y los botones para abrir Word y compilar.*
 
 La carpeta del proyecto contiene el Word y, después de compilar, el package del reporte y `apex_process.sql`. En `generado/` están el `.report.json` y los `q_*.sql` editables, además de los archivos que genera el compilador.
 
-:::pagina
+<!-- word:pagina -->
 ## 05 · Escriba o ajuste las consultas SQL
 
 1. Abra **SQL**, elija el `q_*.sql` de la lista y edite su `SELECT`. Pulse **Guardar** o **Ctrl+S** dentro del editor.
@@ -63,7 +96,9 @@ La carpeta del proyecto contiene el Word y, después de compilar, el package del
 3. Si viene de la IA o lo escribió aparte, pegue cada consulta en el archivo correspondiente. También puede copiar los `q_*.sql` a `generado/` desde **Proyecto → Abrir la carpeta**. Reemplace el esqueleto provisional de cada consulta.
 4. Revise las observaciones del editor y **Problemas**. Pruebe la consulta en Oracle con filtros de ejemplo y revise cuántas filas devuelve y a qué nivel corresponde cada fila.
 
-:::captura sql.png Figura 6. El selector cambia de consulta. Guardar escribe el SQL del archivo que está editando.
+![Figura 6. El selector cambia de consulta. Guardar escribe el SQL del archivo que está editando.](capturas_manual/sql.png)
+
+*Figura 6. El selector cambia de consulta. Guardar escribe el SQL del archivo que está editando.*
 
 **Del alias al Word.** `q_materiales.sql` corresponde a `MATERIALES`. Si el SQL devuelve `ARTICULO`, una celda de detalle usa `{{COLUMN:MATERIALES.ARTICULO}}`. Use alias claros y conserve el mismo nombre en ambos sitios. Mantenga un `SELECT` o `WITH … SELECT` por archivo, con `ORDER BY` si importa el orden. Use binds como `:P_CATEGORIA` para los filtros y confirme su correspondencia en **Proyecto → Page Items**.
 
@@ -77,7 +112,7 @@ SELECT m.articulo AS articulo, m.categoria AS categoria,
  ORDER BY m.categoria, m.articulo
 ```
 
-:::pagina
+<!-- word:pagina -->
 ## 06 · Ajuste el Word en la misma conversación
 
 1. Guarde una versión con una nota antes de cambiar el diseño. En **Problemas**, copie el código y mensaje de la tarjeta, el texto del párrafo y la captura si ayuda a entender el fallo.
@@ -97,10 +132,12 @@ y qué archivo SQL corresponden. Entrega el Word revisado para validarlo.
 
 **Para darlo por bueno**, revise que abra sin errores, que los encabezados y los cortes de hoja tengan sentido, y que las sumas y los filtros den el resultado esperado en APEX.
 
-:::pagina
+<!-- word:pagina -->
 ## 07 · Revise Problemas y Vista previa
 
-:::captura vista-previa.png Figura 7. Normal, Estrés y Extremo muestran el comportamiento del diseño con distintos tamaños de muestra.
+![Figura 7. Normal, Estrés y Extremo muestran el comportamiento del diseño con distintos tamaños de muestra.](capturas_manual/vista-previa.png)
+
+*Figura 7. Normal, Estrés y Extremo muestran el comportamiento del diseño con distintos tamaños de muestra.*
 
 **Problemas** reúne los errores del Word y la revisión del SQL. Abra el detalle de una tarjeta para ver qué se detectó, dónde y qué puede corregir. Un aviso de inferencia indica una decisión que el lector dedujo. Una propuesta de corrección se aplica cuando usted la acepta.
 
@@ -108,44 +145,54 @@ y qué archivo SQL corresponden. Entrega el Word revisado para validarlo.
 
 Los datos, las fórmulas, las condiciones y los permisos reales se verifican al ejecutar el reporte en Oracle APEX.
 
-:::pagina
+<!-- word:pagina -->
 ## 08 · Use Insertar para colocar marcadores
 
-:::captura insertar.png Figura 8. Elija consulta y columna. Cada tarjeta presenta el marcador, dónde va y qué hace.
+![Figura 8. Elija consulta y columna. Cada tarjeta presenta el marcador, dónde va y qué hace.](capturas_manual/insertar.png)
+
+*Figura 8. Elija consulta y columna. Cada tarjeta presenta el marcador, dónde va y qué hace.*
 
 1. Pulse **Abrir Word** y ponga el cursor en el párrafo o la celda donde irá el marcador. En **Insertar**, elija **Consulta**, **Columna** y, si aplica, **Formato**.
 2. Pulse **Insertar** o **Copiar**. `FIELD` sirve para un valor aislado y `COLUMN` para la fila de detalle que se repite. Abra la ayuda de la categoría si duda sobre el lugar o el alcance.
 3. Para crear una tabla de datos, prepare un párrafo en blanco fuera de las tablas. Use **Insertar la tabla en Word** al pie de la pestaña.
 4. Cuando tenga grupos anidados, abra **Cierres de grupo**. Coloque una fila de cierre por nivel, del interno al externo, y elija el salto en cada uno. Al guardar se resaltan las marcas de grupo por nivel. El rojo señala problemas de estructura.
 
-:::pagina
+<!-- word:pagina -->
 ## 09 · Use Versiones y Proyecto
 
-:::captura versiones.png Figura 9. Escriba una nota para reconocer una modificación y pulse Guardar versión.
+![Figura 9. Escriba una nota para reconocer una modificación y pulse Guardar versión.](capturas_manual/versiones.png)
+
+*Figura 9. Escriba una nota para reconocer una modificación y pulse Guardar versión.*
 
 **Versiones.** Guarde un punto de retorno antes de cambiar el Word o los filtros. Desde el historial puede comparar o restaurar una versión. El compilador también guarda versiones en operaciones que reemplazan archivos y al compilar sin errores. Los proyectos migrados pueden tener una base de migración para comparar SQL.
 
-:::captura configuracion.png Figura 10. Proyecto concentra el nombre, los Page Items y los archivos para APEX.
+![Figura 10. Proyecto concentra el nombre, los Page Items y los archivos para APEX.](capturas_manual/configuracion.png)
+
+*Figura 10. Proyecto concentra el nombre, los Page Items y los archivos para APEX.*
 
 **Proyecto.** Confirme el nombre de la carpeta, la página asociada a los filtros y sus **Page Items**. Las secciones de tablas, funciones, objetos locales y disparadores aparecen según lo que se encuentre en el proyecto. En **Archivos y APEX** puede abrir la carpeta, copiar el proceso o volver a la guía de despliegue.
 
-:::pagina
+<!-- word:pagina -->
 ## 10 · Compile y prepare la instalación
 
 1. Guarde los cambios en Word y en SQL. Revise **Problemas** y pulse **Compilar**.
 2. Confirme **Compilado sin errores**. El archivo `rpt_<reporte>.sql` lleva el diseño y las consultas que se ejecutan en Oracle. `apex_process.sql` lleva el código de la página. La compilación local prepara ambos archivos.
 3. Pulse **Paso a paso para APEX**. El asistente muestra qué instalar, qué copiar y qué verificar para ese proyecto.
 
-:::captura compilar.png Figura 11. El resultado de compilación lista los archivos y abre la guía específica de APEX.
+![Figura 11. El resultado de compilación lista los archivos y abre la guía específica de APEX.](capturas_manual/compilar.png)
+
+*Figura 11. El resultado de compilación lista los archivos y abre la guía específica de APEX.*
 
 **Prepare el esquema una sola vez.** Confirme con quien administra APEX el *parsing schema* de la aplicación. Instale allí `RPT_PDF` y `RPT_LAYOUT` en el orden de la guía. Con SQLcl o SQL Developer puede usar `sql/modo_layout/install.sql`. En **SQL Workshop → SQL Scripts**, suba y ejecute los archivos que la guía enumera. `rpt_zlib.sql` es opcional si la base carece de Java. Para abrir el PDF en otra pestaña, la guía también pide `rpt_visor.sql` y ORDS habilitado.
 
 **Cada vez que cambie el reporte**, ejecute el nuevo `rpt_<reporte>.sql` en el esquema correcto y confirme que el package y el body estén **VALID**. Si cambió el código del proceso o del botón, copie también su versión nueva.
 
-:::pagina
+<!-- word:pagina -->
 ## 11 · Ejecute el reporte en APEX
 
-:::captura apex.png Figura 12. El selector del asistente cambia las instrucciones según cómo se abrirá o descargará el PDF.
+![Figura 12. El selector del asistente cambia las instrucciones según cómo se abrirá o descargará el PDF.](capturas_manual/apex.png)
+
+*Figura 12. El selector del asistente cambia las instrucciones según cómo se abrirá o descargará el PDF.*
 
 1. Abra la página en **Page Designer** y cree los **Page Items** que enumera el asistente con los nombres exactos. Verifique los permisos de la página y del proceso.
 2. **Ver en una pestaña nueva.** Cree el botón **VER** con **Defined by Dynamic Action**. En su acción **Click** use **Execute JavaScript Code** y copie el JavaScript de la guía. En **Processing → Ajax Callback**, cree un proceso **Execute Code** en PL/SQL con el nombre y el código que indica el asistente.

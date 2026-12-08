@@ -296,7 +296,7 @@ class Api:
 
     @_guard
     def open_documentation(self, kind: str) -> dict[str, Any]:
-        files = {"manual": "deliverables/Manual_de_uso.docx", "ia": "docs/Guia_IA.md"}
+        files = {"manual": "docs/Manual_de_uso.md", "ia": "docs/Guia_IA.md"}
         relative = files.get(kind)
         if relative is None:
             raise ServiceError("Documento de ayuda desconocido.")
