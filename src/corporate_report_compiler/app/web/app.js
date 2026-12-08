@@ -853,13 +853,15 @@ function exampleButton(spec) {
 }
 
 // El Word y el PDF a la misma escala, la mayor que entre en su panel (como si se vieran al mismo zoom).
+// Una sola escala para todos los ejemplos: el ancho del cuerpo de la hoja (142 mm con la columna de las
+// llamadas) ocupa el panel. Así la letra del Word y del PDF mide lo mismo en todos los marcadores.
+const EXAMPLE_WIDTH_MM = 142;
 function fitExample(root) {
   const boxes = Array.from(root.querySelectorAll(".fit"));
-  boxes.forEach((box) => { box.style.zoom = 1; });
   const room = Math.min(...boxes.map((box) => box.parentElement.clientWidth - 30));
   if (room < 80) return;
-  const scale = Math.min(1.4, ...boxes.map((box) => room / Math.max(box.offsetWidth, 1)));
-  boxes.forEach((box) => { box.style.zoom = Math.max(scale, 0.4); });
+  const scale = Math.min(1.5, Math.max(0.6, room / (EXAMPLE_WIDTH_MM * 96 / 25.4)));
+  boxes.forEach((box) => { box.style.zoom = scale; });
 }
 
 // Una sola ventana: «Ver también» cambia el ejemplo en el lugar, sin abrir otra encima.

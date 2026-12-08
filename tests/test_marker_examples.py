@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import re
 import unittest
 
@@ -11,6 +12,7 @@ from corporate_report_compiler.markers import catalog
 # Sin ejemplo: AUTO solo existe con el modelo de Oracle Reports; SHOW_EMPTY necesita una consulta padre
 # con Data Link, que el ejemplo no tiene.
 WITHOUT_EXAMPLE = {"AUTO", "SHOW_EMPTY"}
+DEMO = Path(__file__).resolve().parents[1] / "fixtures" / "academico" / "cuenta_academica"
 
 
 def pdf_part(html: str) -> str:
@@ -19,9 +21,19 @@ def pdf_part(html: str) -> str:
 
 
 def cases(html: str) -> list[str]:
-    """El PDF de cada variante (con y sin el marcador, por ejemplo)."""
+    """El texto del PDF de cada variante (con y sin el marcador, por ejemplo)."""
 
-    return pdf_part(html).split('<div class="case">')[1:]
+    return [text(part) for part in pdf_part(html).split('<div class="case">')[1:]]
+
+
+def text(html: str) -> str:
+    """Lo que se lee en el HTML: el motor dibuja cada palabra en su propio elemento."""
+
+    return " ".join(re.sub(r"<[^>]+>", " ", html).split())
+
+
+def pdf_text(kind: str) -> str:
+    return text(pdf_part(marker_examples.example(kind)["html"]))
 
 
 class MarkerExampleTests(unittest.TestCase):
@@ -46,17 +58,29 @@ class MarkerExampleTests(unittest.TestCase):
                 for other in data["related"]:
                     self.assertIn(other, marker_examples.kinds())
 
-    def test_pdf_uses_realistic_data(self) -> None:
-        html = marker_examples.example("COLUMN")["html"]
-        self.assertIn("Lucía Fernández Rojas", html)
-        self.assertIn("1,280.00", html)
-        self.assertNotIn("Alumno 1", html)
+    def test_examples_are_cut_from_the_demo(self) -> None:
+        """Los datos de los ejemplos son los de la demo cuenta_academica (datos_prueba.sql)."""
+
+        demo = (DEMO / "datos_prueba.sql").read_text(encoding="utf-8")
+        field = pdf_text("FIELD")
+        for value in ("A20240157", "CARLA ANDREA MARTINEZ ROJAS", "Campus Norte"):
+            self.assertIn(value, demo)
+            self.assertIn(value, field)
+        column = pdf_text("COLUMN")
+        self.assertIn("B001-001201", column)                    # boletas de las 4 cuotas pagadas en caja
+        self.assertIn("225.00", column)                         # pensión 187.50 + servicios 37.50
+
+    def test_totals_are_computed_by_the_engine(self) -> None:
+        self.assertIn("900.00", pdf_text("SUM"))
+        self.assertIn("Cuotas pagadas: 4", pdf_text("COUNT"))
+        self.assertIn("220.00", pdf_text("AVG"))   # (4 × 225 + 2 × 210) / 6
 
     def test_group_subtotals_are_computed_by_the_engine(self) -> None:
-        pdf = pdf_part(marker_examples.example("GROUP")["html"])
-        self.assertEqual(pdf.count("Subtotal de la carrera"), 2)
-        self.assertIn("3,460.00", pdf)                          # Administración: 450 + 1,280 + 450 + 1,280
-        self.assertIn("2,530.00", pdf)                          # Ingeniería Civil: 520 + 1,490 + 520
+        pdf = pdf_text("GROUP")
+        self.assertIn("Subtotal 2024 : 5 cuotas", pdf)            # el motor dibuja «2024» y «:» aparte
+        self.assertIn("1,125.00", pdf)                          # 5 × 225.00
+        self.assertIn("Subtotal 2025 : 3 cuotas", pdf)
+        self.assertIn("675.00", pdf)
 
     def test_page_breaks_show_both_sides(self) -> None:
         for kind in ("TABLE_HEADER_REPEAT", "TABLE_HEADER", "GROUP_REPEAT", "GROUP_END_BREAK", "KEEP"):
@@ -69,8 +93,8 @@ class MarkerExampleTests(unittest.TestCase):
     def test_repeated_header_starts_sheet_two_and_single_header_does_not(self) -> None:
         repeated = pdf_part(marker_examples.example("TABLE_HEADER_REPEAT")["html"])
         single = pdf_part(marker_examples.example("TABLE_HEADER")["html"])
-        self.assertEqual(len(re.findall(r">Código<", repeated[repeated.index("Inicio de la hoja 2"):])), 1)
-        self.assertEqual(len(re.findall(r">Código<", single[single.index("Inicio de la hoja 2"):])), 0)
+        self.assertEqual(len(re.findall(r">N° Cuota<", repeated[repeated.index("Inicio de la hoja 2"):])), 1)
+        self.assertEqual(len(re.findall(r">N° Cuota<", single[single.index("Inicio de la hoja 2"):])), 0)
 
     def test_page_numbers_in_each_footer(self) -> None:
         pdf = pdf_part(marker_examples.example("PAGE")["html"])
@@ -79,17 +103,18 @@ class MarkerExampleTests(unittest.TestCase):
 
     def test_conditions_are_evaluated(self) -> None:
         without, with_ = cases(marker_examples.example("SHOW_IF_NONZERO")["html"])
-        self.assertIn("Mora cuota 1", without)
-        self.assertNotIn("Mora cuota 1", with_)
+        self.assertIn(" 0.00", without)                        # junio: regularizado por la transferencia
+        self.assertNotIn(" 0.00", with_)
         without, with_ = cases(marker_examples.example("HIDE_EMPTY")["html"])
-        self.assertIn("Arte y Diseño", without)
-        self.assertNotIn("Arte y Diseño", with_)
-        december, june = cases(marker_examples.example("SHOW_IF_PARAM")["html"])
-        self.assertIn("Cierre anual", december)
-        self.assertNotIn("Cierre anual", june)
-        scholarship, none = cases(marker_examples.example("LABEL_IF")["html"])
-        self.assertIn("Beca:", scholarship)
-        self.assertNotIn("Beca:", none)
+        self.assertIn("Año 2024", without)
+        self.assertNotIn("Año 2024", with_)
+        self.assertIn("Año 2025", with_)
+        with_charge, without_charge = cases(marker_examples.example("SHOW_IF_PARAM")["html"])
+        self.assertIn("Recargo por mora", with_charge)
+        self.assertNotIn("Recargo por mora", without_charge)
+        noted, plain = cases(marker_examples.example("LABEL_IF")["html"])
+        self.assertIn("Observación:", noted)
+        self.assertNotIn("Observación:", plain)
 
     def test_unknown_marker(self) -> None:
         with self.assertRaises(KeyError):

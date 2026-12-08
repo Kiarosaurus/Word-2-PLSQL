@@ -17,7 +17,6 @@ no hay datos reales); el motor de los ejemplos sí, con la misma regla que RPT_L
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date
 import html
 import re
 import tempfile
@@ -28,56 +27,47 @@ from .diagnostics import Diagnostics
 from .preview import ALL, CELL, _Engine, _num
 
 
-# ------------------------------------------------------------------ datos realistas
-def _cuota(carrera: str, codigo: str, alumno: str, concepto: str, monto: float, *, mes: int = 4) -> dict[str, Any]:
-    return {"CARRERA": carrera, "CODIGO": codigo, "ALUMNO": alumno, "CONCEPTO": concepto,
-            "VENCE": date(2026, mes, 15), "MONTO": monto}
+# ------------------------------------------------------------------ datos de la demo (cuenta_academica)
+# Los mismos de fixtures/academico/cuenta_academica/datos_prueba.sql: una alumna con 48 cuotas desde abril de
+# 2024 (las 4 primeras pagadas en caja), una transferencia que regulariza los 6 meses atrasados más antiguos
+# y 15 meses con pago atrasado. Así cada ejemplo es un recorte de la demo, con sus montos reales.
+def _periodo(numero: int) -> tuple[int, int]:
+    index = 3 + numero - 1                      # la cuota 1 es abril de 2024
+    return 2024 + index // 12, index % 12 + 1
 
 
-_ADM, _CIV, _PSI, _ART = "Administración", "Ingeniería Civil", "Psicología", "Arte y Diseño"
-_CUOTAS: list[dict[str, Any]] = [
-    _cuota(_ADM, "2026-0142", "Lucía Fernández Rojas", "Matrícula 2026-I", 450.00, mes=3),
-    _cuota(_ADM, "2026-0142", "Lucía Fernández Rojas", "Cuota 1", 1280.00),
-    _cuota(_ADM, "2026-0187", "Mateo Quispe Huamán", "Matrícula 2026-I", 450.00, mes=3),
-    _cuota(_ADM, "2026-0187", "Mateo Quispe Huamán", "Cuota 1", 1280.00),
-    _cuota(_CIV, "2026-0203", "Valeria Torres Medina", "Matrícula 2026-I", 520.00, mes=3),
-    _cuota(_CIV, "2026-0203", "Valeria Torres Medina", "Cuota 1", 1490.00),
-    _cuota(_CIV, "2026-0219", "Diego Salazar Paredes", "Matrícula 2026-I", 520.00, mes=3),
-    _cuota(_CIV, "2026-0219", "Diego Salazar Paredes", "Cuota 1", 1490.00),
-    _cuota(_CIV, "2026-0231", "Renato Vargas Lozano", "Matrícula 2026-I", 520.00, mes=3),
-    _cuota(_CIV, "2026-0231", "Renato Vargas Lozano", "Cuota 1", 1490.00),
-    _cuota(_PSI, "2026-0251", "Camila Rojas Villanueva", "Matrícula 2026-I", 450.00, mes=3),
-    _cuota(_PSI, "2026-0251", "Camila Rojas Villanueva", "Cuota 1", 1150.00),
-    _cuota(_PSI, "2026-0266", "Sebastián Chávez Ramos", "Matrícula 2026-I", 450.00, mes=3),
-    _cuota(_PSI, "2026-0266", "Sebastián Chávez Ramos", "Cuota 1", 1150.00),
-]
-_CIV_EXTRA = [
-    _cuota(_CIV, "2026-0240", "Alessandra Núñez Prado", "Matrícula 2026-I", 520.00, mes=3),
-    _cuota(_CIV, "2026-0240", "Alessandra Núñez Prado", "Cuota 1", 1490.00),
-    _cuota(_CIV, "2026-0248", "Gonzalo Herrera Tapia", "Matrícula 2026-I", 520.00, mes=3),
-    _cuota(_CIV, "2026-0248", "Gonzalo Herrera Tapia", "Cuota 1", 1490.00),
-]
-_LUCIA = [
-    _cuota(_ADM, "2026-0142", "Lucía Fernández Rojas", "Matrícula 2026-I", 450.00, mes=3),
-    _cuota(_ADM, "2026-0142", "Lucía Fernández Rojas", "Cuota 1", 1280.00),
-    _cuota(_ADM, "2026-0142", "Lucía Fernández Rojas", "Mora cuota 1", 0.00, mes=5),
-    _cuota(_ADM, "2026-0142", "Lucía Fernández Rojas", "Cuota 2", 1280.00, mes=5),
-]
-_BECAS = [
-    _cuota(_ADM, "2026-0142", "Lucía Fernández Rojas", "Cuota 1", 1280.00),
-    _cuota(_ADM, "2026-0187", "Mateo Quispe Huamán", "Cuota 1", 1280.00),
-    _cuota(_ART, "2026-0305", "Ximena Paredes Luna", "Cuota 1 · beca integral", 0.00),
-    _cuota(_ART, "2026-0311", "Joaquín Ríos Castillo", "Cuota 1 · beca integral", 0.00),
-    _cuota(_CIV, "2026-0203", "Valeria Torres Medina", "Cuota 1", 1490.00),
-    _cuota(_CIV, "2026-0219", "Diego Salazar Paredes", "Cuota 1", 1490.00),
-]
-_ALUMNO = {"CODIGO": "2026-0142", "NOMBRE": "Lucía Fernández Rojas", "CARRERA": _ADM, "CICLO": "2026-I",
-           "SALDO": 1730.00, "BECA": "Excelencia académica (50 %)"}
-_PAGOS = [{"FECHA": date(2026, 3, 10), "DETALLE": "Matrícula", "MONTO": 450.00},
-          {"FECHA": date(2026, 4, 14), "DETALLE": "Cuota 1", "MONTO": 1280.00}]
-_PENDIENTES = [{"VENCE": date(2026, 5, 15), "DETALLE": "Cuota 2", "MONTO": 1280.00},
-               {"VENCE": date(2026, 6, 15), "DETALLE": "Cuota 3", "MONTO": 1280.00},
-               {"VENCE": date(2026, 7, 15), "DETALLE": "Cuota 4", "MONTO": 1280.00}]
+def _cuota(numero: int) -> dict[str, Any]:
+    anio, mes = _periodo(numero)
+    pension, servicios = (187.50, 37.50) if numero <= 40 else (175.00, 35.00)
+    pagada = numero <= 4
+    return {"ANIO": anio, "MES": f"{mes:02d}", "NRO_CUOTA": numero, "PENSION": pension, "SERVICIOS": servicios,
+            "TOTAL": pension + servicios, "CAJA": "C01" if pagada else None,
+            "BOLETA": f"B001-{1200 + numero:06d}" if pagada else None}
+
+
+_CUOTAS = [_cuota(numero) for numero in range(1, 49)]
+_CAJA = _CUOTAS[:4]
+_POR_PAGAR = _CUOTAS[4:]
+
+
+def _anio(*anios: int) -> list[dict[str, Any]]:
+    return [row for row in _POR_PAGAR if row["ANIO"] in anios]
+
+
+_ATRASOS = [{"ANIO": anio, "MES": f"{mes:02d}", "NRO": numero, "IMPORTE": 225.00,
+             "PENDIENTE": 0.00 if numero <= 6 else 225.00, "CONCEPTO": "Pensión y servicios del mes"}
+            for numero, (anio, mes) in enumerate([(2024, mes) for mes in range(8, 13)]
+                                                 + [(2025, mes) for mes in range(6, 13)]
+                                                 + [(2026, mes) for mes in range(1, 4)], 1)]
+_ALUMNO = {"COD_ALUMNO": "A20240157", "NOMBRE": "CARLA ANDREA MARTINEZ ROJAS", "CARRERA": "ING-SIS",
+           "MODALIDAD": "Presencial", "SEDE": "Campus Norte", "BECA": 450.00,
+           "OBSERVACION": "Beca parcial por rendimiento académico, aplicada a la pensión."}
+_OTRO_ALUMNO = dict(_ALUMNO, COD_ALUMNO="A20240212", NOMBRE="DIEGO ALONSO PAREDES QUISPE", BECA=None,
+                    OBSERVACION=None)
+_RESUMEN = {"COSTO_TOTAL": 10800.00, "PAGOS_CAJA": 900.00, "BECAS": 450.00, "PAGOS_TRANSFERENCIA": 1350.00,
+            "SALDO": 8100.00, "MORA_PROYECTADA": 42.19}
+_CONSTANTS = {"SISTEMA": "ACADEMIA DEMO", "MODULO": "Tesorería", "CODIGO": "EDU-CTA-01"}
+_TITLE = "ESTADO DE CUENTA DEL ALUMNO"
 _APP_USER = "MQUISPE"
 
 # ------------------------------------------------------------------ colores
@@ -105,7 +95,7 @@ class Para:
     text: str
     bold: bool = False
     align: str = "L"            # L, C, R
-    size: float = 9.0
+    size: float = 8.0
 
 
 @dataclass(frozen=True)
@@ -168,52 +158,103 @@ class Example:
     page: float = 400.0                 # alto de la hoja del ejemplo (mm)
     variants: list[Variant] = field(default_factory=lambda: [Variant("")])
     params: dict[str, str] = field(default_factory=dict)
-    title_text: str = "Estado de cuenta académica"
+    title_text: str = _TITLE
+    constants: dict[str, str] = field(default_factory=lambda: dict(_CONSTANTS))
 
 
 # ------------------------------------------------------------------ piezas comunes
-_W = [27.0, 46.0, 33.0, 24.0]           # Código, Alumno, Concepto, Monto (130 mm: el ancho del cuerpo)
-_HEADER = ["Código", "Alumno", "Concepto", "Monto S/"]
-_DETAIL = ["{{COLUMN:CUOTAS.CODIGO}}", "{{COLUMN:CUOTAS.ALUMNO}}", "{{COLUMN:CUOTAS.CONCEPTO}}",
-           "{{COLUMN:CUOTAS.MONTO|999,990.00}}"]
-_ZERO_DETAIL = ["{{SHOW_IF_NONZERO:CUOTAS.MONTO}}{{COLUMN:CUOTAS.CODIGO}}", *_DETAIL[1:]]
-_SUBTOTAL = ["{{GROUP_END_NO_BREAK:CUOTAS.CARRERA}}Subtotal de la carrera", "", "",
-             "{{SUM:CUOTAS.MONTO|999,990.00}}"]
+# Recortes de las tablas de la demo: pocas columnas, las que explican el marcador, a todo el ancho (130 mm).
+_MONEY = "999,990.00"
+_W4 = [24.0, 30.0, 38.0, 38.0]
 
 
-def _cuotas(rows: list[list[str]], *, heads: frozenset[int] = frozenset({0}), bold: frozenset[int] = frozenset(),
-            nowrap: frozenset[tuple[int, int]] = frozenset()) -> Table:
-    """Tabla de cuotas de 4 columnas: las filas con una sola celda o con texto y monto se unen solas."""
+def _money(column: str, kind: str = "COLUMN") -> str:
+    return f"{{{{{kind}:{column}|{_MONEY}}}}}"
+
+
+def _table(rows: list[list[str]], widths: list[float] = _W4, *, heads: frozenset[int] = frozenset({0}),
+           bold: frozenset[int] = frozenset(), right: frozenset[int] | None = None,
+           nowrap: frozenset[tuple[int, int]] = frozenset(), borders: bool = True) -> Table:
+    """Cada celda con texto ocupa también las vacías que la siguen (filas de grupo, de cierre y de totales)."""
 
     spans: dict[int, list[int]] = {}
     for index, row in enumerate(rows):
-        if row[1:] == ["", "", ""]:
-            spans[index] = [4]
-        elif row[1:3] == ["", ""] and row[3]:
-            spans[index] = [3, 1]
-    return Table(rows, _W, spans, heads, bold, frozenset({3}), nowrap=nowrap)
+        widths_of: list[int] = []
+        for text in row:
+            if text or not widths_of:
+                widths_of.append(1)
+            else:
+                widths_of[-1] += 1
+        if len(widths_of) != len(row):
+            spans[index] = widths_of
+    right = frozenset({len(widths) - 2, len(widths) - 1}) if right is None else right
+    return Table(rows, widths, spans, heads, bold, right, borders, nowrap)
 
 
-def _group_table(close: str = "{{GROUP_END_NO_BREAK:CUOTAS.CARRERA}}", head: str = "",
-                 group: str = "{{GROUP:CUOTAS.CARRERA}}") -> Table:
-    return _cuotas([[head + _HEADER[0], *_HEADER[1:]],
-                    [f"{group}Carrera: {{{{FIELD:CUOTAS.CARRERA}}}}", "", "", ""],
-                    _DETAIL,
-                    [f"{close}Subtotal de la carrera", "", "", "{{SUM:CUOTAS.MONTO|999,990.00}}"]],
-                   bold=frozenset({1, 3}))
+_CAJA_HEAD = ["N° Cuota", "Mes", "Boleta", "Total S/"]
+_CAJA_ROW = ["{{COLUMN:CAJA.NRO_CUOTA}}", "{{COLUMN:CAJA.MES}}", "{{COLUMN:CAJA.BOLETA}}", _money("CAJA.TOTAL")]
 
 
-def _totals(label: str, token: str) -> Table:
-    return _cuotas([_HEADER, _DETAIL, [label, "", "", token]], bold=frozenset({2}))
+def _caja(*extra: list[str], head: str = "") -> Table:
+    return _table([[head + _CAJA_HEAD[0], *_CAJA_HEAD[1:]], _CAJA_ROW, *extra],
+                  bold=frozenset(range(2, 2 + len(extra))), right=frozenset({3}))
 
 
-def _rows(*carreras: str, limit: int | None = None) -> list[dict[str, Any]]:
-    rows = [row for row in _CUOTAS if not carreras or row["CARRERA"] in carreras]
-    return rows[:limit] if limit else rows
+_CUOTA_HEAD = ["Mes", "N° Cuota", "Pensión", "Total S/"]
+_CUOTA_ROW = ["{{COLUMN:CUOTAS.MES}}", "{{COLUMN:CUOTAS.NRO_CUOTA}}", _money("CUOTAS.PENSION"),
+              _money("CUOTAS.TOTAL")]
 
 
-def _first(count: int) -> dict[str, list[dict[str, Any]]]:
-    return {"CUOTAS": _CUOTAS[:count]}
+def _cuotas(*, head: str = "", group: str = "", close: str = "", extra: list[list[str]] | None = None) -> Table:
+    rows = [[head + _CUOTA_HEAD[0], *_CUOTA_HEAD[1:]]]
+    bold = set()
+    if group:
+        rows.append([f"{group}Año {{{{FIELD:CUOTAS.ANIO}}}}", "", "", ""])
+        bold.add(len(rows) - 1)
+    rows.append(_CUOTA_ROW)
+    if close:
+        rows.append([f"{close}Subtotal {{{{FIELD:CUOTAS.ANIO}}}}: {{{{COUNT:CUOTAS.NRO_CUOTA}}}} cuotas", "", "",
+                     _money("CUOTAS.TOTAL", "SUM")])
+        bold.add(len(rows) - 1)
+    for row in extra or []:
+        rows.append(row)
+        bold.add(len(rows) - 1)
+    return _table(rows, bold=frozenset(bold))
+
+
+_ATRASO_HEAD = ["Mes", "N° Atraso", "Importe", "Pendiente"]
+
+
+def _atrasos(*, head: str = "", group: str = "", detail: str = "", close: str = "") -> Table:
+    rows = [[head + _ATRASO_HEAD[0], *_ATRASO_HEAD[1:]]]
+    bold = set()
+    if group:
+        rows.append([f"{group}Año {{{{FIELD:ATRASOS.ANIO}}}}", "", "", ""])
+        bold.add(len(rows) - 1)
+    rows.append([detail + "{{COLUMN:ATRASOS.MES}}", "{{COLUMN:ATRASOS.NRO}}", _money("ATRASOS.IMPORTE"),
+                 _money("ATRASOS.PENDIENTE")])
+    if close:
+        rows.append([f"{close}Pendiente del año {{{{FIELD:ATRASOS.ANIO}}}}", "", _money("ATRASOS.IMPORTE", "SUM"),
+                     _money("ATRASOS.PENDIENTE", "SUM")])
+        bold.add(len(rows) - 1)
+    return _table(rows, bold=frozenset(bold))
+
+
+def _resumen(*extra: list[str], keep: bool = False) -> list[Block]:
+    rows = [["RESUMEN DE LA CUENTA", ""],
+            ["Costo total del programa", _money("RESUMEN.COSTO_TOTAL", "FIELD")],
+            ["Pagos registrados en caja", _money("RESUMEN.PAGOS_CAJA", "FIELD")],
+            ["Pagos por transferencia bancaria", _money("RESUMEN.PAGOS_TRANSFERENCIA", "FIELD")],
+            ["Saldo pendiente", _money("RESUMEN.SALDO", "FIELD")], *extra]
+    table = _table(rows, [86.0, 44.0], bold=frozenset({4}), right=frozenset({1}))
+    if not keep:
+        return [table]
+    return [Para("{{KEEP}}"), table, Para("{{KEEP_END}}")]
+
+
+def _signatures(left: str, right: str, marker: str = "") -> Table:
+    return _table([[f"{marker}" + "_" * 26, " ", "_" * 26], [left, " ", right]], [57.0, 16.0, 57.0], heads=frozenset(),
+                  right=frozenset(), borders=False)
 
 
 # ------------------------------------------------------------------ catálogo de ejemplos
@@ -224,19 +265,22 @@ def _add(example: Example) -> None:
     _EXAMPLES[example.kind] = example
 
 
+_ALUMNO_BAND = _table([["Alumno: {{FIELD:ALUMNO.COD_ALUMNO}}  ·  {{FIELD:ALUMNO.NOMBRE}}", ""],
+                       ["Sede:", "{{FIELD:ALUMNO.SEDE}}"], ["Modalidad:", "{{FIELD:ALUMNO.MODALIDAD}}"]],
+                      [34.0, 96.0], right=frozenset())
+
 # Valores ------------------------------------------------------------------
 _add(Example(
     kind="FIELD", title="FIELD · un valor aislado",
     description="Imprime un solo valor: un parámetro, una constante o una columna de la primera fila de una "
                 "consulta. No repite nada: el párrafo o la celda sale una vez.",
-    use="En párrafos y celdas fijas: datos del alumno, del cliente o del periodo, encima de las tablas.",
+    use="En párrafos y celdas fijas: los datos del alumno, encima de las tablas de pagos.",
     mistake="Usarlo en la fila de detalle de una tabla de datos: ahí cada registro necesita COLUMN.",
-    doc=Doc([Para("Alumno: {{FIELD:ALUMNO.NOMBRE}}", bold=True, size=10),
-             Para("Código: {{FIELD:ALUMNO.CODIGO}}     Carrera: {{FIELD:ALUMNO.CARRERA}}     "
-                  "Ciclo: {{FIELD:ALUMNO.CICLO}}")]),
+    doc=Doc([_ALUMNO_BAND]),
     focus=frozenset({"FIELD"}),
-    callouts=[Callout("Alumno:", "FIELD toma el valor de la consulta ALUMNO, que tiene una sola fila."),
-              Callout("Código:", "Varios FIELD pueden ir en el mismo párrafo, con texto fijo entre ellos.")],
+    callouts=[Callout("Alumno:", "Varios FIELD en la misma celda, con texto fijo entre ellos."),
+              Callout("Sede:", "Cada FIELD imprime una vez el valor de la consulta ALUMNO, que tiene una sola fila.",
+                      also=("Modalidad:",))],
     data={"ALUMNO": [_ALUMNO]},
 ))
 
@@ -245,12 +289,12 @@ _add(Example(
     description="Imprime el valor de una columna de la consulta. La fila de la tabla que lo contiene se repite "
                 "una vez por cada registro.",
     use="En la fila de detalle de una tabla de datos: una celda por columna.",
-    mistake="Usarlo en una fila de títulos o de totales: ahí va FIELD (un valor aislado) o SUM (un total).",
-    doc=Doc([_cuotas([_HEADER, _DETAIL])]),
+    mistake="Usarlo en una fila de títulos o de totales: ahí va texto fijo, FIELD (un valor aislado) o SUM.",
+    doc=Doc([_caja()]),
     focus=frozenset({"COLUMN"}),
-    callouts=[Callout("{{COLUMN:CUOTAS.CODIGO", "La fila con COLUMN se imprime una vez por cada registro de la "
-                                                "consulta.")],
-    data=_first(4),
+    callouts=[Callout("{{COLUMN:CAJA.NRO_CUOTA", "La fila con COLUMN se imprime una vez por cada pago en caja: "
+                                                 "4 cuotas.")],
+    data={"CAJA": _CAJA},
 ))
 
 # Totales ------------------------------------------------------------------
@@ -258,35 +302,35 @@ _add(Example(
     kind="SUM", title="SUM · total de una columna",
     description="Suma la columna en su ámbito: toda la tabla en la fila de totales, el grupo en la fila de "
                 "cierre de un grupo.",
-    use="En la fila de totales (debajo del detalle) o en la fila GROUP_END del grupo, con la máscara del monto.",
+    use="En la fila de totales (debajo del detalle) o en la fila de cierre del grupo, con la máscara del monto.",
     mistake="Ponerlo en la fila de detalle: ahí suma una sola fila. Para el valor de cada registro use COLUMN.",
-    doc=Doc([_totals("Total del ciclo", "{{SUM:CUOTAS.MONTO|999,990.00}}")]),
+    doc=Doc([_caja(["Total pagado en caja", "", "", _money("CAJA.TOTAL", "SUM")])]),
     focus=frozenset({"SUM"}),
-    callouts=[Callout("Total del ciclo", "SUM suma los montos de todos los registros de la tabla.")],
-    data=_first(4),
-))
-
-_add(Example(
-    kind="AVG", title="AVG · promedio de una columna",
-    description="Promedio de los valores no vacíos de la columna, en el mismo ámbito que SUM (tabla o grupo).",
-    use="En la fila de totales o en el cierre de un grupo, junto a SUM o en su lugar.",
-    mistake="Esperar que cuente los vacíos como cero: AVG los ignora, igual que Oracle.",
-    doc=Doc([_totals("Promedio por concepto", "{{AVG:CUOTAS.MONTO|999,990.00}}")]),
-    focus=frozenset({"AVG"}),
-    callouts=[Callout("Promedio por concepto", "AVG: (450 + 1,280 + 450 + 1,280) / 4 registros.")],
-    data=_first(4),
+    callouts=[Callout("Total pagado", "SUM: 4 cuotas de 225.00 suman 900.00.")],
+    data={"CAJA": _CAJA},
 ))
 
 _add(Example(
     kind="COUNT", title="COUNT · cantidad de registros",
     description="Cuenta los valores no vacíos de la columna, en el mismo ámbito que SUM (tabla o grupo).",
-    use="En la fila de totales o en el cierre de un grupo: «Conceptos: 4», «Alumnos del grupo: 12».",
+    use="En la fila de totales o en el cierre de un grupo: «Cuotas pagadas: 4», «Subtotal 2025: 12 cuotas».",
     mistake="Contar una columna que puede venir vacía: no cuenta esos registros. Cuente una columna obligatoria, "
-            "como el código.",
-    doc=Doc([_totals("Conceptos facturados", "{{COUNT:CUOTAS.CODIGO}}")]),
+            "como el número de cuota.",
+    doc=Doc([_caja(["Cuotas pagadas: {{COUNT:CAJA.NRO_CUOTA}}", "", "", _money("CAJA.TOTAL", "SUM")])]),
     focus=frozenset({"COUNT"}),
-    callouts=[Callout("Conceptos facturados", "COUNT cuenta los registros que tienen código: 4.")],
-    data=_first(4),
+    callouts=[Callout("Cuotas pagadas", "COUNT cuenta las cuotas que tienen número: 4.")],
+    data={"CAJA": _CAJA},
+))
+
+_add(Example(
+    kind="AVG", title="AVG · promedio de una columna",
+    description="Promedio de los valores no vacíos de la columna, en el mismo ámbito que SUM (tabla o grupo).",
+    use="En la fila de totales o en el cierre de un grupo, junto a SUM: la cuota promedio del año.",
+    mistake="Esperar que cuente los vacíos como cero: AVG los ignora, igual que Oracle.",
+    doc=Doc([_cuotas(extra=[["Cuota promedio", "", "", _money("CUOTAS.TOTAL", "AVG")]])]),
+    focus=frozenset({"AVG"}),
+    callouts=[Callout("Cuota promedio", "AVG: (4 × 225.00 + 2 × 210.00) / 6 cuotas = 220.00.")],
+    data={"CUOTAS": _CUOTAS[36:42]},
 ))
 
 # Filas de títulos -----------------------------------------------------------
@@ -297,25 +341,25 @@ _add(Example(
     use="En la primera celda de la fila de títulos, con el nombre de la consulta: {{TABLE_HEADER_REPEAT:CUOTAS}}.",
     mistake="Confundirla con el encabezado de página de Word: ese se imprime en todas las hojas, aunque la tabla "
             "ya haya terminado. Si los títulos deben salir una sola vez, use TABLE_HEADER.",
-    doc=Doc([_cuotas([["{{TABLE_HEADER_REPEAT:CUOTAS}}" + _HEADER[0], *_HEADER[1:]], _DETAIL])]),
+    doc=Doc([_cuotas(head="{{TABLE_HEADER_REPEAT:CUOTAS}}")]),
     focus=frozenset({"TABLE_HEADER_REPEAT"}),
-    callouts=[Callout("Código", "Los títulos vuelven a salir arriba de la hoja 2, donde sigue la tabla.")],
-    data=_first(12), view="split", page=47.0,
+    callouts=[Callout("N° Cuota", "Los títulos vuelven a salir arriba de la hoja 2, donde siguen las cuotas.")],
+    data={"CUOTAS": _anio(2025)}, view="split", page=52.0,
 ))
 
 _add(Example(
     kind="TABLE_HEADER", title="TABLE_HEADER · títulos una sola vez",
     description="Marca la fila de títulos que se imprime solo al inicio de la tabla. Si la tabla sigue en otra "
                 "hoja, allí continúa directamente con los registros.",
-    use="En listados donde repetir los títulos no aporta, o cuando el encabezado de página ya los muestra.",
+    use="En tablas cortas, como los pagos en caja, o cuando el encabezado de página ya muestra los títulos.",
     mistake="Usarla en tablas de varias hojas que se leen sueltas: sin títulos, la hoja 2 no se entiende. Ahí va "
             "TABLE_HEADER_REPEAT.",
-    doc=Doc([_cuotas([["{{TABLE_HEADER:CUOTAS}}" + _HEADER[0], *_HEADER[1:]], _DETAIL])]),
+    doc=Doc([_caja(head="{{TABLE_HEADER:CAJA}}")]),
     focus=frozenset({"TABLE_HEADER"}),
-    callouts=[Callout("Código", "Los títulos salen una sola vez, al inicio de la tabla."),
-              Callout("{{COLUMN:CUOTAS.ALUMNO", "La hoja 2 empieza directamente con los registros, sin títulos.",
+    callouts=[Callout("N° Cuota", "Los títulos salen una sola vez, al inicio de la tabla."),
+              Callout("{{COLUMN:CAJA.BOLETA", "La hoja 2 sigue directamente con los pagos, sin títulos.",
                       page=1, word=False)],
-    data=_first(12), view="split", page=47.0,
+    data={"CAJA": _CAJA}, view="split", page=32.0,
 ))
 
 # Grupos -------------------------------------------------------------------
@@ -326,11 +370,11 @@ _add(Example(
     use="En una fila antes del detalle, con el título del grupo. Ciérrelo con GROUP_END_NO_BREAK o "
         "GROUP_END_BREAK para imprimir subtotales.",
     mistake="Ordenar la consulta por otra columna: si los registros de un grupo no vienen juntos, el grupo se abre "
-            "varias veces. Ordene el SQL por la columna del grupo.",
-    doc=Doc([_group_table()]),
+            "varias veces. Ordene el SQL primero por la columna del grupo (ORDER BY anio, nro_cuota).",
+    doc=Doc([_cuotas(group="{{GROUP:CUOTAS.ANIO}}", close="{{GROUP_END_NO_BREAK:CUOTAS.ANIO}}")]),
     focus=frozenset({"GROUP"}),
-    callouts=[Callout("Carrera:", "GROUP: se imprime al empezar cada carrera, con su nombre.", _GROUP)],
-    data={"CUOTAS": _rows(_ADM, _CIV, limit=7)},
+    callouts=[Callout("Año ", "GROUP: se imprime al empezar cada año, con el año.", _GROUP)],
+    data={"CUOTAS": _POR_PAGAR[:8]},
 ))
 
 _add(Example(
@@ -339,38 +383,39 @@ _add(Example(
                 "de esa hoja, debajo de los títulos de la tabla.",
     use="En grupos largos que ocupan varias hojas, para que cada hoja diga a qué grupo pertenece.",
     mistake="Usarlo en grupos cortos que nunca se parten: no cambia nada y la intención queda menos clara que GROUP.",
-    doc=Doc([_group_table(head="{{TABLE_HEADER_REPEAT:CUOTAS}}", group="{{GROUP_REPEAT:CUOTAS.CARRERA}}")]),
+    doc=Doc([_cuotas(head="{{TABLE_HEADER_REPEAT:CUOTAS}}", group="{{GROUP_REPEAT:CUOTAS.ANIO}}")]),
     focus=frozenset({"GROUP_REPEAT"}),
-    callouts=[Callout("Carrera:", "La carrera vuelve a salir arriba de la hoja 2, donde continúa.", _GROUP)],
-    data={"CUOTAS": _rows(_CIV) + _CIV_EXTRA}, view="split", page=52.0,
+    callouts=[Callout("Año ", "El año vuelve a salir arriba de la hoja 2, donde continúa.", _GROUP, page=1)],
+    data={"CUOTAS": _anio(2025)}, view="split", page=58.0,
 ))
 
 _add(Example(
     kind="GROUP_END_NO_BREAK", title="GROUP_END_NO_BREAK · cierre sin salto de hoja",
     description="Marca la fila de cierre del grupo: se imprime al terminar cada grupo, con sus subtotales, y el "
                 "grupo siguiente continúa a continuación, en la misma hoja.",
-    use="Para listados con subtotales por grupo que se leen de corrido.",
+    use="Para listados con subtotales por grupo que se leen de corrido, como las cuotas por año.",
     mistake="Esperar que cada grupo empiece en una hoja nueva: para eso es GROUP_END_BREAK.",
-    doc=Doc([_group_table()]),
+    doc=Doc([_cuotas(group="{{GROUP:CUOTAS.ANIO}}", close="{{GROUP_END_NO_BREAK:CUOTAS.ANIO}}")]),
     focus=frozenset({"GROUP_END_NO_BREAK"}),
-    callouts=[Callout("Subtotal de la carrera", "Cierre de Administración, con su subtotal.", _GROUP, nth=(1,)),
-              Callout("Carrera:", "Sin salto: Ingeniería Civil empieza justo debajo, en la misma hoja.",
+    callouts=[Callout("Subtotal", "Cierre de 2024: sus 5 cuotas y el subtotal.", _GROUP, nth=(1,)),
+              Callout("Año ", "Sin salto: 2025 empieza justo debajo, en la misma hoja.",
                       _GROUP, nth=(2,), word=False)],
-    data={"CUOTAS": _rows(_ADM, _CIV, limit=7)},
+    data={"CUOTAS": _POR_PAGAR[:8]},
 ))
 
+_BREAK_TABLE = _atrasos(head="{{TABLE_HEADER_REPEAT:ATRASOS}}", group="{{GROUP:ATRASOS.ANIO}}",
+                        close="{{GROUP_END_BREAK:ATRASOS.ANIO}}")
 _add(Example(
     kind="GROUP_END_BREAK", title="GROUP_END_BREAK · cierre con salto de hoja",
     description="Marca la fila de cierre del grupo: se imprime al terminar cada grupo, con sus subtotales, y el "
                 "grupo siguiente empieza en una hoja nueva.",
-    use="Cuando cada grupo es un documento aparte: una hoja por alumno, por carrera o por comprobante.",
+    use="Cuando cada grupo es un documento aparte: una notificación por año, una hoja por alumno.",
     mistake="Esperar que el grupo siguiente siga en la misma hoja: para eso es GROUP_END_NO_BREAK.",
-    doc=Doc([_group_table("{{GROUP_END_BREAK:CUOTAS.CARRERA}}", head="{{TABLE_HEADER_REPEAT:CUOTAS}}")]),
+    doc=Doc([_BREAK_TABLE]),
     focus=frozenset({"GROUP_END_BREAK"}),
-    callouts=[Callout("Subtotal de la carrera", "Cierre de Administración, con su subtotal: la hoja termina ahí.",
-                      _GROUP, nth=(1,)),
-              Callout("Carrera:", "Ingeniería Civil empieza en la hoja siguiente.", _GROUP, nth=(2,), word=False)],
-    data={"CUOTAS": _rows(_ADM, _CIV, limit=7)}, view="split_limit", page=60.0,
+    callouts=[Callout("Pendiente del año", "Cierre de 2025, con su total: la hoja termina ahí.", _GROUP, nth=(1,)),
+              Callout("Año ", "2026 empieza en la hoja siguiente.", _GROUP, nth=(2,), word=False)],
+    data={"ATRASOS": _ATRASOS[6:]}, view="split_limit", page=72.0,
 ))
 
 _add(Example(
@@ -379,19 +424,18 @@ _add(Example(
                 "sellos o notas de cada documento.",
     use="En la primera celda de una tabla fija, después de la tabla de datos cuyo grupo se cierra con "
         "GROUP_END_BREAK (una hoja por grupo).",
-    mistake="Poner contenido después de esa tabla: GROUP_BOTTOM debe ser lo último del cuerpo.",
-    doc=Doc([_group_table("{{GROUP_END_BREAK:CUOTAS.CARRERA}}", head="{{TABLE_HEADER_REPEAT:CUOTAS}}"),
-             Table([["{{GROUP_BOTTOM:CUOTAS.CARRERA}}______________________", "______________________"],
-                    ["Coordinación académica", "Tesorería"]], [65.0, 65.0], bold=frozenset({1}), borders=False)]),
+    mistake="Poner contenido del grupo después de esa tabla: GROUP_BOTTOM cierra la hoja del grupo.",
+    doc=Doc([_BREAK_TABLE, _signatures("Recibí la notificación", "Tesorería", "{{GROUP_BOTTOM:ATRASOS.ANIO}}")]),
     focus=frozenset({"GROUP_BOTTOM"}),
-    callouts=[Callout("Coordinación académica", "Las firmas salen al pie de la hoja de cada carrera, no "
-                                               "debajo de la tabla.", _GROUP, also=("______",))],
-    data={"CUOTAS": _rows(_ADM, _CIV, limit=6)}, view="bottom", page=62.0,
+    callouts=[Callout("Recibí la notificación", "Las firmas salen al pie de la hoja de cada año, no debajo de la "
+                                               "tabla.", _GROUP, also=("______",))],
+    data={"ATRASOS": _ATRASOS[6:]}, view="bottom", page=78.0,
 ))
 
 # Página y sistema -----------------------------------------------------------
-_PAGE_DOC = Doc([_cuotas([["{{TABLE_HEADER_REPEAT:CUOTAS}}" + _HEADER[0], *_HEADER[1:]], _DETAIL])],
-                footer=[Para("Página {{PAGE}} de {{PAGES}}", align="R", size=8)])
+_FOOTER = [_table([["Generado por {{APP_USER}}", "Página {{PAGE}} de {{PAGES}}"]], [80.0, 50.0], heads=frozenset(),
+                  right=frozenset({1}), borders=False)]
+_PAGE_DOC = Doc([_cuotas(head="{{TABLE_HEADER_REPEAT:CUOTAS}}")], footer=_FOOTER)
 
 _add(Example(
     kind="PAGE", title="PAGE · número de página",
@@ -401,7 +445,7 @@ _add(Example(
     mistake="Ponerlo en el cuerpo del documento: ahí no se repite en cada hoja.",
     doc=_PAGE_DOC, focus=frozenset({"PAGE"}),
     callouts=[Callout("Página", "Cada hoja imprime su propio número.")],
-    data=_first(12), view="footers", page=58.0,
+    data={"CUOTAS": _anio(2025)}, view="footers", page=66.0,
 ))
 
 _add(Example(
@@ -411,14 +455,14 @@ _add(Example(
     mistake="Usarlo para numerar: PAGES es el mismo número en todas las hojas.",
     doc=_PAGE_DOC, focus=frozenset({"PAGES"}),
     callouts=[Callout("Página", "El total es el mismo en todas las hojas: 2.")],
-    data=_first(12), view="footers", page=58.0,
+    data={"CUOTAS": _anio(2025)}, view="footers", page=66.0,
 ))
 
 _HEADER_DOC = Doc(
-    [Para("Alumno: {{FIELD:ALUMNO.NOMBRE}}", bold=True)],
-    header=[Table([["{{REPORT_TITLE}}", "Emitido: {{GENERATED_AT|DD/MM/YYYY HH24:MI}}"],
-                   ["Universidad de ejemplo", "Usuario: {{APP_USER}}"]],
-                  [80.0, 50.0], bold=frozenset({0}), right=frozenset({1}), borders=False)])
+    [Para("Alumno: {{FIELD:ALUMNO.COD_ALUMNO}}  ·  {{FIELD:ALUMNO.NOMBRE}}", bold=True)],
+    header=[_table([["{{FIELD:SISTEMA}}\n{{FIELD:MODULO}}", "{{GENERATED_AT|DD/MM/YYYY HH24:MI}}\n{{APP_USER}}"]],
+                   [65.0, 65.0], heads=frozenset(), right=frozenset({1}), borders=False),
+            Para("{{REPORT_TITLE}}", bold=True, align="C", size=10.0)])
 
 
 def _header_example(kind: str, title: str, description: str, use: str, mistake: str, needle: str,
@@ -433,27 +477,24 @@ _header_example("REPORT_TITLE", "REPORT_TITLE · título del reporte",
                 "tocar el Word.",
                 "En el encabezado de página o en la primera línea del cuerpo.",
                 "Escribir el título a mano en el Word: queda distinto del que se ve en APEX.",
-                "Emitido:", "El título del proyecto: «Estado de cuenta académica».")
+                "{{REPORT_TITLE", "El título del proyecto: «Estado de cuenta del alumno».")
 _header_example("APP_USER", "APP_USER · usuario que genera el reporte",
                 "Imprime el usuario de APEX que pidió el reporte, para saber quién lo emitió.",
                 "En el encabezado o el pie, junto a la fecha de emisión.",
                 "Usarlo como dato del alumno o del cliente: es el usuario de la sesión, no el del documento.",
-                "Usuario:", "El usuario de la sesión de APEX que generó el PDF.")
+                "{{GENERATED_AT", "Debajo de la fecha: el usuario de la sesión de APEX que generó el PDF.")
 _header_example("GENERATED_AT", "GENERATED_AT · fecha y hora de emisión",
                 "Fecha y hora en que se generó el PDF, con la máscara de Oracle que se indique.",
                 "En el encabezado o el pie: {{GENERATED_AT|DD/MM/YYYY HH24:MI}}.",
                 "Confundirla con una fecha de los datos (vencimiento, pago): esas van con FIELD o COLUMN.",
-                "Emitido:", "Fecha y hora de emisión, con la máscara DD/MM/YYYY HH24:MI.")
+                "{{GENERATED_AT", "Fecha y hora de emisión, con la máscara DD/MM/YYYY HH24:MI.")
 
 # Regiones -------------------------------------------------------------------
-_KEEP_DOC = Doc([_cuotas([_HEADER, _DETAIL]),
-                 Para("{{KEEP}}Resumen del ciclo", bold=True),
-                 Table([["Total facturado", "3,460.00"], ["Pagado", "1,730.00"],
-                        ["Saldo pendiente", "1,730.00"]], [100.0, 30.0], right=frozenset({1}), bold=frozenset({2})),
-                 Para("{{KEEP_END}}")])
-_KEEP_CALLOUTS = [Callout("Resumen del ciclo", "Del KEEP al KEEP_END, el resumen no entraba completo al final de la "
-                                               "hoja 1: pasa entero a la hoja 2.",
-                          also=("Total facturado", "Pagado", "Saldo pendiente", "{{KEEP_END}}"))]
+_KEEP_DOC = Doc([_cuotas(), *_resumen(keep=True)])
+_KEEP_CALLOUTS = [Callout("RESUMEN DE LA CUENTA", "Del KEEP al KEEP_END, el resumen no entraba completo al final "
+                                                 "de la hoja 1: pasa entero a la hoja 2.",
+                          also=("Costo total", "Pagos registrados", "Pagos por transferencia", "Saldo pendiente",
+                                "{{KEEP"))]
 _add(Example(
     kind="KEEP", title="KEEP · bloque que no se parte",
     description="Abre un bloque que se imprime completo en una misma hoja: si no entra en lo que queda de la hoja, "
@@ -461,7 +502,7 @@ _add(Example(
     use="En resúmenes, cuadros de firmas o notas que no se deben cortar entre dos hojas.",
     mistake="Encerrar un bloque más alto que una hoja: no puede ir entero en ninguna y se imprime partido.",
     doc=_KEEP_DOC, focus=frozenset({"KEEP", "KEEP_END"}), callouts=_KEEP_CALLOUTS,
-    data=_first(4), view="split_limit", page=50.0,
+    data={"CUOTAS": _anio(2028), "RESUMEN": [_RESUMEN]}, view="split_limit", page=52.0,
 ))
 _add(Example(
     kind="KEEP_END", title="KEEP_END · cierre del bloque que no se parte",
@@ -469,7 +510,7 @@ _add(Example(
     use="Al final del último párrafo o tabla del bloque; puede ir solo en un párrafo.",
     mistake="Olvidarlo: el compilador lo informa, porque el bloque llegaría hasta el final del documento.",
     doc=_KEEP_DOC, focus=frozenset({"KEEP", "KEEP_END"}), callouts=_KEEP_CALLOUTS,
-    data=_first(4), view="split_limit", page=50.0,
+    data={"CUOTAS": _anio(2028), "RESUMEN": [_RESUMEN]}, view="split_limit", page=52.0,
 ))
 
 _add(Example(
@@ -478,33 +519,37 @@ _add(Example(
                 "cuánto ocupe lo anterior: firmas, sellos, notas legales.",
     use="En el primer párrafo del bloque final del documento.",
     mistake="Esperar que salga en todas las hojas: para eso está el pie de página de Word. Por grupo, GROUP_BOTTOM.",
-    doc=Doc([_cuotas([_HEADER, _DETAIL]),
-             Para("{{REPORT_BOTTOM}}Declaro conforme el estado de cuenta.", size=8),
-             Table([["______________________", "______________________"], ["Alumno", "Tesorería"]],
-                   [65.0, 65.0], bold=frozenset({1}), borders=False)]),
+    doc=Doc([_cuotas(),
+             Para("{{REPORT_BOTTOM}}Declaro haber recibido este estado de cuenta y estar conforme con los importes."),
+             _signatures("Firma del alumno", "Tesorería")]),
     focus=frozenset({"REPORT_BOTTOM"}),
-    callouts=[Callout("Declaro conforme", "Desde REPORT_BOTTOM, todo va al pie de la última hoja, pegado al margen "
-                                         "inferior.", also=("______", "Tesorería"))],
-    data=_first(4), view="bottom", page=62.0,
+    callouts=[Callout("Declaro haber recibido", "Desde REPORT_BOTTOM, todo va al pie de la última hoja, pegado al "
+                                               "margen inferior.", also=("______", "Firma del alumno"))],
+    data={"CUOTAS": _anio(2028)}, view="bottom", page=62.0,
 ))
 
 # Formato --------------------------------------------------------------------
-_LONG = [dict(row, CONCEPTO="Cuota 1 · fraccionamiento aprobado por la dirección") for row in _CUOTAS[:3]]
+_LONG = [dict(row, CONCEPTO="Pensión y servicios del mes, con recargo por mora") for row in _ATRASOS[6:9]]
+_WRAP_W = [22.0, 22.0, 54.0, 32.0]
+_WRAP_HEAD = ["Mes", "N° Atraso", "Concepto", "Importe"]
+_WRAP_ROW = ["{{COLUMN:ATRASOS.MES}}", "{{COLUMN:ATRASOS.NRO}}", "{{COLUMN:ATRASOS.CONCEPTO}}",
+             _money("ATRASOS.IMPORTE")]
 _add(Example(
     kind="WRAP", title="WRAP · la celda ajusta el texto",
     description="La celda parte su texto en varias líneas aunque el campo original de Oracle Reports fuera de alto "
                 "fijo, que corta lo que no entra.",
     use="En reportes importados de Oracle Reports, en celdas cuyo texto se veía cortado.",
-    mistake="Agregarlo en reportes creados desde cero: ahí las celdas ya ajustan su texto.",
-    doc=Doc([_cuotas([_HEADER, ["{{COLUMN:CUOTAS.CODIGO}}", "{{COLUMN:CUOTAS.ALUMNO}}",
-                                "{{WRAP}}{{COLUMN:CUOTAS.CONCEPTO}}", "{{COLUMN:CUOTAS.MONTO|999,990.00}}"]])]),
+    mistake="Agregarlo en reportes creados desde cero en Word: ahí las celdas ya ajustan su texto.",
+    doc=Doc([_table([_WRAP_HEAD, [_WRAP_ROW[0], _WRAP_ROW[1], "{{WRAP}}" + _WRAP_ROW[2], _WRAP_ROW[3]]], _WRAP_W,
+                    right=frozenset({3}))]),
     focus=frozenset({"WRAP"}),
-    callouts=[Callout("{{COLUMN:CUOTAS.ALUMNO", "Sin WRAP, el campo de alto fijo corta el concepto.", variants=(0,),
+    callouts=[Callout("{{COLUMN:ATRASOS.NRO", "Sin WRAP, el campo de alto fijo corta el concepto.", variants=(0,),
                       word=False),
-              Callout("{{COLUMN:CUOTAS.ALUMNO", "Con WRAP, el concepto completo, en varias líneas.", variants=(1,))],
-    data={"CUOTAS": _LONG},
+              Callout("{{COLUMN:ATRASOS.NRO", "Con WRAP, el concepto completo, en dos líneas.", variants=(1,))],
+    data={"ATRASOS": _LONG},
     variants=[Variant("Campo de alto fijo de Reports, sin WRAP",
-                      Doc([_cuotas([_HEADER, _DETAIL], nowrap=frozenset({(1, 2)}))])),
+                      Doc([_table([_WRAP_HEAD, _WRAP_ROW], _WRAP_W, right=frozenset({3}),
+                                  nowrap=frozenset({(1, 2)}))])),
               Variant("Con WRAP")],
 ))
 
@@ -513,114 +558,114 @@ _add(Example(
     kind="LABEL_IF", title="LABEL_IF · rótulo solo si hay valor",
     description="Texto fijo que se imprime solo si la columna tiene valor. No imprime el valor: va antes de un "
                 "FIELD o COLUMN de la misma columna.",
-    use="Para rótulos de datos opcionales: «Beca:», «Observación:», «Referencia:».",
+    use="Para rótulos de datos opcionales: «Observación:», «Beca:», «Referencia:».",
     mistake="Esperar que imprima el valor: hace falta además el FIELD o COLUMN.",
-    doc=Doc([Para("Alumno: {{FIELD:ALUMNO.NOMBRE}}", bold=True),
-             Para("{{LABEL_IF:ALUMNO.BECA|Beca:}} {{FIELD:ALUMNO.BECA}}")]),
+    doc=Doc([Para("Alumno: {{FIELD:ALUMNO.COD_ALUMNO}}  ·  {{FIELD:ALUMNO.NOMBRE}}", bold=True),
+             Para("{{LABEL_IF:ALUMNO.OBSERVACION|Observación:}} {{FIELD:ALUMNO.OBSERVACION}}")]),
     focus=frozenset({"LABEL_IF"}),
-    callouts=[Callout("{{LABEL_IF", "Con beca: el rótulo «Beca:» y el valor.", variants=(0,)),
-              Callout("Alumno:", "Sin beca: ni el rótulo ni el valor.", variants=(1,), word=False)],
+    callouts=[Callout("{{LABEL_IF", "Con observación: el rótulo «Observación:» y el texto.", variants=(0,)),
+              Callout("Alumno:", "Sin observación: ni el rótulo ni el valor; debajo del nombre no queda nada.",
+                      variants=(1,), word=False)],
     data={"ALUMNO": [_ALUMNO]},
-    variants=[Variant("Alumna con beca"),
-              Variant("Alumno sin beca", data={"ALUMNO": [dict(_ALUMNO, NOMBRE="Mateo Quispe Huamán", BECA=None)]})],
+    variants=[Variant("Alumna con beca (tiene observación)"),
+              Variant("Alumno sin beca (sin observación)", data={"ALUMNO": [_OTRO_ALUMNO]})],
 ))
 
 _add(Example(
     kind="SHOW_IF_NONZERO", title="SHOW_IF_NONZERO · solo si hay importe",
     description="La fila de detalle (o el grupo, o un párrafo) se imprime solo si alguna de las columnas indicadas "
                 "es distinta de 0.",
-    use="Para no listar conceptos en cero: moras, descuentos o ajustes que no aplican.",
+    use="Para no listar conceptos en cero: meses ya regularizados, descuentos o moras que no aplican.",
     mistake="Esperar que oculte textos vacíos: compara con 0. Para un rótulo sin valor use LABEL_IF.",
-    doc=Doc([_cuotas([_HEADER, _ZERO_DETAIL])]), focus=frozenset({"SHOW_IF_NONZERO"}),
-    callouts=[Callout("{{COLUMN:CUOTAS.ALUMNO", "Sin la directiva, la mora en 0.00 también se imprime.",
-                      nth=(3,), variants=(0,), word=False),
-              Callout("{{COLUMN:CUOTAS.ALUMNO", "Con SHOW_IF_NONZERO, la fila con monto 0 no se imprime.",
-                      variants=(1,))],
-    data={"CUOTAS": _LUCIA},
-    variants=[Variant("Sin SHOW_IF_NONZERO", Doc([_cuotas([_HEADER, _DETAIL])])), Variant("Con SHOW_IF_NONZERO")],
+    doc=Doc([_atrasos(detail="{{SHOW_IF_NONZERO:ATRASOS.PENDIENTE}}")]), focus=frozenset({"SHOW_IF_NONZERO"}),
+    callouts=[Callout("{{COLUMN:ATRASOS.NRO", "Sin la directiva, junio (regularizado: pendiente 0.00) también se "
+                                              "imprime.", nth=(1,), variants=(0,), word=False),
+              Callout("{{COLUMN:ATRASOS.NRO", "Con SHOW_IF_NONZERO, junio no se imprime: la lista empieza en julio.",
+                      nth=(1,), variants=(1,))],
+    data={"ATRASOS": _ATRASOS[5:9]},
+    variants=[Variant("Sin SHOW_IF_NONZERO", Doc([_atrasos()])), Variant("Con SHOW_IF_NONZERO")],
 ))
 
+_HIDE_DETAIL = "{{SHOW_IF_NONZERO:ATRASOS.PENDIENTE}}"
 _add(Example(
     kind="HIDE_EMPTY", title="HIDE_EMPTY · ocultar grupos vacíos",
     description="En la fila GROUP: el grupo no se imprime si, por SHOW_IF_NONZERO, no le queda ninguna fila "
                 "visible. Tampoco su cierre.",
     use="Junto con SHOW_IF_NONZERO en el detalle, para que no queden títulos de grupo sin filas debajo.",
     mistake="Ponerlo en la fila de detalle: va en la fila GROUP del grupo que debe ocultarse.",
-    doc=Doc([_cuotas([_HEADER, ["{{GROUP:CUOTAS.CARRERA}}{{HIDE_EMPTY}}Carrera: {{FIELD:CUOTAS.CARRERA}}", "", "", ""],
-                      _ZERO_DETAIL, _SUBTOTAL], bold=frozenset({1, 3}))]),
+    doc=Doc([_atrasos(group="{{GROUP:ATRASOS.ANIO}}{{HIDE_EMPTY}}", detail=_HIDE_DETAIL,
+                      close="{{GROUP_END_NO_BREAK:ATRASOS.ANIO}}")]),
     focus=frozenset({"HIDE_EMPTY"}),
-    callouts=[Callout("Carrera:", "Sin HIDE_EMPTY: Arte y Diseño, toda becada, queda con su título y un subtotal "
-                                  "en 0.00.", _GROUP, nth=(2,), variants=(0,), word=False),
-              Callout("Carrera:", "Con HIDE_EMPTY: Arte y Diseño no se imprime; después de Administración sigue "
-                                  "Ingeniería Civil.", _GROUP, nth=(2,), variants=(1,))],
-    data={"CUOTAS": _BECAS},
-    variants=[Variant("Sin HIDE_EMPTY", Doc([_cuotas([_HEADER, ["{{GROUP:CUOTAS.CARRERA}}Carrera: "
-                                                                "{{FIELD:CUOTAS.CARRERA}}", "", "", ""],
-                                                      _ZERO_DETAIL, _SUBTOTAL], bold=frozenset({1, 3}))])),
+    callouts=[Callout("Año ", "Sin HIDE_EMPTY: 2024, ya regularizado, queda con su título y un pendiente de "
+                                     "0.00.", _GROUP, nth=(1,), variants=(0,), word=False),
+              Callout("Año ", "Con HIDE_EMPTY: 2024 no se imprime; la notificación empieza en 2025.",
+                      _GROUP, nth=(1,), variants=(1,))],
+    data={"ATRASOS": _ATRASOS[:9]},
+    variants=[Variant("Sin HIDE_EMPTY", Doc([_atrasos(group="{{GROUP:ATRASOS.ANIO}}", detail=_HIDE_DETAIL,
+                                                      close="{{GROUP_END_NO_BREAK:ATRASOS.ANIO}}")])),
               Variant("Con HIDE_EMPTY")],
 ))
 
 _add(Example(
     kind="SHOW_IF_PARAM", title="SHOW_IF_PARAM · fila según un parámetro",
     description="La fila de una tabla fija se imprime solo si el parámetro del reporte tiene el valor indicado.",
-    use="Para filas que aplican solo a un periodo o tipo de reporte: cierre anual, versión para auditoría.",
+    use="Para filas que se piden al emitir el reporte: el recargo proyectado, una versión para auditoría.",
     mistake="Ponerlo en una tabla de datos: solo va en tablas fijas, sin COLUMN. Una sola condición por fila.",
-    doc=Doc([Para("Movimientos del mes {{FIELD:P_MES}}", bold=True),
-             Table([["Cuotas del mes", "1,280.00"], ["Pagos del mes", "1,280.00"],
-                    ["{{SHOW_IF_PARAM:P_MES='12'}}Cierre anual: saldo a trasladar", "0.00"]],
-                   [100.0, 30.0], right=frozenset({1}), bold=frozenset({2}))]),
+    doc=Doc(_resumen(["{{SHOW_IF_PARAM:P_CON_MORA='S'}}Recargo por mora proyectado",
+                      _money("RESUMEN.MORA_PROYECTADA", "FIELD")])),
     focus=frozenset({"SHOW_IF_PARAM"}),
-    callouts=[Callout("Cierre anual", "Con P_MES = 12 se imprime la fila del cierre anual.", variants=(0,)),
-              Callout("Pagos del mes", "Con P_MES = 06, la tabla termina en «Pagos del mes».", variants=(1,),
+    callouts=[Callout("Recargo por mora", "Con P_CON_MORA = S se imprime la fila del recargo.", variants=(0,)),
+              Callout("Saldo pendiente", "Con P_CON_MORA = N, el resumen termina en el saldo.", variants=(1,),
                       word=False)],
-    data={}, params={"P_MES": "12"},
-    variants=[Variant("Reporte de diciembre (P_MES = 12)"),
-              Variant("Reporte de junio (P_MES = 06)", params={"P_MES": "06"})],
+    data={"RESUMEN": [_RESUMEN]}, params={"P_CON_MORA": "S"},
+    variants=[Variant("Emitido con P_CON_MORA = S"), Variant("Emitido con P_CON_MORA = N", params={"P_CON_MORA": "N"})],
 ))
 
 # Tablas lado a lado -----------------------------------------------------------
-_PAY = Table([["Pagos realizados", ""], ["{{COLUMN:PAGOS.DETALLE}}", "{{COLUMN:PAGOS.MONTO|999,990.00}}"]],
-             [40.0, 22.0], spans={0: [2]}, heads=frozenset({0}), right=frozenset({1}))
-_DUE = Table([["Cuotas pendientes", ""], ["{{COLUMN:PENDIENTES.DETALLE}}", "{{COLUMN:PENDIENTES.MONTO|999,990.00}}"]],
-             [40.0, 22.0], spans={0: [2]}, heads=frozenset({0}), right=frozenset({1}))
-_NOTE = Table([["Pague en el banco o en caja hasta la fecha de vencimiento."]], [62.0])
-_SIDE_DOC = Doc([Para("{{COLUMNS:62,62|6}}"), Para("{{TABLE:A|1}}"), _PAY, Para("{{TABLE:B|2}}"), _DUE,
+_PAY = _table([["DÓNDE PAGAR"], ["Caja de la sede: lunes a viernes, de 8:00 a 18:00."],
+               ["Transferencia a la cuenta recaudadora 000-1234567-0-89."]], [62.0], right=frozenset())
+_BEFORE = _table([["ANTES DE PAGAR"], ["Indique su código de alumno como referencia."],
+                  ["Las cuotas vencen el día 15 de cada mes."],
+                  ["Desde el día 16 se aplica el recargo por mora."]], [62.0], right=frozenset())
+_NOTE = _table([["Conserve sus comprobantes hasta el final del programa."]], [62.0], heads=frozenset(),
+               right=frozenset())
+_SIDE_DOC = Doc([Para("{{COLUMNS:62,62|6}}"), Para("{{TABLE:A|1}}"), _PAY, Para("{{TABLE:B|2}}"), _BEFORE,
                  Para("{{TABLE:C|1}}{{AFTER:B}}"), _NOTE, Para("{{COLUMNS_END}}"), Para(""),
-                 Para("Saldo pendiente: S/ 3,840.00", bold=True)])
+                 Para("Declaro haber recibido este estado de cuenta y estar conforme con los importes.")])
 
 
 def _side_example(kind: str, title: str, description: str, use: str, mistake: str,
                   callouts: list[Callout]) -> None:
     _add(Example(kind=kind, title=title, description=description, use=use, mistake=mistake, doc=_SIDE_DOC,
-                 focus=frozenset({kind}), callouts=callouts, data={"PAGOS": _PAGOS, "PENDIENTES": _PENDIENTES}))
+                 focus=frozenset({kind}), callouts=callouts, data={}))
 
 
 _side_example("COLUMNS", "COLUMNS · abre tablas lado a lado",
               "Abre una zona de tablas lado a lado: indica el ancho de cada columna (mm) y la separación entre ellas.",
               "En un párrafo propio antes de las tablas: {{COLUMNS:62,62|6}} son dos columnas de 62 mm separadas 6 mm.",
               "Anchos que no entran: columnas y separaciones deben caber en el ancho del cuerpo.",
-              [Callout("Pagos realizados", "Columna 1: 62 mm."),
-               Callout("Cuotas pendientes", "Columna 2: 62 mm, a 6 mm de la primera.")])
+              [Callout("DÓNDE PAGAR", "Columna 1: 62 mm."),
+               Callout("ANTES DE PAGAR", "Columna 2: 62 mm, a 6 mm de la primera.")])
 _side_example("TABLE", "TABLE · nombre y columna de una tabla",
               "Nombra la tabla siguiente y elige en qué columna de la zona va. Las tablas de una misma columna se "
               "apilan.",
               "En un párrafo justo antes de cada tabla de la zona: {{TABLE:A|1}} es la tabla A en la columna 1.",
               "Repetir el nombre de una tabla en la misma zona: cada nombre identifica una sola tabla.",
-              [Callout("Pagos realizados", "TABLE:A|1: la tabla A, en la columna 1."),
-               Callout("Cuotas pendientes", "TABLE:B|2: la tabla B, en la columna 2.")])
+              [Callout("DÓNDE PAGAR", "TABLE:A|1: la tabla A, en la columna 1."),
+               Callout("ANTES DE PAGAR", "TABLE:B|2: la tabla B, en la columna 2.")])
 _side_example("AFTER", "AFTER · esperar el final de otra tabla",
               "La tabla empieza recién cuando termina otra tabla vecina, aunque esté en otra columna. Sirve para "
               "alinear lo que sigue con la tabla más larga.",
               "Junto al TABLE de la tabla que espera: {{TABLE:C|1}}{{AFTER:B}}.",
               "Encadenar tablas en círculo (A espera a B y B a A): el compilador lo informa.",
-              [Callout("Cuotas pendientes", "La tabla B, de 3 filas, termina más abajo que la A."),
-               Callout("Pague en el banco", "La nota C, en la columna 1, espera el final de B.")])
+              [Callout("ANTES DE PAGAR", "La tabla B, de 4 filas, termina más abajo que la A."),
+               Callout("Conserve sus comprobantes", "La nota C, en la columna 1, espera el final de B.")])
 _side_example("COLUMNS_END", "COLUMNS_END · cierra las tablas lado a lado",
               "Cierra la zona de tablas lado a lado. Lo que sigue continúa a todo el ancho, debajo de la tabla más "
               "larga de la zona.",
               "En un párrafo propio, después de la última tabla de la zona.",
               "Olvidarlo: el resto del documento quedaría dentro de la última columna.",
-              [Callout("Saldo pendiente", "Después de COLUMNS_END, el texto vuelve al ancho completo.")])
+              [Callout("Declaro haber recibido", "Después de COLUMNS_END, el texto vuelve al ancho completo.")])
 
 
 def kinds() -> list[str]:
@@ -726,7 +771,7 @@ def _build_docx(doc: Doc, path: Path) -> None:
     document = Document()
     normal = document.styles["Normal"]
     normal.font.name = "Arial"
-    normal.font.size = Pt(9)
+    normal.font.size = Pt(8)
     normal.paragraph_format.space_after = Pt(0)
     normal.paragraph_format.space_before = Pt(0)
     normal.paragraph_format.line_spacing = 1.0
@@ -909,12 +954,22 @@ def _crops(example: Example, engine: _ExampleEngine) -> list[_Crop]:
     left, _top, right, _bottom = _box(body)
     view = example.view
     if view in {"split", "split_limit"} and len({line[0] for line in body}) > 1:
-        first = [line for line in body if line[0] == 0][-_SHOWN:]
+        page_one = [line for line in body if line[0] == 0]
+        first = page_one[-_SHOWN:]
+        # Si una llamada señala una fila poco antes del corte (los títulos de una tabla corta), se incluye.
+        marked = [index for index, line in enumerate(page_one)
+                  if any(band[0] == 0 and band[1] == "body" and abs(band[4] - line[3]) < 0.01 for band in engine.bands)]
+        if marked and len(page_one) - marked[0] <= _SHOWN + 2:
+            first = page_one[marked[0]:]
         second = [line for line in body if line[0] == 1][:_SHOWN + 1]
         one, two = _box(first), _box(second)
+        # La hoja 2 se muestra al menos hasta el final de lo que señalan las llamadas (un bloque KEEP entero).
+        low = max([two[3]] + [band[4] + band[6] for band in engine.bands if band[0] == 1 and band[1] == "body"])
+        last = [line for line in body if line[0] == 1][-1]
         limit = engine.limit if view == "split_limit" else None
         return [_crop(0, "Final de la hoja 1", (left, one[1], right, one[3]), "cut-top", limit),
-                _crop(1, "Inicio de la hoja 2", (left, two[1], right, two[3]), "cut-bottom")]
+                _crop(1, "Inicio de la hoja 2", (left, two[1], right, low),
+                      "" if low >= last[3] + last[5] - 0.01 else "cut-bottom")]
     if view == "header":
         mine = [line for line in engine.lines if line[0] == 0 and line[1] == "header"]
         crop = _crop(0, "Encabezado de la hoja", _box(mine))
@@ -973,7 +1028,7 @@ def _render_variant(example: Example, index: int, variant: Variant) -> str:
                    if not callout.variants or index in callout.variants])
     page = {"w": 160.0, "h": example.page, "ml": 15.0, "mr": 15.0, "mt": 6.0, "mb": 6.0, "hd": 4.0, "fd": 4.0}
     params = dict(example.params, **(variant.params or {}))
-    definition = {"layout": dict(layout, page=page), "constants": {}, "report": {"title": example.title_text},
+    definition = {"layout": dict(layout, page=page), "constants": example.constants, "report": {"title": example.title_text},
                   "parameters": [{"name": name, "default": value} for name, value in params.items()]}
     engine = _ExampleEngine(definition, variant.data if variant.data is not None else example.data)
     result = engine.render()
@@ -1028,7 +1083,7 @@ def _word_text(text: str, focus: frozenset[str]) -> str:
             out.append(f'<span class="tok">{_breakable(token)}</span>')
         position = match.end()
     out.append(html.escape(text[position:]))
-    return "".join(out)
+    return "".join(out).replace("\n", "<br>")
 
 
 def _gutter(text: str, callouts: list[Callout], shown: set[int]) -> tuple[str, str]:
@@ -1069,7 +1124,9 @@ def _word_blocks(blocks: list[Block], example: Example, shown: set[int]) -> str:
                 column += span
             gutter, marked = _gutter("".join(texts), example.callouts, shown)
             rows.append(f"<tr{marked}>{gutter}{''.join(cells)}</tr>")
-        cols = "".join(f'<col style="width:{width}mm">' for width in [_MARGIN - 1, *block.widths])
+        # El ancho de cada columna sale de su contenido (los marcadores son más largos que los datos);
+        # solo la columna de las llamadas es fija.
+        cols = f'<col style="width:{_MARGIN - 1}mm">' + "<col>" * len(block.widths)
         out.append(f'<table class="word{"" if block.borders else " plain"}" '
                    f'style="width:{_MARGIN - 1 + sum(block.widths):.1f}mm"><colgroup>{cols}</colgroup>'
                    f'{"".join(rows)}</table>')
@@ -1125,7 +1182,7 @@ _STAGE = """<style>
   .zone > span { position: absolute; right: 0; bottom: -2.1mm; padding: 0 1.2mm; font: 600 6.5pt "Segoe UI", sans-serif;
                  color: #2b579a; background: #e6eef9; border-radius: 2px; }
   .zone.foot > span { bottom: auto; top: -2.1mm; }
-  table.word { border-collapse: collapse; table-layout: fixed; font: 9pt Arial, sans-serif; color: #000; }
+  table.word { border-collapse: collapse; table-layout: auto; font: 8pt Arial, sans-serif; color: #000; }
   table.word td { border: 1px solid #b9c0ca; padding: .6mm 1.5mm; vertical-align: top; overflow-wrap: break-word; }
   table.word.plain td, table.word.para td { border-color: transparent; }
   table.word.para td { padding: .3mm 0; }
@@ -1136,7 +1193,7 @@ _STAGE = """<style>
   table.word td.nowrap { white-space: nowrap; overflow: hidden; }
   table.word tr.marked td:not(.gut) { background-image: linear-gradient(color-mix(in srgb, var(--c) 12%, transparent),
                                                                           color-mix(in srgb, var(--c) 12%, transparent)); }
-  .tok { font: 6.8pt/1.25 Consolas, "Cascadia Mono", monospace; color: #9aa1aa; font-weight: normal; }
+  .tok { font: 6.4pt/1.3 Consolas, "Cascadia Mono", monospace; color: #9aa1aa; font-weight: normal; }
   .tok.focus { color: #12305c; background: #d6e3f7; border-radius: 2px; padding: 0 1px; font-weight: 600; }
   .tok.focus.group { color: #3d3100; background: #ffe45c; }
   /* El PDF */
