@@ -4,7 +4,7 @@
 -- bloque a la vez: SQL Commands ejecuta todo el cuadro como una sola sentencia, así que pegue (o
 -- seleccione antes de Run) solo un BEGIN ... END; o un SELECT. Si el cuadro tiene dos, Oracle
 -- responde PLS-00103 «Encountered the symbol "SELECT"» y no ejecuta nada.
--- Usa rpt_ref y rpt_ref_run de comparar_pdf.sql (secciones 1 a 3): si ya no existen, créelos
+-- Usa rpt_ref y rpt_ref_run de comparar_pdf.sql (secciones 1 a 3 y función rpt_ref_sample): si ya no existen, créelos
 -- primero desde ese archivo.
 --
 -- Orden:
@@ -16,27 +16,11 @@
 --      prueba que se abre en el navegador con RPT_VISOR.
 
 -- ---------------------------------------------------------------- 1. PDF "img_antes"
--- Mismos reportes y parámetros que comparar_pdf.sql. Corre en segundo plano (FCR208_ANUAL tarda
--- unos 4 minutos).
 BEGIN
-    DBMS_SCHEDULER.CREATE_JOB(
-        job_name   => 'RPT_IMG_ANTES',
-        job_type   => 'PLSQL_BLOCK',
-        job_action => q'[BEGIN
-            rpt_ref_run('FCR200_A', 'img_antes', 'rpt_fcr200_a.build');
-            rpt_ref_run('FCR106',   'img_antes', 'rpt_fcr106.build');
-            rpt_ref_run('FCR108_B', 'img_antes',
-                        q'~rpt_fcr108_b.build(p_ano => '2025', p_compro1 => '25558089', p_compro2 => '25570156', p_fondo => '5', p_mes => '05', p_tip_comp1 => 'B')~');
-            rpt_ref_run('FCR119_A', 'img_antes', 'rpt_fcr119_a.build');
-            rpt_ref_run('FCR107_A', 'img_antes', 'rpt_fcr107_a.build(p_numero1 => 1, p_numero2 => 2, p_numero3 => 3)');
-            rpt_ref_run('FCR207_A_ANUAL', 'img_antes',
-                        q'~rpt_fcr207_a_anual.build(p_ano => '2024', p_tipo1 => 3, p_tipo2 => 7, p_tipo3 => 1)~');
-            rpt_ref_run('FCR208_ANUAL', 'img_antes', q'~rpt_fcr208_anual.build(p_ano => '2024')~');
-        END;]',
-        enabled    => TRUE);
+    rpt_ref_run('SINTETICO', 'img_antes', 'rpt_ref_sample()');
 END;
+/
 
--- Avance (repetir hasta que las 7 filas tengan "segundos" o "error"):
 SELECT id, reporte, etiqueta, segundos, bytes, error FROM rpt_ref WHERE etiqueta LIKE 'img%' ORDER BY id;
 
 -- ---------------------------------------------------------------- 2. instalar RPT_PDF
@@ -50,22 +34,9 @@ SELECT object_name, object_type, status FROM user_objects WHERE status <> 'VALID
 
 -- ---------------------------------------------------------------- 3. PDF "img_despues"
 BEGIN
-    DBMS_SCHEDULER.CREATE_JOB(
-        job_name   => 'RPT_IMG_DESPUES',
-        job_type   => 'PLSQL_BLOCK',
-        job_action => q'[BEGIN
-            rpt_ref_run('FCR200_A', 'img_despues', 'rpt_fcr200_a.build');
-            rpt_ref_run('FCR106',   'img_despues', 'rpt_fcr106.build');
-            rpt_ref_run('FCR108_B', 'img_despues',
-                        q'~rpt_fcr108_b.build(p_ano => '2025', p_compro1 => '25558089', p_compro2 => '25570156', p_fondo => '5', p_mes => '05', p_tip_comp1 => 'B')~');
-            rpt_ref_run('FCR119_A', 'img_despues', 'rpt_fcr119_a.build');
-            rpt_ref_run('FCR107_A', 'img_despues', 'rpt_fcr107_a.build(p_numero1 => 1, p_numero2 => 2, p_numero3 => 3)');
-            rpt_ref_run('FCR207_A_ANUAL', 'img_despues',
-                        q'~rpt_fcr207_a_anual.build(p_ano => '2024', p_tipo1 => 3, p_tipo2 => 7, p_tipo3 => 1)~');
-            rpt_ref_run('FCR208_ANUAL', 'img_despues', q'~rpt_fcr208_anual.build(p_ano => '2024')~');
-        END;]',
-        enabled    => TRUE);
+    rpt_ref_run('SINTETICO', 'img_despues', 'rpt_ref_sample()');
 END;
+/
 
 -- ---------------------------------------------------------------- 4. comparación
 -- Esperado: IDENTICO en los 7. Los que imprimen la fecha y hora de generación ({{GENERATED_AT}})

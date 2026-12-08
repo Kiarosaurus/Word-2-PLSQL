@@ -350,7 +350,7 @@ class ReportsConvertTests(unittest.TestCase):
                          {"q": "Q_CUOTAS", "s": "NRO_CUOTA", "f": "sum", "rq": None})
 
     def test_report_summary_of_group_summary_is_not_multiplied_by_row_count(self) -> None:
-        # FCR119: CS_SALDO (reset report) = sum(CS_saldo2D), y CS_saldo2D = sum(SALDO8)
+        # CS_SALDO (reset report) = sum(CS_saldo2D), y CS_saldo2D = sum(SALDO8)
         # con reset en el grupo demo2. Reports suma una vez por instancia de demo2.
         query = "Q_CUOTAS"
         order = self.model.group_order.setdefault(query, [])
@@ -448,7 +448,7 @@ end;"""
         self.assertNotIn("SRW", result.unit.body.upper())
 
     def test_comment_after_final_end_keeps_the_semicolon_before_it(self) -> None:
-        # FCR200_A: código viejo comentado después del END; antes salía «*/;» (PLS-00103).
+        # código viejo comentado después del END; antes salía «*/;» (PLS-00103).
         for tail, expected in (("end;\n/*\nbegin\n  RETURN(:P_COD);\nend;\n*/", "end;\n/*"),
                                ("end\n/* viejo */", "end;\n/* viejo */"),
                                ("end\n-- viejo", "end;\n-- viejo")):
@@ -746,7 +746,7 @@ class LayoutEngineStaticTests(unittest.TestCase):
     def test_scalar_row_formulas_load_their_row_before_measurement_and_drawing(self) -> None:
         body = (Path(__file__).resolve().parents[1] / "sql/modo_layout/rpt_layout.pkb").read_text(encoding="utf-8")
         resolver = body[body.index("FUNCTION resolve("):body.index("END resolve;")]
-        # FIELD y LABEL cargan las fórmulas de fila, pero no las globales ni los totales.
+        # FIELD y LABEL_IF cargan las fórmulas de fila, pero no las globales ni los totales.
         self.assertEqual(resolver.count("OR is_row_formula("), 2)
         classification = body[body.index("FUNCTION is_row_formula("):body.index("END is_row_formula;")]
         self.assertIn("get_string('q') = p_query", classification)
@@ -777,7 +777,7 @@ class LayoutEngineStaticTests(unittest.TestCase):
         self.assertLess(replay.index("IF l_play.w = p_w AND l_play.clip = NVL(p_clip, FALSE) THEN"),
                         replay.index("finish_line;"))
         self.assertLess(replay.index("finish_line;"), replay.index("resolve("))
-        self.assertEqual(para.count("keep_play(TRUE);"), 2)          # SHOW_IF del párrafo y marcadores vacíos
+        self.assertEqual(para.count("keep_play(TRUE);"), 2)          # SHOW_IF_NONZERO del párrafo y marcadores vacíos
         self.assertLess(para.index("NOT para_shown(g_paras(p_para).si)"), para.index("IF NOT l_visible AND l_markers"))
         self.assertEqual(para.count("keep_play(FALSE);"), 1)
         clear = body[body.index("PROCEDURE clear_layout IS"):body.index("END clear_layout;")]
@@ -876,16 +876,16 @@ class LayoutEngineStaticTests(unittest.TestCase):
         # «Valor si es nulo» al leer filas y al imprimir.
         self.assertIn("null_default(UPPER(p_desc(i).col_name)", body)
         resolver = body[body.index("FUNCTION resolve("):body.index("END resolve;")]
-        self.assertEqual(resolver.count("null_default("), 5)        # FIELD, LABEL, COLUMN, SUM y AVG
-        # LABEL ve el «Valor si es nulo» como FIELD: el rótulo sale si el campo imprime algo.
-        label = resolver[resolver.index("ELSIF l_token LIKE 'LABEL:%' THEN"):resolver.index("ELSIF l_token LIKE 'COLUMN:%'")]
+        self.assertEqual(resolver.count("null_default("), 5)        # FIELD, LABEL_IF, COLUMN, SUM y AVG
+        # LABEL_IF ve el «Valor si es nulo» como FIELD: el rótulo sale si el campo imprime algo.
+        label = resolver[resolver.index("ELSIF SUBSTR(l_token, 1, 9) = 'LABEL_IF:' THEN"):resolver.index("ELSIF l_token LIKE 'COLUMN:%'")]
         self.assertIn("null_default(SUBSTR(l_name, l_dot + 1)", label)
         # {{AVG:}} / {{COUNT:}}: el conteo de no nulos viaja junto a la suma (tabla, grupos y cierres).
         self.assertIn("ELSIF l_token LIKE 'AVG:%' OR l_token LIKE 'COUNT:%' THEN", resolver)
         self.assertIn("add_total(l_key || c_cnt, CASE WHEN value_is_null(g_row(l_key)) THEN 0 ELSE 1 END);", body)
         # GROUP_END_NO_BREAK no salta de página; con grupos ocultos, sus cierres tampoco se imprimen.
-        self.assertIn("IF l_gfooter IS NOT NULL AND NOT g_footers(l_gfooter).nb AND r > 1 AND", body)
-        # {{SHOW_IF}} de grupo (alguna suma <> 0) y {{HIDE_EMPTY}} por fila de grupo ('hx').
+        self.assertIn("IF NOT g_footers(l_gfooter_def).nb AND", body)
+        # {{SHOW_IF_NONZERO}} de grupo (alguna suma <> 0) y {{HIDE_EMPTY}} por fila de grupo ('hx').
         self.assertIn("IF l_gt_rule.has('ss') THEN", body)
         self.assertIn("IF NOT (l_vg OR g_trows(l_row).hx) OR l_vcounts.EXISTS(l_j || CHR(2) || l_gkey) THEN", body)
         self.assertIn("IF g_tables(p_table).vg OR g_tables(p_table).vh THEN", body)

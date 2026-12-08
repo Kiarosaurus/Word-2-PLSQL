@@ -55,12 +55,11 @@ def diagnostics_markdown() -> str:
 GROUP_ROWS = (
     ("Una fila que se imprime al cambiar el grupo", "{{GROUP:Q.C}}"),
     ("… y que se repita si el grupo sigue en otra hoja", "{{GROUP_REPEAT:Q.C}}"),
-    ("Una fila que sale al comenzar el grupo, sin repetirse nunca", "{{GROUP_HEADER:Q.C}}"),
     ("Títulos de la tabla solo al inicio", "{{TABLE_HEADER:Q}}"),
-    ("Títulos de la tabla en cada hoja", "{{PAGE_HEADER:Q}} o {{TABLE_HEADER_REPEAT:Q}}"),
+    ("Títulos de la tabla en cada hoja", "{{TABLE_HEADER_REPEAT:Q}}"),
     ("Cerrar el grupo y seguir en la misma hoja", "{{GROUP_END_NO_BREAK:Q.C}}"),
-    ("Cerrar el grupo y empezar el siguiente en una hoja nueva", "{{GROUP_END:Q.C}} o {{GROUP_END_BREAK:Q.C}}"),
-    ("Cerrar grupos anidados", "{{GROUP_END_N1:…}} (el más interno), {{GROUP_END_N2:…}}…"),
+    ("Cerrar el grupo y empezar el siguiente en una hoja nueva", "{{GROUP_END_BREAK:Q.C}}"),
+    ("Cerrar grupos anidados", "Una fila por nivel, del interno al externo"),
 )
 
 

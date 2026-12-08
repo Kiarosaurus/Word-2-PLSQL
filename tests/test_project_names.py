@@ -19,7 +19,7 @@ from corporate_report_compiler.project_names import (
 from corporate_report_compiler.workspace import folder_renames, import_docx
 
 ROOT = Path(__file__).resolve().parents[1]
-PLANTILLA = ROOT / "templates" / "estado_cuenta_layout.docx"
+PLANTILLA = ROOT / "templates" / "cuenta_academica_layout.docx"
 
 
 def declare_item(report: Path, item: str) -> None:
@@ -32,12 +32,12 @@ def declare_item(report: Path, item: str) -> None:
 
 class NamesTests(unittest.TestCase):
     def test_the_name_has_page_code_and_an_optional_description(self) -> None:
-        self.assertEqual(folder_name("PSR308Y", "39", "SITUACIÓN DE SALDOS DE PRÉSTAMOS GARANTIZADOS POR"),
-                         "P39 - PSR308Y - SITUACIÓN DE SALDOS DE PRÉSTAMOS GARANTIZADOS POR")
-        self.assertEqual(folder_name("PSR308Y", "39"), "P39 - PSR308Y")
-        self.assertEqual(folder_name("PSR308Y", "XX", "Saldos"), "PSR308Y - Saldos")    # sin página todavía
-        self.assertEqual(folder_name("PSR308Y", None, "  "), "PSR308Y")
-        self.assertEqual(folder_name("PSR308Y", "P40", ""), "P40 - PSR308Y")
+        self.assertEqual(folder_name("EJ_MATERIALES", "39", "CONTROL DE MATERIALES"),
+                         "P39 - EJ_MATERIALES - CONTROL DE MATERIALES")
+        self.assertEqual(folder_name("EJ_MATERIALES", "39"), "P39 - EJ_MATERIALES")
+        self.assertEqual(folder_name("EJ_MATERIALES", "XX", "Saldos"), "EJ_MATERIALES - Saldos")    # sin página todavía
+        self.assertEqual(folder_name("EJ_MATERIALES", None, "  "), "EJ_MATERIALES")
+        self.assertEqual(folder_name("EJ_MATERIALES", "P40", ""), "P40 - EJ_MATERIALES")
 
     def test_the_description_only_keeps_what_a_folder_name_allows(self) -> None:
         self.assertEqual(clean_description('Saldos: "A/B" <mes>?'), "Saldos A B mes")
@@ -45,14 +45,14 @@ class NamesTests(unittest.TestCase):
         self.assertLessEqual(len(clean_description("X" * 300)), 80)
 
     def test_parse_starts_from_the_known_code(self) -> None:
-        parsed = parse_folder("P39 - PSR308Y - SITUACIÓN DE SALDOS - 2026", "PSR308Y")
+        parsed = parse_folder("P39 - EJ_MATERIALES - SITUACIÓN DE SALDOS - 2026", "EJ_MATERIALES")
         self.assertEqual((parsed.page, parsed.description), ("39", "SITUACIÓN DE SALDOS - 2026"))
-        self.assertEqual(parse_folder("FCR106 - MOVIMIENTO MENSUAL", "FCR106").description, "MOVIMIENTO MENSUAL")
-        self.assertEqual(parse_folder("P66 - FCR106", "FCR106").page, "66")
+        self.assertEqual(parse_folder("EJ_INSUMOS - USO DE INSUMOS", "EJ_INSUMOS").description, "USO DE INSUMOS")
+        self.assertEqual(parse_folder("P66 - EJ_INSUMOS", "EJ_INSUMOS").page, "66")
         self.assertEqual(parse_folder("A - B - C", "A - B").description, "C")      # código con « - »
-        self.assertIsNone(parse_folder("FCR1060", "FCR106"))
-        self.assertIsNone(parse_folder("otra carpeta", "FCR106"))
-        self.assertIsNone(parse_folder("P39 - FCR1060", "FCR106"))
+        self.assertIsNone(parse_folder("EJ_INSUMOS0", "EJ_INSUMOS"))
+        self.assertIsNone(parse_folder("otra carpeta", "EJ_INSUMOS"))
+        self.assertIsNone(parse_folder("P39 - EJ_INSUMOS0", "EJ_INSUMOS"))
 
 
 class FolderTests(unittest.TestCase):
@@ -65,11 +65,11 @@ class FolderTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_find_folder_finds_the_report_with_or_without_page_and_description(self) -> None:
-        self.assertEqual(find_folder(self.root, "FCR106"), self.root / "FCR106")      # todavía no existe
-        (self.root / "FCR1060").mkdir()
-        (self.root / "P66 - FCR106 - MOVIMIENTO MENSUAL").mkdir()
-        self.assertEqual(find_folder(self.root, "FCR106"), self.root / "P66 - FCR106 - MOVIMIENTO MENSUAL")
-        self.assertEqual(find_folder(self.root, "fcr106").name, "P66 - FCR106 - MOVIMIENTO MENSUAL")
+        self.assertEqual(find_folder(self.root, "EJ_INSUMOS"), self.root / "EJ_INSUMOS")      # todavía no existe
+        (self.root / "EJ_INSUMOS0").mkdir()
+        (self.root / "P66 - EJ_INSUMOS - USO DE INSUMOS").mkdir()
+        self.assertEqual(find_folder(self.root, "EJ_INSUMOS"), self.root / "P66 - EJ_INSUMOS - USO DE INSUMOS")
+        self.assertEqual(find_folder(self.root, "ej_insumos").name, "P66 - EJ_INSUMOS - USO DE INSUMOS")
 
     def test_rename_refuses_a_name_in_use(self) -> None:
         first, second = self.root / "A", self.root / "B"
@@ -221,7 +221,7 @@ class ClosingTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name) / "proyectos"
-        shutil.copytree(ROOT / "proyectos" / "demo", self.root / "demo",
+        shutil.copytree(ROOT / "fixtures" / "academico", self.root / "demo",
                         ignore=shutil.ignore_patterns(".versiones", "*.bak"))
         self.bench = Workbench(self.root)
         self.word = WordStub()
@@ -229,7 +229,7 @@ class ClosingTests(unittest.TestCase):
         self.api = Api(self.bench)
         self.window = FakeWindow()
         self.api._attach(self.window)
-        self.api.open_project("demo/estado_cuenta")
+        self.api.open_project("demo/cuenta_academica")
 
     def tearDown(self) -> None:
         self.api._unwatch()
@@ -252,7 +252,7 @@ class ClosingTests(unittest.TestCase):
         self.assertTrue(self.api._closing())                          # abierto pero guardado: cierra
         self.word.unsaved = True
         self.assertFalse(self.api._closing())
-        self.assertEqual(self.closing_event(), {"type": "closing", "file": None, "word": "estado_cuenta.docx"})
+        self.assertEqual(self.closing_event(), {"type": "closing", "file": None, "word": "cuenta_academica.docx"})
         self.assertEqual(self.api.word_save(), {"saved": True})
         self.api.close_window()
         self.assertTrue(self.window.destroyed.wait(5))
@@ -263,7 +263,7 @@ class ClosingTests(unittest.TestCase):
         self.api.set_unsaved("q_alumno.sql")
         self.assertFalse(self.api._closing())
         self.assertEqual(self.closing_event()["file"], "q_alumno.sql")
-        self.assertEqual(self.closing_event()["word"], "estado_cuenta.docx")
+        self.assertEqual(self.closing_event()["word"], "cuenta_academica.docx")
 
     def test_rename_through_the_api_keeps_watching_the_new_folder(self) -> None:
         reopened = []
@@ -271,13 +271,13 @@ class ClosingTests(unittest.TestCase):
         result = self.api.rename_project("Estado de cuenta")
         self.assertTrue(result["renamed"], result)
         self.assertTrue(result["details"]["id"].startswith("demo/"))
-        self.assertIn("estado_cuenta - Estado de cuenta", result["details"]["id"])
+        self.assertIn("cuenta_academica - Estado de cuenta", result["details"]["id"])
         self.assertIsNotNone(self.api._watcher)
         self.assertEqual(reopened, [])                                # el Word no estaba abierto
         self.word.open = True
         again = self.api.rename_project("", True, False)
         self.assertTrue(again["reopen"])
-        self.assertEqual(reopened, ["estado_cuenta.docx"])
+        self.assertEqual(reopened, ["cuenta_academica.docx"])
 
 
 if __name__ == "__main__":

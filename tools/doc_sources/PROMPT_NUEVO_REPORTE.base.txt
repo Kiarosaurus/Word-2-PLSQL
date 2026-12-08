@@ -49,7 +49,7 @@ Marcadores de datos (imprimen un valor; SIEMPRE con nombre):
 - {{FIELD:P_NOMBRE}} -> imprime el valor de un filtro tal como lo eligió el usuario ("Del : {{FIELD:P_FECHA_INI}}").
 - {{COLUMN:CONSULTA.COLUMNA}} -> en cada celda de la fila que se repite de una tabla de datos. Todas las COLUMN de una tabla son de la MISMA consulta.
 - {{SUM:CONSULTA.COLUMNA}}, {{AVG:CONSULTA.COLUMNA}}, {{COUNT:CONSULTA.COLUMNA}} -> suma, promedio y cantidad de valores. Solo en las filas de títulos, de grupo, de totales o de cierre de su tabla de datos; nunca en la fila que se repite.
-- {{LABEL:CONSULTA.COLUMNA|Texto:}} -> rótulo que solo se imprime si el dato tiene valor, por ejemplo {{LABEL:CABECERA.OBSERVACION|Observación:}} {{FIELD:CABECERA.OBSERVACION}}. El texto después de | es obligatorio.
+- {{LABEL_IF:CONSULTA.COLUMNA|Texto:}} -> rótulo que solo se imprime si el dato tiene valor, por ejemplo {{LABEL_IF:CABECERA.OBSERVACION|Observación:}} {{FIELD:CABECERA.OBSERVACION}}. El texto después de | es obligatorio.
 - Formato después de |, solo en FIELD, COLUMN, SUM, AVG, COUNT y GENERATED_AT. Escríbelo SIEMPRE en fechas e importes: {{COLUMN:MOVIMIENTOS.FECHA|DD/MM/YYYY}}, {{SUM:MOVIMIENTOS.IMPORTE|999,999,990.00}}, {{COLUMN:MOVIMIENTOS.CANTIDAD|999,990}}. Hasta 60 caracteres, sin llaves ni otra |.
 - CONSULTA y COLUMNA son los nombres de la sección 2: CONSULTA es el nombre de la consulta y COLUMNA es un alias de su SELECT, exactamente igual (mayúsculas, sin tildes). Cada nombre empieza con letra y sigue con letras ASCII, dígitos o guion bajo; máximo 30 caracteres.
 - Todos los marcadores van en el MISMO color y formato que el texto de su celda (normalmente negro): en este reporte no hay colores de confianza, porque los nombres los acordamos en el paso B. En el script usa la confianza "definido".
@@ -103,7 +103,7 @@ d) Cabecera (datos que aparecen una sola vez): tabla de maquetación tipo cuadr�
 e) Cada bloque que se repite: una tabla de datos con su banda de título gris (celda combinada), la fila de títulos de columna en recuadros, la fila de {{COLUMN:...}} y, si hay totales, la fila de totales con {{SUM:...}} en celdas grises con recuadro. Use la función tabla_datos() del script.
 f) Recuadros de resumen (saldos, totales de otros orígenes): tabla de maquetación con borde exterior, filas etiqueta | {{FIELD:...}}.
 g) Pie de Word: "Generado por {{APP_USER}}" a la izquierda y "{{PAGE}} DE {{PAGES}}" a la derecha, con una línea superior.
-h) Firmas, si las hay: al pie de la última hoja con {{REPORT_BOTTOM}}; por cada grupo, con GROUP_END y {{GROUP_BOTTOM:...}} (sección 4).
+h) Firmas, si las hay: al pie de la última hoja con {{REPORT_BOTTOM}}; por cada grupo, con GROUP_END_BREAK y {{GROUP_BOTTOM:...}} (sección 4).
 i) Alineación: celdas centradas verticalmente; importes y cantidades a la derecha; fechas, códigos y números de documento al centro; textos y etiquetas a la izquierda; títulos de columna centrados.
 j) No agregues datos, bloques ni totales que no te pedí. Si algo podría ser útil, propónlo en el paso B.
 

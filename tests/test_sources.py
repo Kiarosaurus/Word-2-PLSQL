@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tests.support import private_project, private_project_test
+from tests.support import private_project, private_project_test, private_report, private_word, private_xml
 
 from corporate_report_compiler.compiler import validate_project
 from corporate_report_compiler.sources import (common_source, db_link_problems, function_spans, project_functions, project_tables,
@@ -58,12 +58,12 @@ class TableSpansTests(unittest.TestCase):
             ("MES_ANTERIOR", "mes_anterior"), ("FECHA_TITULO", "Bdatos.fecha_titulo@DL_11G")])
 
     def test_outer_join_column_is_not_a_function_call(self) -> None:
-        # PFR201_3: «Origen de funciones» convirtió C.COD_ADM (+) en C.COD_ADM@DL_11G (+).
+        # «Origen de funciones» convirtió C.COD_ADM (+) en C.COD_ADM@DL_11G (+).
         code = "select 1 from t a, u c where a.k = c.k (+) and a.j = c.j(+) and pkg.f(a.x) > 0"
         self.assertEqual([span.text for span in function_spans(code, set())], ["pkg.f"])
 
     def test_srw_is_never_an_external_function(self) -> None:
-        # FCR200_A: «Administrar items» convertía SRW.DO_SQL en SRW.DO_SQL@DL_11G.
+        # «Administrar items» convertía SRW.DO_SQL en SRW.DO_SQL@DL_11G.
         code = "function F return char is begin SRW.REFERENCE(:mes); SRW.DO_SQL('select 1 into :x from t'); end;"
         self.assertEqual(function_spans(code, {"F"}), [])
         self.assertEqual([span.table for span in table_spans(code)], ["T"])
@@ -127,7 +127,7 @@ class ProjectSourcesTests(unittest.TestCase):
         missing = [item for item in partial.diagnostics.items if item.code == "LAYOUT-DBLINK-001"]
         self.assertEqual({item.message.split()[2] for item in missing}, {"PRUEBAP_ALUMNO"})
         self.assertIn("@DL_11G", missing[0].message)
-        self.assertIn("local_objects", missing[0].suggestion)
+        self.assertIn("origenes locales --agregar PRUEBAP_ALUMNO", missing[0].suggestion)
         self.declare_local(self.project, ["pruebap_alumno"])
         self.assertTrue(validate_project(self.project).valid)
 
@@ -236,10 +236,10 @@ class ProjectSourcesTests(unittest.TestCase):
 
     @private_project_test
     def test_query_function_source_reaches_compiler_and_restores_from_rdf(self) -> None:
-        original = private_project("PSR308W_1I")
-        copied = self.root / "PSR308W_1I"
+        original = private_project("filtros")
+        copied = self.root / "copia"
         shutil.copytree(original, copied)
-        project = copied / "generado" / "PSR308W_1I.report.json"
+        project = private_report(copied)
         query = copied / "generado" / "q_q_datos.sql"
         function = "SF_FSRYC_LIQUIDEZ_REM"
         before = re.sub(r"(?:[A-Za-z][A-Za-z0-9_$#]*\.)?SF_FSRYC_LIQUIDEZ_REM(?:@[A-Za-z0-9_$#.]+)?(?=\()",
@@ -336,10 +336,10 @@ class ProjectSourcesTests(unittest.TestCase):
 
     @private_project_test
     def test_validation_warns_if_override_loses_package_prefix(self) -> None:
-        original = private_project("PSR308Y")
-        copied = self.root / "PSR308Y"
+        original = private_project("formulas")
+        copied = self.root / "copia"
         shutil.copytree(original, copied)
-        project = copied / "generado" / "PSR308Y.report.json"
+        project = private_report(copied)
         override = copied / "generado" / "codigo_reports" / "cf_saldo_actualformula.sql"
         override.write_text(
             "function CF_saldo_actualFormula return Number is begin "
@@ -358,10 +358,10 @@ class ProjectSourcesTests(unittest.TestCase):
 
     @private_project_test
     def test_restore_refuses_ambiguous_call_counts_without_writing(self) -> None:
-        original = private_project("PSR308Y")
-        copied = self.root / "PSR308Y"
+        original = private_project("formulas")
+        copied = self.root / "copia"
         shutil.copytree(original, copied)
-        project = copied / "generado" / "PSR308Y.report.json"
+        project = private_report(copied)
         override = copied / "generado" / "codigo_reports" / "cf_saldo_actualformula.sql"
         code = ("function CF_saldo_actualFormula return Number is begin "
                 "return TITULAR(:cod_adm, :nro_che) + TITULAR(:cod_adm, :nro_che); end;")
@@ -372,10 +372,10 @@ class ProjectSourcesTests(unittest.TestCase):
 
     @private_project_test
     def test_restore_recovers_original_schema_without_replacing_formula_body(self) -> None:
-        original = private_project("RPC004")
-        copied = self.root / "RPC004"
+        original = private_project("funciones")
+        copied = self.root / "copia"
         shutil.copytree(original, copied)
-        project = copied / "generado" / "RPC004.report.json"
+        project = private_report(copied)
         override = copied / "generado" / "codigo_reports" / "cf_gradoformula.sql"
         override.parent.mkdir(exist_ok=True)
         override.write_text(

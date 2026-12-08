@@ -25,12 +25,31 @@ from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
 
 
-def private_project(code: str) -> Path:
-    """La carpeta local del reporte ``code`` («P39 - PSR308Y - …», «PSR308Y - …» o «PSR308Y»)."""
+def private_file(role: str) -> Path:
+    """Obtiene una entrada opcional asignada al caso de prueba por el operador."""
 
-    from corporate_report_compiler.project_names import find_folder
+    value = os.environ.get(f"PRINT_TEST_{role.upper()}")
+    if not value or not (path := Path(value).expanduser()).exists():
+        raise unittest.SkipTest(f"Configure PRINT_TEST_{role.upper()} con el archivo o carpeta de prueba.")
+    return path.resolve()
 
-    return find_folder(Path(__file__).resolve().parents[1] / "proyectos", code)
+
+def private_project(role: str) -> Path:
+    return private_file(role)
+
+
+def private_report(folder: Path) -> Path:
+    return next((folder / "generado").glob("*.report.json"))
+
+
+def private_word(folder: Path) -> Path:
+    raw = json.loads(private_report(folder).read_text(encoding="utf-8-sig"))
+    return (folder / "generado" / raw["template"]).resolve()
+
+
+def private_xml(folder: Path) -> Path:
+    raw = json.loads(private_report(folder).read_text(encoding="utf-8-sig"))
+    return (folder / "generado" / raw["reports_model"]).resolve()
 
 
 private_project_test = unittest.skipUnless(

@@ -38,8 +38,8 @@ Desde la raíz del proyecto, en Windows 11, con Python 3.13.2 y python-docx 1.2.
 | compileall | sin errores |
 | --version | apex-report-compiler 1.0.0 |
 | Validación del ejemplo | 0 errores, 0 advertencias, sin escribir archivos |
-| Compilación del ejemplo, dos veces | los artefactos son idénticos byte a byte entre sí y con los versionados en proyectos/demo/estado_cuenta |
-| Generador de plantillas | reproduce templates/estado_cuenta_layout.docx byte a byte |
+| Compilación del ejemplo, dos veces | los artefactos son idénticos byte a byte entre sí y con los versionados en fixtures/academico/cuenta_academica |
+| Generador de plantillas | reproduce templates/cuenta_academica_layout.docx byte a byte |
 | ZIP de entrega | pruebas y compilación del ejemplo correctas desde una extracción limpia; SHA-256 en el archivo .sha256 adjunto |
 
 Pruebas nuevas:
@@ -104,7 +104,7 @@ Un fallo en los puntos 1 a 3 cambia el veredicto operativo a **NO-GO**.
 
 ## 8. Condiciones de empaquetado
 
-El ZIP incluye `src`, `tests`, `sql`, `templates`, `proyectos`, `deliverables`, `docs`, `tools`, la documentación Word, `README.docx`, `pyproject.toml`, `requirements.txt`, los lanzadores y el acceso directo. Excluye `build/`, `qa/`, `.venv/`, `__pycache__`, `.pyc`, `.egg-info` y las salidas compiladas locales.
+El ZIP incluye `src`, `tests`, `sql`, `templates`, `proyectos`, `deliverables`, `docs`, `tools`, la documentación Word, `README.md`, `pyproject.toml`, `requirements.txt`, los lanzadores y el acceso directo. Excluye `build/`, `qa/`, `.venv/`, `__pycache__`, `.pyc`, `.egg-info` y las salidas compiladas locales.
 
 ## 9. Ampliación de columnas laterales
 

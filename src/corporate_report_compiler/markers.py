@@ -32,9 +32,11 @@ from typing import Any
 IDENT = r"[A-Z][A-Z0-9_$#]{0,29}"
 # Cualquier {{...}} del texto.
 TOKEN_PATTERN = re.compile(r"\{\{(.*?)\}\}", re.DOTALL)
+GROUP_OPENERS = frozenset({"GROUP", "GROUP_REPEAT"})
+GROUP_CLOSERS = frozenset({"GROUP_END_BREAK", "GROUP_END_NO_BREAK"})
 
 # Comillas que Word pone al escribir (autocorrección) y su forma ASCII: dentro de un marcador
-# {{ROW_IF:MES=’12’}} vale lo mismo que {{ROW_IF:MES='12'}}.
+# {{SHOW_IF_PARAM:MES=’12’}} vale lo mismo que {{SHOW_IF_PARAM:MES='12'}}.
 QUOTES = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201a": "'", "\u2032": "'",
                         "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u2033": '"'})
 
@@ -68,7 +70,7 @@ class MarkerSpec:
     value: bool = False                  # dato que se imprime y necesita un nombre (marcador sin completar)
     row_directive: bool = False          # marca de fila de tabla de datos que no se imprime
     pair: str | None = None              # marca que cierra la región (KEEP -> KEEP_END)
-    hidden: bool = False                 # se acepta, pero la paleta no lo ofrece (sinónimos viejos)
+    hidden: bool = False                 # se acepta, pero la paleta no lo ofrece (uso interno)
 
     @property
     def validation_kind(self) -> str:
@@ -100,8 +102,6 @@ CATALOG: tuple[MarkerSpec, ...] = (
     MarkerSpec("FIELD", "valor", "Un valor aislado: parámetro, constante o primera fila de una consulta.",
                "{{FIELD:CONSULTA.COLUMNA}}", argument="name", mask="optional",
                reports_name=True, value=True),
-    MarkerSpec("LABEL", "valor", "Rótulo que solo aparece si la columna tiene valor.",
-               "{{LABEL:CONSULTA.COLUMNA|Observación:}}", argument="name", mask="required"),
     MarkerSpec("COLUMN", "valor", "Valor de cada registro: la fila que lo contiene se repite por registro.",
                "{{COLUMN:CONSULTA.COLUMNA}}", argument="qualified", mask="optional",
                zones=frozenset({"data-body", "data-group"}), reports_name=True, value=True),
@@ -114,59 +114,54 @@ CATALOG: tuple[MarkerSpec, ...] = (
     MarkerSpec("COUNT", "total", "Cantidad de valores no nulos (mismo ámbito que SUM).",
                "{{COUNT:CONSULTA.COLUMNA}}", argument="qualified", mask="optional",
                zones=_DATA_STATIC, base="SUM", reports_name=True, value=True),
-    MarkerSpec("TABLE_HEADER", "fila", "Fila de títulos que solo se imprime al inicio de la tabla.",
+    MarkerSpec("TABLE_HEADER_REPEAT", "fila", "Fila de títulos que se imprime al inicio de la tabla y arriba de "
+               "cada hoja donde la tabla sigue (no es el encabezado de página de Word).",
+               "{{TABLE_HEADER_REPEAT:CONSULTA}}", argument="query", zones=_DATA_STATIC, printed=False,
+               row_directive=True),
+    MarkerSpec("TABLE_HEADER", "fila", "Fila de títulos que solo se imprime una vez, al inicio de la tabla.",
                "{{TABLE_HEADER:CONSULTA}}", argument="query", zones=_DATA_STATIC, printed=False,
                row_directive=True),
-    MarkerSpec("PAGE_HEADER", "fila", "Fila de títulos que se repite en cada página donde continúa la tabla.",
-               "{{PAGE_HEADER:CONSULTA}}", argument="query", zones=_DATA_STATIC, printed=False,
-               row_directive=True),
-    MarkerSpec("GROUP_HEADER", "fila", "Fila que se imprime al comenzar cada grupo y no se repite al continuar.",
-               "{{GROUP_HEADER:CONSULTA.COLUMNA}}", argument="qualified", zones=_DATA_STATIC, printed=False,
-               row_directive=True),
-    MarkerSpec("GROUP_REPEAT", "grupo", "Fila de grupo que además se repite al continuar el grupo en otra página.",
+    MarkerSpec("GROUP_REPEAT", "grupo", "Fila de grupo que además se repite arriba de cada hoja donde sigue el grupo.",
                "{{GROUP_REPEAT:CONSULTA.COLUMNA}}", argument="qualified", zones=frozenset({"data-group"}),
                printed=False, base="GROUP", reports_name=True, row_directive=True),
     MarkerSpec("GROUP_BOTTOM", "grupo", "Tabla que va al pie de la hoja en cada cierre de grupo.",
                "{{GROUP_BOTTOM:CONSULTA.COLUMNA}}", argument="qualified", zones=frozenset({"group-bottom"}),
                printed=False, reports_name=True, row_directive=True),
-    MarkerSpec("KEEP_BOTTOM", "grupo", "Sinónimo de GROUP_BOTTOM.", "{{KEEP_BOTTOM:CONSULTA.COLUMNA}}",
-               argument="qualified", zones=frozenset({"group-bottom"}), printed=False, base="GROUP_BOTTOM", hidden=True,
-               reports_name=True, row_directive=True),
-    MarkerSpec("WRAP", "región", "La celda ajusta su texto en varias líneas.", "{{WRAP}}", printed=False),
+    MarkerSpec("WRAP", "formato", "La celda ajusta su texto en varias líneas.", "{{WRAP}}", printed=False),
     MarkerSpec("REPORT_BOTTOM", "región", "Desde este párrafo, el contenido va al pie de la última hoja (firmas).",
                "{{REPORT_BOTTOM}}", zones=frozenset({"body"}), printed=False),
     MarkerSpec("KEEP_END", "región", "Cierra el bloque que se imprime en una sola hoja.", "{{KEEP_END}}",
                zones=frozenset({"body", "cell"}) | _DATA_STATIC, printed=False),
     MarkerSpec("KEEP", "región", "Abre un bloque que se imprime completo en una misma hoja.", "{{KEEP}}",
                zones=frozenset({"body", "cell"}) | _DATA_STATIC, printed=False, pair="KEEP_END"),
-    MarkerSpec("GROUP_END", "grupo", "Cierre de grupo: estas filas se imprimen al terminar cada grupo; "
-               "el siguiente grupo empieza en una hoja nueva.", "{{GROUP_END:CONSULTA.COLUMNA}}",
+    # Cierres de grupo: GROUP_END_BREAK es el tipo con que se validan los dos (base_kind).
+    MarkerSpec("GROUP_END_BREAK", "grupo", "Cierre de grupo: sus filas se imprimen al terminar cada grupo y el "
+               "grupo siguiente empieza en una hoja nueva.", "{{GROUP_END_BREAK:CONSULTA.COLUMNA}}",
                argument="qualified", zones=frozenset({"data-footer", "body"}), printed=False,
-               regex="GROUP_END(?:_N[1-9][0-9]*|_NO_BREAK)?", reports_name=True, row_directive=True),
-    MarkerSpec("GROUP", "grupo", "Fila de grupo: se imprime cada vez que cambia el valor (ruptura).",
-               "{{GROUP:CONSULTA.COLUMNA}}", argument="qualified", zones=frozenset({"data-group"}),
-               printed=False, reports_name=True, row_directive=True, pair="GROUP_END"),
-    # Variantes de GROUP_END (el patrón de GROUP_END ya las reconoce).
-    MarkerSpec("GROUP_END_NO_BREAK", "grupo", "Cierre de grupo sin salto de página.",
-               "{{GROUP_END_NO_BREAK:CONSULTA.COLUMNA}}", argument="qualified",
-               zones=frozenset({"data-footer", "body"}), printed=False, base="GROUP_END", grammar="variant",
                reports_name=True, row_directive=True),
-    MarkerSpec("GROUP_END_N", "grupo", "Cierre de grupos anidados: N1 es el más interno; cada número mayor, "
-               "uno más externo.", "{{GROUP_END_N1:CONSULTA.COLUMNA}}", argument="qualified",
-               zones=frozenset({"data-footer", "body"}), printed=False, base="GROUP_END", grammar="variant",
+    MarkerSpec("GROUP_END_NO_BREAK", "grupo", "Cierre de grupo: sus filas se imprimen al terminar cada grupo y el "
+               "grupo siguiente sigue en la misma hoja.", "{{GROUP_END_NO_BREAK:CONSULTA.COLUMNA}}",
+               argument="qualified", zones=frozenset({"data-footer", "body"}), printed=False, base="GROUP_END_BREAK",
                reports_name=True, row_directive=True),
+    MarkerSpec("GROUP", "grupo", "Fila de grupo: se imprime una vez cada vez que cambia el valor; no se repite al "
+               "continuar el grupo en otra hoja.", "{{GROUP:CONSULTA.COLUMNA}}", argument="qualified",
+               zones=frozenset({"data-group"}), printed=False, reports_name=True, row_directive=True,
+               pair="GROUP_END_NO_BREAK"),
+    MarkerSpec("LABEL_IF", "visibilidad", "Texto fijo que solo se imprime si la columna tiene valor (no imprime el "
+               "valor: póngalo antes de un FIELD).", "{{LABEL_IF:CONSULTA.COLUMNA|Observación:}}",
+               argument="name", mask="required"),
     # Directivas con sintaxis propia (no pasan por MARKER_PATTERN).
-    MarkerSpec("SHOW_IF", "visibilidad", "La fila (o el grupo, o el párrafo fuera de las tablas de datos) se "
-               "imprime si alguna columna tiene valor distinto de 0.",
-               "{{SHOW_IF:CONSULTA.COL1, CONSULTA.COL2}}", argument="columns",
+    MarkerSpec("SHOW_IF_NONZERO", "visibilidad", "La fila (o el grupo, o el párrafo fuera de las tablas de datos) "
+               "se imprime si alguna columna tiene valor distinto de 0.",
+               "{{SHOW_IF_NONZERO:CONSULTA.COL1, CONSULTA.COL2}}", argument="columns",
                zones=frozenset({"data-body", "data-group", "body", "cell"}), printed=False, grammar="directive"),
     MarkerSpec("HIDE_EMPTY", "visibilidad", "El grupo no se imprime si no le quedan filas visibles.",
                "{{HIDE_EMPTY}}", zones=frozenset({"data-group"}), printed=False, grammar="directive"),
     MarkerSpec("SHOW_EMPTY", "visibilidad", "El grupo padre se imprime aunque el detalle no tenga filas.",
                "{{SHOW_EMPTY}}", zones=frozenset({"data-group"}), printed=False, grammar="directive"),
-    MarkerSpec("ROW_IF", "visibilidad", "La fila estática se imprime solo si el parámetro tiene ese valor.",
-               "{{ROW_IF:MES='12'}}", argument="condition", zones=frozenset({"cell"}), printed=False,
-               grammar="directive"),
+    MarkerSpec("SHOW_IF_PARAM", "visibilidad", "La fila fija (tabla sin detalle) se imprime solo si el parámetro "
+               "tiene ese valor.", "{{SHOW_IF_PARAM:MES='12'}}", argument="condition", zones=frozenset({"cell"}),
+               printed=False, grammar="directive"),
     MarkerSpec("COLUMNS", "columnas", "Abre tablas lado a lado: anchos en mm y separación.",
                "{{COLUMNS:80,80|6}}", argument="widths", zones=frozenset({"body"}), printed=False,
                grammar="directive", pair="COLUMNS_END"),
@@ -179,20 +174,6 @@ CATALOG: tuple[MarkerSpec, ...] = (
                grammar="directive"),
 )
 
-# Alias explícitos (C-05): dicen en el nombre lo que el original hace sin decirlo. El lector los
-# reescribe a su nombre de siempre antes de leer el Word; las plantillas existentes no cambian.
-MARKER_ALIASES = {"GROUP_END_BREAK": "GROUP_END", "TABLE_HEADER_REPEAT": "PAGE_HEADER"}
-ALIAS_PATTERN = re.compile(r"\{\{\s*(" + "|".join(MARKER_ALIASES) + r")(?=\s*[:|}])", re.IGNORECASE)
-CATALOG += (
-    MarkerSpec("GROUP_END_BREAK", "grupo", "Cierre de grupo con salto de página: igual que GROUP_END, pero lo "
-               "dice en el nombre (el grupo siguiente empieza en una hoja nueva).", "{{GROUP_END_BREAK:CONSULTA.COLUMNA}}",
-               argument="qualified", zones=frozenset({"data-footer", "body"}), printed=False, base="GROUP_END",
-               grammar="variant", reports_name=True, row_directive=True),
-    MarkerSpec("TABLE_HEADER_REPEAT", "fila", "Fila de títulos que se repite en cada página donde sigue la tabla "
-               "(el mismo efecto que PAGE_HEADER, que no es el encabezado de página de Word).",
-               "{{TABLE_HEADER_REPEAT:CONSULTA}}", argument="query", zones=_DATA_STATIC, printed=False,
-               base="PAGE_HEADER", grammar="variant", row_directive=True),
-)
 
 SPECS: dict[str, MarkerSpec] = {spec.kind: spec for spec in CATALOG}
 
@@ -218,12 +199,12 @@ def argument_help(spec: MarkerSpec) -> str | None:
     """Qué va después de : y de | en este marcador (| significa cosas distintas según el marcador)."""
 
     special = {
-        "LABEL": "Después de | va el rótulo, que solo se imprime si la columna tiene valor.",
+        "LABEL_IF": "Después de | va el texto, que solo se imprime si la columna tiene valor.",
         "COLUMNS": "Anchos de cada tabla en mm, separados por comas; después de |, la separación entre ellas en mm.",
         "TABLE": "Nombre de la tabla; después de |, el número de columna (1, 2…).",
         "AFTER": "Nombre de la tabla vecina que esta espera.",
-        "ROW_IF": "PARAMETRO='valor': un parámetro VARCHAR2 del proyecto y el valor entre comillas simples.",
-        "SHOW_IF": ("Columnas separadas por comas: en una tabla de datos, de su consulta; en un párrafo o una celda "
+        "SHOW_IF_PARAM": "PARAMETRO='valor': un parámetro VARCHAR2 del proyecto y el valor entre comillas simples.",
+        "SHOW_IF_NONZERO": ("Columnas separadas por comas: en una tabla de datos, de su consulta; en un párrafo o una celda "
                     "fija, CONSULTA.COLUMNA leída como {{FIELD:}} (texto no vacío, número distinto de 0)."),
     }
     if spec.kind in special:
@@ -269,13 +250,13 @@ VALUE_PATTERN = re.compile(
 )
 
 # Directivas con sintaxis propia.
-#   {{SHOW_IF:Q.A, Q.B}} en la fila de detalle: la fila se imprime si alguna columna es <> 0.
-#   {{SHOW_IF:Q.A, Q.B}} en una fila {{GROUP:}}: el grupo se imprime si alguna SUMA del grupo es <> 0.
-#   {{SHOW_IF:Q.A}} en un párrafo del cuerpo o de una celda fija: el párrafo se imprime si Q.A (como
+#   {{SHOW_IF_NONZERO:Q.A, Q.B}} en la fila de detalle: la fila se imprime si alguna columna es <> 0.
+#   {{SHOW_IF_NONZERO:Q.A, Q.B}} en una fila {{GROUP:}}: el grupo se imprime si alguna SUMA del grupo es <> 0.
+#   {{SHOW_IF_NONZERO:Q.A}} en un párrafo del cuerpo o de una celda fija: el párrafo se imprime si Q.A (como
 #   {{FIELD:}}) tiene valor distinto de 0; si no, no ocupa alto (una fila sin nada visible desaparece).
-SHOW_IF_PATTERN = re.compile(r"\{\{\s*SHOW_IF\s*:\s*([^{}]*?)\s*\}\}", re.IGNORECASE)
-# {{ROW_IF:MES='12'}} en una celda condiciona toda la fila estática a un parámetro de texto.
-ROW_IF_PATTERN = re.compile(r"\{\{\s*ROW_IF\s*:\s*([A-Z][A-Z0-9_$#]*)\s*=\s*'((?:[^'{}\r\n]|'')+)'\s*\}\}", re.IGNORECASE)
+SHOW_IF_NONZERO_PATTERN = re.compile(r"\{\{\s*SHOW_IF_NONZERO\s*:\s*([^{}]*?)\s*\}\}", re.IGNORECASE)
+# {{SHOW_IF_PARAM:MES='12'}} en una celda condiciona toda la fila estática a un parámetro de texto.
+SHOW_IF_PARAM_PATTERN = re.compile(r"\{\{\s*SHOW_IF_PARAM\s*:\s*([A-Z][A-Z0-9_$#]*)\s*=\s*'((?:[^'{}\r\n]|'')+)'\s*\}\}", re.IGNORECASE)
 #   {{HIDE_EMPTY}} en una fila {{GROUP:}}: el grupo no se imprime si no le quedan filas visibles.
 HIDE_EMPTY_PATTERN = re.compile(r"\{\{\s*HIDE_EMPTY\s*\}\}", re.IGNORECASE)
 #   {{SHOW_EMPTY}} en la fila {{GROUP:}} de la consulta padre (Data Link): el grupo se imprime aunque
@@ -286,17 +267,14 @@ SIDE_DIRECTIVE = re.compile(r"\{\{\s*(?:COLUMNS(?:_END)?|TABLE|AFTER)\b", re.IGN
 
 
 def spec_for(kind: str) -> MarkerSpec | None:
-    """La definición de un tipo tal como se escribe (GROUP_END_N2 -> la variante GROUP_END_N)."""
+    """La definición de un tipo tal como se escribe."""
 
-    kind = kind.upper()
-    if re.fullmatch(r"GROUP_END_N[1-9][0-9]*", kind):
-        return SPECS["GROUP_END_N"]
-    return SPECS.get(kind)
+    return SPECS.get(kind.upper())
 
 
 def base_kind(kind: str) -> str:
-    """Tipo con que se valida un marcador: AVG/COUNT -> SUM, GROUP_REPEAT -> GROUP, KEEP_BOTTOM ->
-    GROUP_BOTTOM, GROUP_END_N1 y GROUP_END_NO_BREAK -> GROUP_END."""
+    """Tipo con que se valida un marcador: AVG/COUNT -> SUM, GROUP_REPEAT -> GROUP,
+    GROUP_END_NO_BREAK -> GROUP_END_BREAK."""
 
     spec = spec_for(kind)
     return spec.validation_kind if spec is not None else kind.upper()
@@ -346,10 +324,10 @@ def catalog() -> list[dict[str, Any]]:
 SPANISH_KINDS = {
     "COLUMNA": "COLUMN", "COLUMNAS": "COLUMN", "COLUM": "COLUMN", "COL": "COLUMN",
     "SUMA": "SUM", "TOTAL": "SUM", "CAMPO": "FIELD", "VALOR": "FIELD", "DATO": "FIELD",
-    "GRUPO": "GROUP", "FIN_GRUPO": "GROUP_END", "PROMEDIO": "AVG", "MEDIA": "AVG",
+    "GRUPO": "GROUP", "PROMEDIO": "AVG", "MEDIA": "AVG",
     "CONTAR": "COUNT", "CUENTA": "COUNT", "CANTIDAD": "COUNT", "PAGINA": "PAGE", "PAGINAS": "PAGES",
-    "TITULO": "REPORT_TITLE", "USUARIO": "APP_USER", "FECHA": "GENERATED_AT", "ETIQUETA": "LABEL",
-    "ROTULO": "LABEL", "MANTENER": "KEEP", "FIN_MANTENER": "KEEP_END", "AJUSTAR": "WRAP",
+    "TITULO": "REPORT_TITLE", "USUARIO": "APP_USER", "FECHA": "GENERATED_AT", "ETIQUETA": "LABEL_IF",
+    "ROTULO": "LABEL_IF", "MANTENER": "KEEP", "FIN_MANTENER": "KEEP_END", "AJUSTAR": "WRAP",
 }
 
 
@@ -363,7 +341,19 @@ class MarkerHint:
 
 
 def _known_kinds() -> list[str]:
-    return [spec.kind for spec in CATALOG if spec.kind != "GROUP_END_N"]
+    return [spec.kind for spec in CATALOG]
+
+
+def _typo(written: str, known: str) -> bool:
+    """A lo sumo dos letras cambiadas, de más o de menos (distancia de edición <= 2)."""
+
+    previous = list(range(len(known) + 1))
+    for i, char in enumerate(written, start=1):
+        current = [i]
+        for j, other in enumerate(known, start=1):
+            current.append(min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (char != other)))
+        previous = current
+    return previous[-1] <= 2
 
 
 def diagnose_marker(inner: str) -> MarkerHint:
@@ -386,9 +376,6 @@ def diagnose_marker(inner: str) -> MarkerHint:
     kind = kind_text.strip().upper()
     if len(kind) > 40:
         kind = kind[:40] + "…"
-    if re.fullmatch(r"GROUP_END_N0+", kind):
-        return MarkerHint("Los niveles de GROUP_END_N empiezan en 1: N1 es el grupo más interno.",
-                          "GROUP_END_N1" + colon + rest)
     if spec_for(kind) is None:
         options = []
         if kind in SPANISH_KINDS:
@@ -398,8 +385,11 @@ def diagnose_marker(inner: str) -> MarkerHint:
             options = ([squeezed[kind.replace("_", "")]] if kind.replace("_", "") in squeezed
                        else difflib.get_close_matches(kind, _known_kinds(), n=3, cutoff=0.7))
         valid = [option for option in options
-                 if MARKER_PATTERN.match((MARKER_ALIASES.get(option, option) + colon + rest).upper())]
-        if len(valid) == 1:
+                 if MARKER_PATTERN.match((option + colon + rest).upper())]
+        # La corrección se propone sola si es un error de tipeo; un tipo parecido pero distinto
+        # (otra conducta) solo se sugiere.
+        if len(valid) == 1 and (kind in SPANISH_KINDS or kind.replace("_", "") == valid[0].replace("_", "")
+                                or _typo(kind, valid[0])):
             return MarkerHint(f"El tipo {kind} no existe. ¿Quiso decir {valid[0]}?", valid[0] + colon + rest)
         if options:
             return MarkerHint(f"El tipo {kind} no existe. ¿Quiso decir {' o '.join(options)}?",

@@ -10,7 +10,7 @@ from corporate_report_compiler.gui import _format_result, default_output
 
 
 ROOT = Path(__file__).resolve().parents[1]
-EXAMPLE = ROOT / "proyectos" / "demo" / "estado_cuenta" / "generado" / "estado_cuenta.report.json"
+EXAMPLE = ROOT / "fixtures" / "academico" / "cuenta_academica" / "generado" / "cuenta_academica.report.json"
 
 
 class ApexGuideTests(unittest.TestCase):
@@ -29,7 +29,7 @@ class ApexGuideTests(unittest.TestCase):
             "sql/modo_layout/install.sql",
             "SQL Workshop > SQL Scripts",
             str(self.root / "out" / "apex_process.sql"),
-            str(self.root / "out" / "rpt_estado_cuenta.sql"),
+            str(self.root / "out" / "rpt_cuenta_academica.sql"),
             "Execute Code",
             "P71_COD_ALUMNO",
             "Reload on Submit: Always",
@@ -68,7 +68,7 @@ class ApexGuideTests(unittest.TestCase):
         from corporate_report_compiler.apex_guide import process_code
 
         code = process_code(validate_project(EXAMPLE))
-        self.assertIn("rpt_estado_cuenta.build(", code)
+        self.assertIn("rpt_cuenta_academica.build(", code)
 
     def test_detailed_instructions(self) -> None:
         from corporate_report_compiler.apex_guide import build_detailed_instructions, process_code
@@ -79,18 +79,18 @@ class ApexGuideTests(unittest.TestCase):
         self.assertIn("NO use SQL Workshop > SQL Commands", layout)
         self.assertIn("Modo: LAYOUT", layout)
         self.assertIn("sql\\modo_layout\\rpt_layout.pkb", layout)
-        self.assertIn("rpt_estado_cuenta.sql", layout)
+        self.assertIn("rpt_cuenta_academica.sql", layout)
         self.assertIn("No se necesita nada en la página 0", layout)
         self.assertIn("P71_COD_ALUMNO", layout)
         self.assertIn("cree un proceso por reporte", layout)
-        self.assertIn("rpt_estado_cuenta.build(", process_code(result))
+        self.assertIn("rpt_cuenta_academica.build(", process_code(result))
 
     def test_paste_instructions_say_where_the_copied_code_goes(self) -> None:
         from corporate_report_compiler.apex_guide import build_paste_instructions, process_code
 
         layout_result = validate_project(EXAMPLE)
         layout = build_paste_instructions(layout_result, process_code(layout_result))
-        for expected in ("Process de la página 71", "RPT_PDF y RPT_LAYOUT", "rpt_estado_cuenta.sql",
+        for expected in ("Process de la página 71", "RPT_PDF y RPT_LAYOUT", "rpt_cuenta_academica.sql",
                          "P71_COD_ALUMNO", "Create Process", "When Button Pressed: DESCARGAR",
                          "Reload on Submit: Always", "cree un proceso por reporte", "volver a ejecutar el package"):
             self.assertIn(expected, layout)

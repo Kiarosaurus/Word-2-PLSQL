@@ -104,7 +104,7 @@ class SourceMapTests(unittest.TestCase):
         self.assertEqual(Diagnostic("E", "ERROR", "m", origin={"a": 1}), Diagnostic("E", "ERROR", "m"))
 
     def test_demo_project_maps_every_paragraph(self) -> None:
-        result = validate_project(DEMO / "generado" / "estado_cuenta.report.json")
+        result = validate_project(DEMO / "generado" / "cuenta_academica.report.json")
         self.assertTrue(result.valid, result.diagnostics.to_dict())
 
         def paragraphs(value, path=""):

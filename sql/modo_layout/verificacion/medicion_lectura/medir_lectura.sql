@@ -1,8 +1,8 @@
--- Medición para evaluar la lectura por lotes y el dibujo sin guardar todas las filas (FCR208_ANUAL).
+-- Medición de la lectura por lotes y el dibujo con filas sintéticas.
 -- Solo mide: no cambia RPT_LAYOUT, RPT_PDF ni los reportes.
 --
 -- Se ejecuta en el esquema de los reportes (APEX > SQL Workshop > SQL Commands o DataGrip), una
--- sentencia o bloque a la vez. Reutiliza rpt_perf / rpt_perf_run (DBMS_PROFILER).
+-- sentencia o bloque a la vez. La opción COMPLETO reutiliza la carga sintética de ../comparar_pdf.sql.
 --
 -- Orden:
 --   0. Comprobar qué motor está instalado y que no haya jobs corriendo.
@@ -61,41 +61,33 @@ CREATE TABLE rpt_medicion (
 --   LOTE     lo mismo con DBMS_SQL.DEFINE_ARRAY (p_lote filas por FETCH_ROWS) y el mismo
 --            t_value_map por fila. FILA - LOTE = ahorro máximo de leer por lotes.
 --   SOLO_SQL lectura por lotes sin armar las filas: piso del costo de la consulta.
---   GUARDAR  FILA guardando cada fila (con 18 valores más, como las 6 fórmulas y los 12
---            marcadores de posición que RPT_LAYOUT agrega a cada fila de FCR208) en una
+--   GUARDAR  FILA guardando cada fila (con 18 valores más) en una
 --            colección t_rows, como l_rows en data_table. Mide cuánta memoria ocupan.
 --   COLUMNAS FILA guardando los mismos valores que GUARDAR, pero por columna: una lista por
 --            columna con un valor por fila, sin el nombre del valor en cada fila. Después
 --            arma otra vez cada fila (t_value_map) desde las columnas, como haría el dibujo.
 --            Compara memoria con GUARDAR; la nota trae el tiempo de volver a armar las filas.
---   FORMULA  p_veces llamadas a CF_COD_ADM con DBMS_SQL, como eval_formula: costo de cada
+--   FORMULA  p_veces llamadas a la fórmula de prueba con DBMS_SQL, como eval_formula: costo de cada
 --            fórmula por fila, sin la consulta.
---   COMPLETO rpt_perf_run (FCR208 completo, sin perfil) y la PGA máxima de la sesión.
--- La consulta es la Q_1 de proyectos/FCR208_ANUAL/generado/layout.json.
+--   COMPLETO rpt_ref_run (PDF sintético, sin perfil) y la PGA máxima de la sesión.
+-- La consulta de medición se genera a partir de DUAL.
+CREATE OR REPLACE FUNCTION rpt_medir_formula RETURN VARCHAR2 IS
+BEGIN
+    RETURN TO_CHAR(MOD(12345, 123) * 10);
+END rpt_medir_formula;
+/
+
 CREATE OR REPLACE PROCEDURE rpt_medir(
     p_prueba   IN VARCHAR2,
-    p_ano      IN VARCHAR2 DEFAULT '2024',
+    p_filas    IN PLS_INTEGER DEFAULT 80000,
     p_etiqueta IN VARCHAR2 DEFAULT NULL,
     p_lote     IN PLS_INTEGER DEFAULT 500,
-    p_veces    IN PLS_INTEGER DEFAULT 78640          -- 2 fórmulas por fila x 39.320 filas
+    p_veces    IN PLS_INTEGER DEFAULT 80000
 ) IS
-    c_sql CONSTANT VARCHAR2(32767) := q'~SELECT   A.TIP_FON,  A.TIP_COM, A.NRO_COM,
-                TO_DATE(A.DIA_CON||A.MES_CON||A.ANO_CON,'DDMMYYYY')FEC_COM,
-                A.MES_CON,
-                (SELECT NOM_MES FROM MESES WHERE NUM_MES=A.MES_CON) MES,
-                DES_COM, A.ANO_CON, A.DIA_CON,
-                B.NRO_SEC, B.CTA_CON,
-                B.COD_ADM, B.NOMBRE, B.NRO_CHE, B.ORD_ING, B.ORD_EGR,
-                B.TIP_DOC, B.NRO_DOC, B.IMP_CAR, B.IMP_ABO, B.CONC
-FROM    PDESCOM A,
-            FINGCONA_2013 B
-WHERE A.TIP_FON='5'
-            AND A.ANO_CON=:ANO
-            AND A.TIP_FON=B.TIP_FON
-            AND A.TIP_COM=B.TIP_COM
-            AND A.NRO_COM=B.NRO_COM
-            AND A.FLA_AJU IS NULL
-ORDER BY 5, 6, 4, 3, 2, 7, 5, 6, A.ANO_CON, A.MES_CON, A.DIA_CON, A.TIP_COM, B.NRO_SEC~';
+    c_sql CONSTANT VARCHAR2(32767) := q'~SELECT LEVEL AS ID,
+        DATE '2024-01-01' + MOD(LEVEL, 365) AS FECHA,
+        'Fila ' || TO_CHAR(LEVEL) AS TEXTO, MOD(LEVEL, 10000) / 10 AS IMPORTE
+        FROM dual CONNECT BY LEVEL <= :FILAS~';
     -- Los mismos tipos que RPT_LAYOUT usa para una fila.
     TYPE t_value IS RECORD (kind VARCHAR2(1), t VARCHAR2(4000), n NUMBER, d DATE);
     TYPE t_value_map IS TABLE OF t_value INDEX BY VARCHAR2(261);
@@ -182,11 +174,11 @@ ORDER BY 5, 6, 4, 3, 2, 7, 5, 6, A.ANO_CON, A.MES_CON, A.DIA_CON, A.TIP_COM, B.N
     BEGIN
         l_cursor := DBMS_SQL.OPEN_CURSOR;
         DBMS_SQL.PARSE(l_cursor, c_sql, DBMS_SQL.NATIVE);
-        DBMS_SQL.BIND_VARIABLE(l_cursor, ':ANO', p_ano, 4000);
+        DBMS_SQL.BIND_VARIABLE(l_cursor, ':FILAS', p_filas);
         DBMS_SQL.DESCRIBE_COLUMNS3(l_cursor, l_count, l_desc);
     END abrir;
 
-    -- Valores que RPT_LAYOUT agrega a cada fila de FCR208: 6 fórmulas y 12 marcadores.
+    -- Valores sintéticos adicionales por fila para simular el costo de fórmulas y posiciones.
     PROCEDURE agregar_calculados IS
         l t_value;
     BEGIN
@@ -365,7 +357,7 @@ BEGIN
         rpt_layout.set_txt('ORD_ING', '12345');
         rpt_layout.set_txt('ORD_EGR', NULL);
         l_cursor := DBMS_SQL.OPEN_CURSOR;
-        DBMS_SQL.PARSE(l_cursor, 'BEGIN :r := rpt_fcr208_anual.cf_cod_admformula; END;', DBMS_SQL.NATIVE);
+        DBMS_SQL.PARSE(l_cursor, 'BEGIN :r := rpt_medir_formula(); END;', DBMS_SQL.NATIVE);
         FOR k IN 1 .. p_veces LOOP                       -- como eval_formula
             DBMS_APPLICATION_INFO.SET_CLIENT_INFO(SUBSTR('RPT_MEDIR formula ' || k, 1, 64));
             DBMS_SQL.BIND_VARIABLE(l_cursor, ':r', l_text, 4000);
@@ -374,11 +366,11 @@ BEGIN
             l_filas := l_filas + 1;
         END LOOP;
         DBMS_SQL.CLOSE_CURSOR(l_cursor);
-        guardar('Llamadas a CF_COD_ADM; resultado: ' || l_text);
+        guardar('Llamadas a la fórmula de prueba; resultado: ' || l_text);
 
     ELSIF p_prueba = 'COMPLETO' THEN
-        rpt_perf_run(NVL(p_etiqueta, 'medicion pga'), p_ano);
-        guardar('FCR208 completo con rpt_perf_run; el tiempo exacto queda en rpt_perf');
+        rpt_ref_run('SINTETICO', NVL(p_etiqueta, 'lectura'), 'rpt_ref_sample(' || TO_CHAR(p_filas, 'FM9999999990') || ')');
+        guardar('Render de la carga sintética. El detalle y los errores quedan en RPT_REF.');
 
     ELSE
         RAISE_APPLICATION_ERROR(-20900, 'rpt_medir: prueba desconocida ' || p_prueba);
@@ -393,187 +385,27 @@ END rpt_medir;
 
 SELECT line, position, text FROM user_errors WHERE name = 'RPT_MEDIR' ORDER BY sequence;
 
--- ---------------------------------------------------------------- 4. jobs (de a uno)
--- 4a. Lectura y fórmulas, en una sola sesión (unos minutos).
+-- ---------------------------------------------------------------- 4. mediciones
+-- Ejecute los bloques de a uno y mantenga el mismo número de filas para comparar.
+-- COMPLETO requiere RPT_REF, RPT_REF_RUN y RPT_REF_SAMPLE de ../comparar_pdf.sql.
 BEGIN
-    DBMS_SCHEDULER.CREATE_JOB(
-        job_name   => 'RPT_MED_LECTURA',
-        job_type   => 'PLSQL_BLOCK',
-        job_action => q'[BEGIN
-            rpt_medir('SOLO_SQL', '2024', 'lectura');
-            rpt_medir('FILA',     '2024', 'lectura');
-            rpt_medir('LOTE',     '2024', 'lectura');
-            rpt_medir('FORMULA',  '2024', 'lectura');
-        END;]',
-        enabled    => TRUE);
+    rpt_medir('FILA', p_etiqueta => 'lectura por fila');
+    rpt_medir('LOTE', p_etiqueta => 'lectura por lotes');
+    rpt_medir('SOLO_SQL', p_etiqueta => 'solo consulta');
 END;
+/
 
--- 4b. Memoria de las filas guardadas (sesión propia).
 BEGIN
-    DBMS_SCHEDULER.CREATE_JOB(
-        job_name   => 'RPT_MED_GUARDAR',
-        job_type   => 'PLSQL_BLOCK',
-        job_action => q'[BEGIN rpt_medir('GUARDAR', '2024', 'memoria'); END;]',
-        enabled    => TRUE);
+    rpt_medir('GUARDAR', p_etiqueta => 'guardar por fila');
+    rpt_medir('COLUMNAS', p_etiqueta => 'guardar por columna');
+    rpt_medir('FORMULA', p_etiqueta => 'costo de formula');
 END;
+/
 
--- 4c. FCR208 completo sin perfil: tiempo real y PGA máxima (unos 5 minutos).
 BEGIN
-    DBMS_SCHEDULER.CREATE_JOB(
-        job_name   => 'RPT_MED_COMPLETO',
-        job_type   => 'PLSQL_BLOCK',
-        job_action => q'[BEGIN rpt_medir('COMPLETO', '2024', 'motor registros'); END;]',
-        enabled    => TRUE);
+    rpt_medir('COMPLETO', p_etiqueta => 'render completo');
 END;
+/
 
--- 4d. FCR208 completo con DBMS_PROFILER (unos 7 minutos).
-BEGIN
-    DBMS_SCHEDULER.CREATE_JOB(
-        job_name   => 'RPT_MED_PERFIL',
-        job_type   => 'PLSQL_BLOCK',
-        job_action => q'[BEGIN rpt_perf_run('perfil motor registros', '2024', 'P'); END;]',
-        enabled    => TRUE);
-END;
-
--- ---------------------------------------------------------------- 5. resultados
-SELECT id, etiqueta, prueba, filas, segundos, pga_mb, pga_max_mb, nota FROM rpt_medicion ORDER BY id;
-
-SELECT id, etiqueta, modo, segundos, bytes, hprof_runid, error FROM rpt_perf ORDER BY id;
-
--- Tiempo total del perfil y cuánto quedó en código propio. El resto (sin atribuir) es tiempo
--- dentro de SYS: DBMS_SQL (consulta y FETCH), DBMS_LOB, UTL_RAW, JSON.
-SELECT p.segundos AS total,
-       ROUND(SUM(d.total_time) / 1e9, 1) AS en_codigo_propio,
-       ROUND(p.segundos - SUM(d.total_time) / 1e9, 1) AS sin_atribuir
-FROM   rpt_perf p
-JOIN   plsql_profiler_data d ON d.runid = p.hprof_runid
-WHERE  p.id = (SELECT MAX(id) FROM rpt_perf WHERE hprof_runid IS NOT NULL)
-GROUP  BY p.segundos;
-
--- Tiempo por subprograma (incluye los internos de data_table) y su parte: lectura o dibujo.
--- Cada línea se asigna al subprograma más interno que la contiene, según user_source.
-WITH src AS (
-    SELECT name, line, text
-    FROM   user_source
-    WHERE  type = 'PACKAGE BODY' AND name IN ('RPT_LAYOUT', 'RPT_PDF', 'RPT_FCR208_ANUAL')
-), starts AS (
-    SELECT name, line AS ini,
-           UPPER(REGEXP_SUBSTR(text, '^\s*(PROCEDURE|FUNCTION)\s+(\w+)', 1, 1, 'i', 2)) AS sub
-    FROM   src
-    WHERE  REGEXP_LIKE(text, '^\s*(PROCEDURE|FUNCTION)\s+\w+', 'i')
-    AND    NOT REGEXP_LIKE(text, ';\s*$')
-), ranges AS (
-    SELECT s.name, s.sub, s.ini,
-           (SELECT MIN(e.line) FROM src e
-            WHERE  e.name = s.name AND e.line > s.ini
-            AND    REGEXP_LIKE(e.text, '^\s*END\s+' || s.sub || '\s*;', 'i')) AS fin
-    FROM   starts s
-), loop_ini AS (                      -- bucle de lectura de data_table: FETCH_ROWS .. CLOSE_CURSOR
-    SELECT MIN(s.line) AS a
-    FROM   src s, ranges r
-    WHERE  r.name = 'RPT_LAYOUT' AND r.sub = 'DATA_TABLE'
-    AND    s.name = 'RPT_LAYOUT' AND s.line BETWEEN r.ini AND r.fin
-    AND    s.text LIKE '%WHILE DBMS_SQL.FETCH_ROWS(l_cursor) > 0 LOOP%'
-), loop_dt AS (
-    SELECT li.a,
-           (SELECT MIN(c.line) FROM src c
-            WHERE  c.name = 'RPT_LAYOUT' AND c.line > li.a
-            AND    c.text LIKE '%DBMS_SQL.CLOSE_CURSOR(l_cursor);%') AS b
-    FROM   loop_ini li
-), prof AS (
-    SELECT u.unit_name AS name, d.line#, d.total_occur, d.total_time
-    FROM   plsql_profiler_units u
-    JOIN   plsql_profiler_data d ON d.runid = u.runid AND d.unit_number = u.unit_number
-    WHERE  u.runid = (SELECT MAX(hprof_runid) FROM rpt_perf)
-    AND    u.unit_type = 'PACKAGE BODY'
-), owned AS (
-    SELECT p.name, p.line#, p.total_occur, p.total_time,
-           (SELECT MAX(r.sub) KEEP (DENSE_RANK FIRST ORDER BY r.fin - r.ini)
-            FROM   ranges r
-            WHERE  r.name = p.name AND p.line# BETWEEN r.ini AND r.fin) AS sub
-    FROM   prof p
-), parted AS (
-    SELECT o.name, o.sub, o.total_occur, o.total_time,
-           CASE
-               WHEN o.name = 'RPT_PDF' THEN 'dibujo'
-               WHEN o.name <> 'RPT_LAYOUT' THEN 'lectura (fórmulas)'
-               WHEN o.sub = 'DATA_TABLE' AND o.line# BETWEEN l.a AND l.b THEN 'lectura (bucle de data_table)'
-               WHEN o.sub IN ('OPEN_QUERY', 'DEFINE_COLUMNS', 'NULL_DEFAULT', 'READ_ROW', 'QUERY_LIST',
-                              'REMEMBER', 'ON_ROW', 'MATCHES', 'MATCHES_LINK', 'MATCHES_RDF_ROW',
-                              'LOAD_SCALAR_QUERY', 'QUERY_ROW', 'FORGET_QUERY', 'SCOPE_WALK', 'IN_SCOPE',
-                              'SCOPE_COLS', 'CURRENT_KEY', 'EVAL_FORMULA', 'ACCUMULATE', 'ACCUMULATED',
-                              'BUILD_SCOPED', 'SUMMARY', 'NUM', 'TXT', 'DAT', 'SET_NUM', 'SET_TXT',
-                              'SET_DAT', 'ADD_TOTAL', 'ADVANCE_RUNNING', 'TAKE_ROW', 'VISIBLE_ROW',
-                              'CACHE_QUERY_ROWS') THEN 'lectura'
-               WHEN o.sub IN ('VALUE_OF', 'HAS_KEY', 'INHERIT_LINKS', 'END_LINKS', 'GROUP_KEY', 'AS_NUMBER',
-                              'AS_TEXT', 'AS_DATE', 'VALUE_IS_NULL', 'COMPARE', 'TEXT_VALUE', 'PROGRESS',
-                              'IS_COMPUTED', 'IS_ROW_FORMULA') THEN 'ambas'
-               WHEN o.sub IN ('TO_KEYS', 'TO_NUMS', 'SIDE', 'LOAD_SIDE', 'LOAD_PARA', 'LOAD_CELL', 'LOAD_ROW',
-                              'LOAD_ROWS', 'LOAD_FOOTER', 'LOAD_TABLE', 'LOAD_BLOCK', 'LOAD_BLOCKS',
-                              'CLEAR_LAYOUT', 'RENDER') THEN 'preparación'
-               ELSE 'dibujo'
-           END AS parte
-    FROM   owned o CROSS JOIN loop_dt l
-)
-SELECT name AS unidad, NVL(sub, '(sin subprograma)') AS subprograma, parte,
-       ROUND(SUM(total_time) / 1e9, 2) AS seg, SUM(total_occur) AS veces
-FROM   parted
-GROUP  BY name, sub, parte
-ORDER  BY seg DESC;
-
--- El mismo perfil sumado por parte.
--- (Repita la consulta anterior cambiando la última SELECT por:
---  SELECT parte, ROUND(SUM(total_time) / 1e9, 1) AS seg FROM parted GROUP BY parte ORDER BY seg DESC;)
-
--- Las 40 líneas más caras del perfil, con su texto.
-SELECT * FROM (
-    SELECT u.unit_name, d.line#, d.total_occur AS veces, ROUND(d.total_time / 1e9, 2) AS seg,
-           TRIM(s.text) AS texto
-    FROM   plsql_profiler_units u
-    JOIN   plsql_profiler_data d ON d.runid = u.runid AND d.unit_number = u.unit_number
-    LEFT JOIN user_source s ON s.name = u.unit_name AND s.type = u.unit_type AND s.line = d.line#
-    WHERE  u.runid = (SELECT MAX(hprof_runid) FROM rpt_perf)
-    ORDER  BY d.total_time DESC
-) WHERE ROWNUM <= 40;
-
--- ---------------------------------------------------------------- 6. memoria sin v$mystat en jobs
--- Si pga_mb sale vacío en rpt_medicion pero la sección 1 funcionó, el permiso llega por un rol
--- (los procedimientos no lo usan). Mida en APEX SQL Commands con un solo bloque anónimo: cada
--- ejecución puede caer en otra sesión del pool, así que la prueba y la lectura van juntas.
--- "max antes" debe salir bajo (20-50 MB); si sale alto, APEX repitió una sesión ya usada:
--- vuelva a ejecutarlo. El máximo solo sube: mida primero lo que ocupa menos.
--- Resultado del 2026-12-03 (FCR208 2024): antes 19,4; FILA 38,7; GUARDAR 1295,2;
--- FCR208 completo (rpt_perf_run) 1296,8 MB.
-DECLARE
-    l_antes NUMBER;
-    l_fila  NUMBER;
-    FUNCTION pga_max RETURN NUMBER IS
-        l NUMBER;
-    BEGIN
-        EXECUTE IMMEDIATE q'[
-            SELECT ROUND(m.value / 1048576, 1)
-            FROM   v$mystat m JOIN v$statname n ON n.statistic# = m.statistic#
-            WHERE  n.name = 'session pga memory max']' INTO l;
-        RETURN l;
-    END pga_max;
-BEGIN
-    l_antes := pga_max;
-    rpt_medir('FILA', '2024', 'memoria apex');        -- lee sin guardar
-    l_fila := pga_max;
-    rpt_medir('COLUMNAS', '2024', 'memoria apex');    -- cambie por GUARDAR para la forma actual
-    DBMS_OUTPUT.PUT_LINE('max antes = ' || l_antes || ' MB');
-    DBMS_OUTPUT.PUT_LINE('max FILA  = ' || l_fila  || ' MB');
-    DBMS_OUTPUT.PUT_LINE('max final = ' || pga_max || ' MB');
-END;
-
--- FCR208 completo, en el mismo bloque (unos 5 minutos; APEX puede cortarlo por tiempo):
---   DECLARE l_mb NUMBER; BEGIN rpt_perf_run('pga apex', '2024');
---   EXECUTE IMMEDIATE q'[SELECT ROUND(m.value / 1048576, 1) FROM v$mystat m JOIN v$statname n
---   ON n.statistic# = m.statistic# WHERE n.name = 'session pga memory max']' INTO l_mb;
---   DBMS_OUTPUT.PUT_LINE('pga_max_mb = ' || l_mb); END;
--- Si v$mystat tampoco se puede leer en APEX, pida al DBA solo lectura sobre V_$MYSTAT y
--- V_$STATNAME, o la PGA máxima de la sesión del job mientras corre (v$process.pga_max_mem).
-
--- Al terminar:
---   DROP PROCEDURE rpt_medir;
---   DROP TABLE rpt_medicion PURGE;
+SELECT * FROM rpt_medicion ORDER BY id;
+SELECT id, etiqueta, segundos, bytes, error FROM rpt_ref WHERE reporte = 'SINTETICO' ORDER BY id;

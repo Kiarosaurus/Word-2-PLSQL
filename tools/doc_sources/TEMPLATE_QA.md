@@ -2,7 +2,7 @@
 
 ## Propósito
 
-Esta lista verifica que `templates\estado_cuenta_layout.docx` (la misma plantilla de `proyectos\demo\estado_cuenta\estado_cuenta.docx`) sea un ejemplo válido del contrato 1.0 y que su apariencia siga siendo estable al cambiar el generador. La plantilla es un dato de prueba del compilador, no un documento que se carga en Oracle APEX.
+Esta lista verifica que `templates\cuenta_academica_layout.docx` (la misma plantilla de `fixtures\academico\cuenta_academica\cuenta_academica.docx`) sea un ejemplo válido del contrato 1.0 y que su apariencia siga siendo estable al cambiar el generador. La plantilla es un dato de prueba del compilador, no un documento que se carga en Oracle APEX.
 
 ## Generación reproducible
 
@@ -11,7 +11,7 @@ Esta lista verifica que `templates\estado_cuenta_layout.docx` (la misma plantill
 Informática | Ejecutar el generador | tools\generate_layout_template.py
 ? QA | ¿git status sin cambios en los dos .docx? | No: el generador cambió; revisar si fue intencional
 QA | Inspección estructural | encabezado y pie, tablas de maquetación, tablas de datos con totales
-QA | Compilar la demo | layout.json, rpt_estado_cuenta.sql y apex_process.sql se generan automáticamente
+QA | Compilar la demo | layout.json, rpt_cuenta_academica.sql y apex_process.sql se generan automáticamente
 QA | Vista previa e inspección | normal, estrés y extremo
 ? QA | ¿Todos los puntos conformes? | No: corregir el generador y repetir el ciclo completo
 QA | Confirmar los cambios | plantilla, demo recompilada y documentación
@@ -20,12 +20,12 @@ QA | Confirmar los cambios | plantilla, demo recompilada y documentación
 1. Desde la raíz del proyecto, con el entorno `.venv` preparado:
 
 ```
-# Escribe proyectos\demo\estado_cuenta\estado_cuenta.docx y templates\estado_cuenta_layout.docx
+# Escribe fixtures\academico\cuenta_academica\cuenta_academica.docx y templates\cuenta_academica_layout.docx
 .\.venv\Scripts\python.exe tools\generate_layout_template.py
 ```
 
 2. Confirmar con `git status` que ninguno de los dos `.docx` cambió: el generador fija fechas y orden del ZIP para que el resultado sea idéntico byte a byte.
-3. `proyectos\demo\estado_cuenta\estado_cuenta.docx` debe ser idéntico a `templates\estado_cuenta_layout.docx`.
+3. `fixtures\academico\cuenta_academica\cuenta_academica.docx` debe ser idéntico a `templates\cuenta_academica_layout.docx`.
 4. Solo si se cambió el generador a propósito, confirmar los nuevos `.docx`, recompilar la demo y repetir esta lista completa.
 
 ## Inspección estructural
@@ -42,16 +42,16 @@ Comprobar con el lector del propio compilador y, cuando sea necesario, inspeccio
 
 ## Compilación esperada
 
-Compilar `proyectos\demo\estado_cuenta` y verificar:
+Compilar `fixtures\academico\cuenta_academica` y verificar:
 
 - el diagnóstico no contiene errores;
-- `git status` no muestra cambios en `rpt_estado_cuenta.sql`, `apex_process.sql`, `generado\layout.json` ni `generado\validation.json` (la prueba `test_example_outputs_match_a_fresh_compilation` lo comprueba);
+- `git status` no muestra cambios en `rpt_cuenta_academica.sql`, `apex_process.sql`, `generado\layout.json` ni `generado\validation.json` (la prueba `test_example_outputs_match_a_fresh_compilation` lo comprueba);
 - el papel, los márgenes y la orientación de `layout.json` coinciden con el Word;
 - repetir la compilación produce JSON y SQL idénticos.
 
 ## Vista previa e inspección visual
 
-Abrir la vista previa de la demo (pestaña Vista previa o `vista-previa --project proyectos\demo\estado_cuenta --abrir`) en los modos normal, estrés y extremo. Confirmar:
+Abrir la vista previa de la demo (pestaña Vista previa o `vista-previa --project fixtures\academico\cuenta_academica --abrir`) en los modos normal, estrés y extremo. Confirmar:
 
 - tamaño de página y márgenes correctos;
 - encabezado y pie en cada hoja, con el número de página;
@@ -61,7 +61,7 @@ Abrir la vista previa de la demo (pestaña Vista previa o `vista-previa --projec
 - totales debajo de cada tabla;
 - ninguna página en blanco adicional.
 
-La aceptación final del PDF se hace en Oracle con `datos_prueba.sql` instalado (`proyectos\demo\README.docx`).
+La aceptación final del PDF se hace en Oracle con `datos_prueba.sql` instalado (`README.md`).
 
 ## Disposición lateral
 
@@ -71,7 +71,7 @@ El compilador admite dos o tres columnas explícitas mediante COLUMNS, TABLE, AF
 - Probar C debajo de B con AFTER:A: con A larga y B corta debe quedar espacio debajo de B; con B más larga, C debe esperar a B. Sin AFTER, C debe continuar apenas termine B.
 - Probar tablas que ocupan varias páginas: las columnas comparten las hojas, sin páginas adicionales por dibujar una columna después de otra. El contenido posterior espera al final más tardío del conjunto.
 - Probar tres columnas, tablas estáticas, tablas de datos, cero filas, encabezados repetidos, grupos y totales. Confirmar el número total de páginas en encabezado y pie.
-- En una tabla con mes, día contable y comprobante, provocar saltos al abrir otro día, al abrir otro comprobante y dentro del detalle. Confirmar que el mes y los títulos de columna reaparecen, y que `GROUP_REPEAT` conserva el día vigente sin duplicar el grupo nuevo. Una fila separadora con `GROUP_HEADER` y altura mínima debe separar cada nuevo día, sin reaparecer cuando continúa el mismo día. Verificar también una hoja con solo el cierre: conserva únicamente los títulos `GROUP_REPEAT` de los grupos que contienen ese cierre.
+- En una tabla con mes, día contable y comprobante, provocar saltos al abrir otro día, al abrir otro comprobante y dentro del detalle. Confirmar que el mes y los títulos de columna reaparecen, y que `GROUP_REPEAT` conserva el día vigente sin duplicar el grupo nuevo. Una fila separadora con `GROUP` y altura mínima debe separar cada nuevo día, sin reaparecer cuando continúa el mismo día. Verificar también una hoja con solo el cierre: conserva únicamente los títulos `GROUP_REPEAT` de los grupos que contienen ese cierre.
 - Rechazar identificadores duplicados, referencias adelantadas o no vecinas, referencias a una tabla que ya no es la última de su columna, grupos sin cerrar, tablas sin TABLE, anchos excesivos y combinaciones incompatibles con KEEP, REPORT_BOTTOM o GROUP_BOTTOM.
 - Ejecutar `tests/test_side_layout.py` localmente y `tests/test_side_layout_oracle.py` contra Oracle de pruebas con el body RPT_LAYOUT actualizado. La vista previa HTML no sustituye la comprobación del PDF real.
 - Repetir con columnas nativas de Word: anchos iguales y distintos, separaciones distintas y saltos explícitos. Comprobar las transiciones continuas desde y hacia contenido de ancho completo, con encabezados/pies vinculados y geometría constante.

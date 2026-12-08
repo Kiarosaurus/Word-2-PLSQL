@@ -8,7 +8,7 @@ tendría que buscar a mano en el RDF y en el layout, siempre con la misma forma:
   reset, fórmula con su código), recursivamente, y las funciones de la base que llama.
 - **Alcance**: de qué depende la condición (fila, grupo, total de la consulta, constante de la
   ejecución u otro). Se deduce de las referencias, no del texto del disparador.
-- **Lo que se aplica hoy**: las reglas de la tabla en el layout (sin filas, SHOW_IF, grupos).
+- **Lo que se aplica hoy**: las reglas de la tabla en el layout (sin filas, SHOW_IF_NONZERO, grupos).
 - **Lo que se ignora** y las **opciones**: un texto fijo por alcance.
 """
 
@@ -43,15 +43,15 @@ _IGNORED = {
     OTHER: "La condición usa referencias sin equivalente directo (ver Referencias).",
 }
 
-_SHOW_IF_LIMIT = ("{{{{SHOW_IF}}}} solo admite columnas de {query} y solo prueba <> 0: para otra "
+_SHOW_IF_LIMIT = ("{{{{SHOW_IF_NONZERO}}}} solo admite columnas de {query} y solo prueba <> 0: para otra "
                   "comparación, agregue al final del SELECT una columna CASE WHEN <condición> THEN 1 "
-                  "ELSE 0 END y use SHOW_IF sobre ella.")
+                  "ELSE 0 END y use SHOW_IF_NONZERO sobre ella.")
 _OPTIONS = {
     CONSTANT: [
         "Filtrar en el WHERE de {query} con una condición equivalente (parámetros, funciones de la base, "
         "o una subconsulta si usa totales de otra consulta). {empty}",
         "Las funciones de la base van con el mismo DB link que el resto de la consulta.",
-        "{{{{SHOW_IF}}}} no aplica: la condición no es una columna de {query}.",
+        "{{{{SHOW_IF_NONZERO}}}} no aplica: la condición no es una columna de {query}.",
     ],
     TOTAL: [
         "{empty_total}",
@@ -60,21 +60,21 @@ _OPTIONS = {
         "Lleve el ORDER BY a la consulta exterior.",
     ],
     GROUP: [
-        "{{{{SHOW_IF:{query}.COL}}}} en la fila {{{{GROUP:...}}}}: el grupo se imprime si alguna SUMA del "
+        "{{{{SHOW_IF_NONZERO:{query}.COL}}}} en la fila {{{{GROUP:...}}}}: el grupo se imprime si alguna SUMA del "
         "grupo es <> 0.",
         "{{{{HIDE_EMPTY}}}} en la fila de grupo: el grupo no se imprime si no le quedan filas visibles.",
         "Otra comparación: columna CASE al final del SELECT con el total del grupo como función analítica "
-        "(SUM(col) OVER (PARTITION BY <claves del grupo>)) y SHOW_IF sobre ella.",
+        "(SUM(col) OVER (PARTITION BY <claves del grupo>)) y SHOW_IF_NONZERO sobre ella.",
         "Filtrar en el SQL excluye las filas también de los totales (Reports no las excluía).",
     ],
     ROW: [
-        "{{{{SHOW_IF:{query}.COL}}}} en la fila de detalle: la fila se imprime si alguna columna es <> 0; "
+        "{{{{SHOW_IF_NONZERO:{query}.COL}}}} en la fila de detalle: la fila se imprime si alguna columna es <> 0; "
         "los totales no cambian (como en Reports).",
         _SHOW_IF_LIMIT,
         "Filtrar en el WHERE de {query} excluye las filas también de los totales (Reports no las excluía).",
     ],
     OTHER: [
-        "{{{{SHOW_IF:{query}.COL}}}} en la fila de detalle (fila) o en la fila {{{{GROUP:...}}}} (grupo).",
+        "{{{{SHOW_IF_NONZERO:{query}.COL}}}} en la fila de detalle (fila) o en la fila {{{{GROUP:...}}}} (grupo).",
         _SHOW_IF_LIMIT,
         "{{{{HIDE_EMPTY}}}} en la fila de grupo: el grupo no se imprime si no le quedan filas visibles.",
         "Filtrar en el SQL de {query}. {empty}",
@@ -212,18 +212,18 @@ def _table_rules(block: dict[str, Any]) -> list[str]:
     rules = [("sin filas → la tabla no se imprime" if block.get("he") else
               "sin filas → la tabla se imprime vacía (show_empty_tables)")]
     for columns in block.get("vis", []):
-        rules.append("fila: se imprime si alguna de " + ", ".join(columns) + " <> 0 (SHOW_IF / visibility)")
+        rules.append("fila: se imprime si alguna de " + ", ".join(columns) + " <> 0 (SHOW_IF_NONZERO / visibility)")
     for rule in block.get("gt", []):
         keys = ", ".join(rule.get("g", [])) or "?"
         if "ss" in rule:
-            rules.append(f"grupo ({keys}): se imprime si alguna suma de " + ", ".join(rule["ss"]) + " <> 0 (SHOW_IF)")
+            rules.append(f"grupo ({keys}): se imprime si alguna suma de " + ", ".join(rule["ss"]) + " <> 0 (SHOW_IF_NONZERO)")
         else:
             rules.append(f"grupo ({keys}): se imprime si SUM({rule.get('s')}) {rule.get('op')} {rule.get('v')} "
                          "(disparador convertido)")
     if block.get("vg"):
         rules.append("grupos sin filas visibles → no se imprimen (HIDE_EMPTY / hide_empty_groups)")
     if not block.get("vis") and not block.get("gt"):
-        rules.append("SHOW_IF y reglas de grupo: ninguna")
+        rules.append("SHOW_IF_NONZERO y reglas de grupo: ninguna")
     return rules
 
 

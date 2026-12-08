@@ -36,7 +36,7 @@ EXIT_CODES = (
     "(por ejemplo, el Word está abierto) · 4 error interno (repita con --debug)."
 )
 PROJECT_HELP = ("Carpeta del proyecto, su .report.json o su Word. "
-                "Ejemplo: --project \"proyectos\\P66 - FCR106 - MOVIMIENTO MENSUAL\".")
+                "Ejemplo: --project \"proyectos\\P66 - EJ_INSUMOS - USO DE INSUMOS\".")
 PROJECTS_DIR_HELP = "Carpeta de proyectos (por defecto proyectos\\ del compilador)."
 JSON_HELP = "Imprime un único objeto JSON en la salida estándar (ok, exit, diagnostics, data)."
 DEBUG_HELP = "Muestra el detalle técnico (traceback) ante un error interno."
@@ -132,14 +132,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     validate = _command(
         commands, "validar", "Valida el Word, el SQL y el proyecto sin escribir archivos.",
-        '  apex-report-compiler validar --project "proyectos\\P66 - FCR106 - MOVIMIENTO MENSUAL"\n'
+        '  apex-report-compiler validar --project "proyectos\\P66 - EJ_INSUMOS - USO DE INSUMOS"\n'
         "  apex-report-compiler validar --project … --json > diagnosticos.json", aliases=["validate"])
     _add_validation_options(validate)
 
     compile_command = _command(
         commands, "compilar", "Valida y genera los archivos para APEX.",
-        '  apex-report-compiler compilar --project "proyectos\\P66 - FCR106 - MOVIMIENTO MENSUAL"\n'
-        "  apex-report-compiler compilar --project … --salida build\\fcr106", aliases=["compile"])
+        '  apex-report-compiler compilar --project "proyectos\\P66 - EJ_INSUMOS - USO DE INSUMOS"\n'
+        "  apex-report-compiler compilar --project … --salida build\\ej_insumos", aliases=["compile"])
     _add_validation_options(compile_command)
     compile_command.add_argument(
         "--salida", "--output", dest="output", type=Path, metavar="CARPETA",
@@ -149,16 +149,16 @@ def build_parser() -> argparse.ArgumentParser:
     # ------------------------------------------------------------ proyecto
     project = _command(
         commands, "proyecto", "Crea, renombra o sincroniza proyectos.",
-        "  apex-report-compiler proyecto crear --word C:\\Descargas\\FCR106.docx --reports C:\\rdf\\FCR106.rdf "
+        "  apex-report-compiler proyecto crear --word C:\\Descargas\\EJ_INSUMOS.docx --reports C:\\rdf\\EJ_INSUMOS.rdf "
         "--pagina 66\n"
-        '  apex-report-compiler proyecto sincronizar --project "proyectos\\P66 - FCR106 - MOVIMIENTO MENSUAL"\n'
+        '  apex-report-compiler proyecto sincronizar --project "proyectos\\P66 - EJ_INSUMOS - USO DE INSUMOS"\n'
         "  apex-report-compiler proyecto nombres --aplicar")
     actions = project.add_subparsers(dest="action", required=True, metavar="ACCION", title="acciones")
     create = _command(
         actions, "crear", "Crea un proyecto desde un Word, desde un .rdf o desde archivos SQL (o vuelve a cargar su Word).",
         '  apex-report-compiler proyecto crear --word C:\\Descargas\\ventas.docx --pagina 42 --descripcion "Ventas"\n'
-        "  apex-report-compiler proyecto crear --word C:\\Descargas\\FCR106.docx --reports C:\\rdf\\FCR106.rdf --pagina 66\n"
-        "  apex-report-compiler proyecto crear --reports C:\\rdf\\FCR106.rdf --pagina 66   (sin --word: crea el Word inicial)\n"
+        "  apex-report-compiler proyecto crear --word C:\\Descargas\\EJ_INSUMOS.docx --reports C:\\rdf\\EJ_INSUMOS.rdf --pagina 66\n"
+        "  apex-report-compiler proyecto crear --reports C:\\rdf\\EJ_INSUMOS.rdf --pagina 66   (sin --word: crea el Word inicial)\n"
         "  apex-report-compiler proyecto crear --nombre ventas --consulta VENTAS=C:\\sql\\ventas.sql --pagina 42\n"
         "  apex-report-compiler proyecto crear --word C:\\Descargas\\ventas.docx --reemplazar")
     create.add_argument("--word", "--docx", dest="docx", type=Path, metavar="DOCX", help="Plantilla Word.")
@@ -179,7 +179,7 @@ def build_parser() -> argparse.ArgumentParser:
     rename = _command(
         actions, "renombrar", "Renombra la carpeta a «P<página> - <código> - <descripción>» (la página, la de "
         "los Page Items).",
-        '  apex-report-compiler proyecto renombrar --project "proyectos\\P66 - FCR106" --descripcion "Movimiento mensual"')
+        '  apex-report-compiler proyecto renombrar --project "proyectos\\P66 - EJ_INSUMOS" --descripcion "Uso de insumos"')
     rename.add_argument("--project", required=True, type=Path, help=PROJECT_HELP)
     rename.add_argument("--descripcion", default=None, help="Descripción nueva; sin ella se conserva la actual.")
     rename.add_argument("--json", action="store_true", help=JSON_HELP)
@@ -191,13 +191,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     _sync_options(_command(
         actions, "sincronizar", SYNC_DESCRIPTION,
-        '  apex-report-compiler proyecto sincronizar --project "proyectos\\P66 - FCR106 - MOVIMIENTO MENSUAL"\n'
-        '  apex-report-compiler proyecto sincronizar --project … --word C:\\Descargas\\FCR106_v2.docx'))
+        '  apex-report-compiler proyecto sincronizar --project "proyectos\\P66 - EJ_INSUMOS - USO DE INSUMOS"\n'
+        '  apex-report-compiler proyecto sincronizar --project … --word C:\\Descargas\\EJ_INSUMOS_v2.docx'))
 
     # ------------------------------------------------------------ Page Items y orígenes
     items = _command(
         commands, "items", "Lista los Page Items del proyecto, les cambia la página o los renombra (y recompila).",
-        '  apex-report-compiler items --project "proyectos\\P66 - FCR106 - MOVIMIENTO MENSUAL"\n'
+        '  apex-report-compiler items --project "proyectos\\P66 - EJ_INSUMOS - USO DE INSUMOS"\n'
         "  apex-report-compiler items --project … --pagina 40\n"
         "  apex-report-compiler items --project … --cambiar P66_FONDO=P66_FONDO_ID")
     items.add_argument("--project", required=True, type=Path, help=PROJECT_HELP)
@@ -244,7 +244,7 @@ def build_parser() -> argparse.ArgumentParser:
     # ------------------------------------------------------------ versiones, revisión, vista previa
     versions = _command(
         commands, "versiones", "Lista, guarda, compara o restaura las versiones locales de un proyecto (hasta 3).",
-        '  apex-report-compiler versiones --project "proyectos\\P66 - FCR106 - MOVIMIENTO MENSUAL"\n'
+        '  apex-report-compiler versiones --project "proyectos\\P66 - EJ_INSUMOS - USO DE INSUMOS"\n'
         '  apex-report-compiler versiones guardar "antes de cambiar los totales" --project …\n'
         "  apex-report-compiler versiones comparar base --project …\n"
         "  apex-report-compiler versiones restaurar 2026-12-05_150339 --project …\n"
@@ -267,14 +267,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     review = _command(
         commands, "revisar-sql", "Revisa la sintaxis del SQL del proyecto y su coherencia con el Word (sin conexión).",
-        '  apex-report-compiler revisar-sql --project "proyectos\\P66 - FCR106 - MOVIMIENTO MENSUAL"')
+        '  apex-report-compiler revisar-sql --project "proyectos\\P66 - EJ_INSUMOS - USO DE INSUMOS"')
     review.add_argument("--project", required=True, type=Path, help=PROJECT_HELP)
     _add_debug(review)
     review.add_argument("--json", action="store_true", help=JSON_HELP)
 
     preview = _command(
         commands, "vista-previa", "Genera la vista previa en HTML con datos de ejemplo.",
-        '  apex-report-compiler vista-previa --project "proyectos\\P66 - FCR106 - MOVIMIENTO MENSUAL" --abrir\n'
+        '  apex-report-compiler vista-previa --project "proyectos\\P66 - EJ_INSUMOS - USO DE INSUMOS" --abrir\n'
         "  apex-report-compiler vista-previa --project … --salida vista.html --modo estres")
     preview.add_argument("--project", required=True, type=Path, help=PROJECT_HELP)
     preview.add_argument("--salida", dest="output", type=Path, metavar="HTML",
@@ -311,7 +311,7 @@ def build_parser() -> argparse.ArgumentParser:
     new = _command(
         commands, "new", "Nombre anterior de «proyecto crear --word»: copia un Word a proyectos\\ y crea su proyecto.",
         '  apex-report-compiler new --docx C:\\Descargas\\ventas.docx --page 42 --descripcion "Ventas del mes"\n'
-        "  apex-report-compiler new --docx C:\\Descargas\\FCR106.docx --reports C:\\rdf\\FCR106.rdf --page 66\n"
+        "  apex-report-compiler new --docx C:\\Descargas\\EJ_INSUMOS.docx --reports C:\\rdf\\EJ_INSUMOS.rdf --page 66\n"
         "  apex-report-compiler new --docx C:\\Descargas\\ventas.docx --replace")
     new.add_argument("--docx", "--word", dest="docx", required=True, type=Path, help="Plantilla Word.")
     _add_project_options(new)
@@ -329,11 +329,11 @@ def build_parser() -> argparse.ArgumentParser:
         "  apex-report-compiler nombres\n  apex-report-compiler nombres --aplicar --excluir ticket"))
     _sync_options(_command(
         commands, "sincronizar", "Nombre anterior de «proyecto sincronizar». " + SYNC_DESCRIPTION,
-        '  apex-report-compiler sincronizar --project "proyectos\\P66 - FCR106 - MOVIMIENTO MENSUAL"'))
+        '  apex-report-compiler sincronizar --project "proyectos\\P66 - EJ_INSUMOS - USO DE INSUMOS"'))
 
     rdf = _command(
         commands, "studio-rdf", "Nombre anterior de «proyecto crear --reports» (responde siempre en JSON).",
-        '  apex-report-compiler studio-rdf --rdf C:\\rdf\\FCR106.rdf --page 66 --descripcion "Movimiento mensual"')
+        '  apex-report-compiler studio-rdf --rdf C:\\rdf\\EJ_INSUMOS.rdf --page 66 --descripcion "Uso de insumos"')
     rdf.add_argument("--rdf", required=True, type=Path, help="Reporte de Oracle Reports (.rdf, o .xml ya convertido).")
     _add_project_options(rdf)
     _add_debug(rdf)
@@ -353,7 +353,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     old_preview = _command(
         commands, "studio-preview", "Nombre anterior de «vista-previa» (responde siempre en JSON).",
-        '  apex-report-compiler studio-preview --project "proyectos\\P66 - FCR106 - MOVIMIENTO MENSUAL" '
+        '  apex-report-compiler studio-preview --project "proyectos\\P66 - EJ_INSUMOS - USO DE INSUMOS" '
         "--output vista.html --modo estres")
     old_preview.add_argument("--project", required=True, type=Path, help=PROJECT_HELP)
     old_preview.add_argument("--output", "--salida", dest="output", required=True, type=Path,

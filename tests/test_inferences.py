@@ -29,11 +29,11 @@ def quiet(*argv) -> int:
 class InferenceTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
-        self.folder = Path(self._tmp.name) / "proyectos" / "P71 - estado_cuenta"
-        shutil.copytree(ROOT / "proyectos" / "demo" / "estado_cuenta", self.folder,
+        self.folder = Path(self._tmp.name) / "proyectos" / "P71 - cuenta_academica"
+        shutil.copytree(ROOT / "fixtures" / "academico" / "cuenta_academica", self.folder,
                         ignore=shutil.ignore_patterns(".versiones", "*.bak"))
-        self.report = self.folder / "generado" / "estado_cuenta.report.json"
-        self.docx = self.folder / "estado_cuenta.docx"
+        self.report = self.folder / "generado" / "cuenta_academica.report.json"
+        self.docx = self.folder / "cuenta_academica.docx"
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
@@ -67,7 +67,7 @@ class InferenceTests(unittest.TestCase):
         self.assertEqual([item.code for item in found], ["LAYOUT-INFER-002"] * 4)
         self.assertEqual(found[0].severity, "WARNING")
         self.assertIn("Las filas 1 y 2 de la tabla CAJA no tienen marca: se tomaron como títulos", found[0].message)
-        self.assertIn("Corrección propuesta: {{PAGE_HEADER:CAJA}}PAGOS REGISTRADOS EN CAJA.", found[0].suggestion)
+        self.assertIn("Corrección propuesta: {{TABLE_HEADER_REPEAT:CAJA}}PAGOS REGISTRADOS EN CAJA.", found[0].suggestion)
 
     def test_an_inferred_group_row_is_reported(self) -> None:
         self.add_group_row()
@@ -86,7 +86,7 @@ class InferenceTests(unittest.TestCase):
         self.assertEqual(self.infer(), [])
         text = "\n".join(node.text or "" for node in Document(str(self.docx)).element.body.iter(qn("w:t")))
         self.assertIn("{{GROUP:CAJA.ANIO}}", text)
-        self.assertIn("{{PAGE_HEADER:CUOTAS}}", text)
+        self.assertIn("{{TABLE_HEADER_REPEAT:CUOTAS}}", text)
         self.assertEqual(self.compile_to("despues"), before)
 
     def test_explicit_turns_them_into_errors(self) -> None:
@@ -113,13 +113,13 @@ class ProposalTests(unittest.TestCase):
     def test_warnings_do_not_block_and_the_change_is_described(self) -> None:
         from corporate_report_compiler.review import blocking, describe_fix
 
-        report = ROOT / "proyectos" / "demo" / "estado_cuenta" / "generado" / "estado_cuenta.report.json"
+        report = ROOT / "fixtures" / "academico" / "cuenta_academica" / "generado" / "cuenta_academica.report.json"
         issues = validate_project(report, strict=True, check_sql=False).diagnostics.marker_issues
         self.assertTrue(issues)
         self.assertEqual({issue["severity"] for issue in issues}, {"WARNING"})
         self.assertEqual(blocking(issues), [])
         self.assertEqual(blocking([{"code": "X"}]), [{"code": "X"}])               # sin severidad: error
-        self.assertEqual(describe_fix("A", "{{PAGE_HEADER:QA}}A"), "agregue {{PAGE_HEADER:QA}} justo antes de «A»")
+        self.assertEqual(describe_fix("A", "{{TABLE_HEADER_REPEAT:QA}}A"), "agregue {{TABLE_HEADER_REPEAT:QA}} justo antes de «A»")
         self.assertEqual(describe_fix("{{SUM:Q.X}}", "{{COLUMN:Q.X}}"), "cambie {{SUM:Q.X}} por {{COLUMN:Q.X}}")
 
 

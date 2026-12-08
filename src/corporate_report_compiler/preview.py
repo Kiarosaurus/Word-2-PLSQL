@@ -10,7 +10,7 @@ RPT_LAYOUT usa en APEX** (``sql/modo_layout/rpt_layout.pkb``):
   filas de alto exacto que crecen si el dato no entra (el PDF no recorta texto);
 * un párrafo de solo marcadores que quedan vacíos no ocupa alto;
 * el recorrido del cuerpo: cada fila o bloque pide su alto y salta de hoja si no cabe; las
-  cabeceras se repiten, el título del grupo viaja con su primer detalle, un único GROUP_END
+  cabeceras se repiten, el título del grupo viaja con su primer detalle, GROUP_END_BREAK en uno o varios niveles
   abre hoja nueva por grupo, los cierres repiten los títulos GROUP_REPEAT, GROUP_BOTTOM va al pie,
   {{KEEP}}, columnas laterales, {{REPORT_BOTTOM}} y {{PAGE}}/{{PAGES}} en encabezado y pie;
 * los números con TO_CHAR de Oracle (``TM9`` sin máscara, ``###`` si no entran en la máscara).
@@ -26,7 +26,7 @@ Tres juegos de datos ficticios y deterministas:
 * ``extremo`` (ultra compresión): 200 filas, palabras sin espacios que no se pueden partir,
   números con todos sus dígitos y grupos de una sola fila (cada fila abre y cierra su grupo).
 
-Lo que no se puede saber sin la base: los datos reales, las condiciones (SHOW_IF, ROW_IF, filtros)
+Lo que no se puede saber sin la base: los datos reales, las condiciones (SHOW_IF_NONZERO, SHOW_IF_PARAM, filtros)
 y las fórmulas PL/SQL de Reports; esas filas se muestran siempre.
 """
 
@@ -413,7 +413,7 @@ class _Engine:
                 result.append("USUARIO")
             elif kind in {"FIELD", "COLUMN"}:
                 result.append(self._shown(_format(self._value(name), mask)))
-            elif kind == "LABEL":
+            elif kind == "LABEL_IF":
                 if _format(self._value(name), None).strip(" "):
                     result.append(mask or "")
             elif kind in {"SUM", "AVG", "COUNT"}:
@@ -469,7 +469,7 @@ class _Engine:
         visible = markers = False
         if para.get("si") and not self._para_shown(para["si"]):
             if draw and self.query is None:     # como el motor: no ocupa alto; con «Resaltar datos», una marca
-                self._collapsed(x, y, w, "SHOW_IF: " + ", ".join(para["si"]) + " vacías o en 0")
+                self._collapsed(x, y, w, "SHOW_IF_NONZERO: " + ", ".join(para["si"]) + " vacías o en 0")
             return 0.0
         for i, line in enumerate(lines):
             for j, run in enumerate(line):
@@ -578,7 +578,7 @@ class _Engine:
         return state["y"] + _num(para.get("af")) - y
 
     def _para_shown(self, names: list[str]) -> bool:
-        """{{SHOW_IF}} de un párrafo, como el motor: alguna columna con valor distinto de 0."""
+        """{{SHOW_IF_NONZERO}} de un párrafo, como el motor: alguna columna con valor distinto de 0."""
 
         for name in names:
             value = self._value(name)
@@ -831,8 +831,9 @@ class _Engine:
             start = first_group
             for i in range(first_group - 1, -1, -1):
                 cells = rows_all[i].get("cs", [])
-                if len(cells) != 1 or int(_num(cells[0].get("c"), -1)) != 0 \
-                        or int(_num(cells[0].get("sp"), 1)) != len(table.get("w") or []):
+                if ("ho" in rows_all[i] or "hrep" in rows_all[i] or len(cells) != 1
+                        or int(_num(cells[0].get("c"), -1)) != 0
+                        or int(_num(cells[0].get("sp"), 1)) != len(table.get("w") or [])):
                     break
                 start = i
             for i in range(start, first_group):
@@ -879,12 +880,17 @@ class _Engine:
         previous: dict[int, tuple] = {}
         for r in everything:
             self.row, self.sum_rows = r, everything
-            # Un solo GROUP_END: cada grupo en hoja nueva (comprobantes); NO_BREAK sigue en la misma.
-            if group_end is not None and "nb" not in group_end and r > 0 and \
-                    self._key(sample, r - 1, group_end.get("g", [])) != self._key(sample, r, group_end.get("g", [])):
+            if r > 0 and any(
+                (closing.get("br") or (closing is group_end and "nb" not in closing))
+                and self._key(sample, r - 1, closing["g"]) != self._key(sample, r, closing["g"])
+                for closing in closings
+            ):
+                first_changed = next((j for j, row in enumerate(groups)
+                                      if self._key(sample, r - 1, row["g"]) != self._key(sample, r, row["g"])),
+                                     len(groups))
                 self.next_flow_page()
                 self.y = self.top
-                self.draw_rows(table, header)
+                self.draw_rows(table, continued(first_changed))
             new = False
             j = 0
             while j < len(groups):
@@ -1109,7 +1115,7 @@ def render(definition: dict[str, Any], mode: str = "normal", *, title: str = "")
     return (_PAGE.replace("__TITLE__", html.escape(title or "Vista previa")).replace("__MODE__", html.escape(label))
             .replace("__SUMMARY__", html.escape(summary))
             .replace("__NOTE__", "Calculada como RPT_LAYOUT en APEX: misma fuente (Helvetica), mismos cortes de línea "
-                                 "y de hoja. Los datos son ficticios; las condiciones (SHOW_IF, ROW_IF) y las fórmulas "
+                                 "y de hoja. Los datos son ficticios; las condiciones (SHOW_IF_NONZERO, SHOW_IF_PARAM) y las fórmulas "
                                  "PL/SQL no se evalúan: esas filas se muestran siempre.")
             .replace("__ERRORS__", errors).replace("__MARGINS__", html.escape(margins))
             .replace("__WIDTH__", f"{width:.3f}")

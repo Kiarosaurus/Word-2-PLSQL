@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tests.support import private_project, private_project_test
+from tests.support import private_project, private_project_test, private_report, private_word, private_xml
 
 from corporate_report_compiler.cli import main
 from corporate_report_compiler.compiler import compile_project, validate_project
@@ -29,9 +29,9 @@ from corporate_report_compiler.workspace import (
 
 
 ROOT = Path(__file__).resolve().parents[1]
-TEMPLATE = ROOT / "templates" / "estado_cuenta_layout.docx"
-DEMO = ROOT / "proyectos" / "demo" / "estado_cuenta"
-EXAMPLE = DEMO / "generado" / "estado_cuenta.report.json"
+TEMPLATE = ROOT / "templates" / "cuenta_academica_layout.docx"
+DEMO = ROOT / "fixtures" / "academico" / "cuenta_academica"
+EXAMPLE = DEMO / "generado" / "cuenta_academica.report.json"
 
 
 def add_parameters(project: Path, *entries: dict) -> None:
@@ -55,11 +55,11 @@ class ImportDocxTests(unittest.TestCase):
         self.temporary.cleanup()
 
     def demo_copy(self) -> Path:
-        """Copia de la demo estado_cuenta (parámetro P_COD_ALUMNO en el Page Item P71_COD_ALUMNO)."""
+        """Copia de la demo cuenta_academica (parámetro P_COD_ALUMNO en el Page Item P71_COD_ALUMNO)."""
 
-        folder = self.projects / "estado_cuenta"
+        folder = self.projects / "cuenta_academica"
         shutil.copytree(DEMO, folder)
-        return folder / "generado" / "estado_cuenta.report.json"
+        return folder / "generado" / "cuenta_academica.report.json"
 
     def test_reimport_proposes_previous_page_and_lists_pending_placeholders(self) -> None:
         self.assertIsNone(existing_page(self.source, self.projects))
@@ -257,14 +257,14 @@ class ImportDocxTests(unittest.TestCase):
 
     @private_project_test
     def test_reports_filters_and_project_settings_survive_reimport(self) -> None:
-        original = private_project("FCR118_E")
-        source = self.source.parent / "FCR118_E.docx"
-        shutil.copyfile(original / "FCR118_E.docx", source)
-        xml = original / "generado" / "FCR118_E.reports.xml"
+        original = private_project("jerarquia")
+        source = self.source.parent / "jerarquia.docx"
+        shutil.copyfile(private_word(original), source)
+        xml = private_xml(original)
 
         first = import_docx(source, projects_root=self.projects, reports=xml, page="69")
         self.assertFalse(first.diagnostics.has_errors, first.diagnostics.to_dict())
-        project = self.projects / "FCR118_E" / "generado" / "FCR118_E.report.json"
+        project = private_report(self.projects / source.stem)
         raw = json.loads(project.read_text(encoding="utf-8"))
         self.assertEqual(raw["visibility"]["Q_1"]["all_any"], [
             ["MOV_CAR", "MOV_ABO", "CF_ACU_CAR_ANT", "CF_ACU_ABO_ANT"],
@@ -281,18 +281,19 @@ class ImportDocxTests(unittest.TestCase):
         self.assertFalse(updated["visibility"]["Q_1"]["hide_empty_groups"])
         self.assertEqual(next(p["item"] for p in updated["parameters"] if p["name"] == "NUMERO1"),
                          "P69_NUMERO1")
-        self.assertTrue((project.parent / "FCR118_E.reports.xml").is_file())
+        self.assertTrue(private_xml(project.parent.parent).is_file())
 
+    @private_project_test
     def test_reports_visibility_requires_a_data_table(self) -> None:
-        original = private_project("PFR201_3")
-        source = self.source.parent / "PFR201_3.docx"
-        shutil.copyfile(original / "PFR201_3.docx", source)
-        xml = original / "generado" / "PFR201_3.reports.xml"
+        original = private_project("tablas_fijas")
+        source = self.source.parent / "tablas_fijas.docx"
+        shutil.copyfile(private_word(original), source)
+        xml = private_xml(original)
 
         result = import_docx(source, projects_root=self.projects, reports=xml, page="75")
 
         self.assertFalse(result.diagnostics.has_errors, result.diagnostics.to_dict())
-        project = self.projects / "PFR201_3" / "generado" / "PFR201_3.report.json"
+        project = private_report(self.projects / source.stem)
         raw = json.loads(project.read_text(encoding="utf-8"))
         self.assertNotIn("PRINCIPAL", raw["visibility"])
 
@@ -335,22 +336,21 @@ class ReportsNamesTests(unittest.TestCase):
 
 class LayoutTests(unittest.TestCase):
     def test_example_project_uses_the_layout(self) -> None:
-        for name in ("estado_cuenta.docx", "apex_process.sql", "datos_prueba.sql", "rpt_estado_cuenta.sql"):
+        for name in ("cuenta_academica.docx", "apex_process.sql", "datos_prueba.sql", "rpt_cuenta_academica.sql"):
             self.assertTrue((DEMO / name).is_file(), name)
         # La guía de la demo vive en proyectos/demo/.
-        self.assertTrue((DEMO.parent / "README.docx").is_file())
-        for name in ("estado_cuenta.report.json", "layout.json", "validation.json"):
+        for name in ("cuenta_academica.report.json", "layout.json", "validation.json"):
             self.assertTrue((EXAMPLE.parent / name).is_file(), name)
 
     def test_example_outputs_match_a_fresh_compilation(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            copy = Path(directory) / "estado_cuenta"
+            copy = Path(directory) / "cuenta_academica"
             shutil.copytree(DEMO, copy)
-            project = copy / "generado" / "estado_cuenta.report.json"
+            project = copy / "generado" / "cuenta_academica.report.json"
             output, process_directory = workspace_outputs(project)
             result = compile_project(project, output, process_directory=process_directory)
             self.assertTrue(result.valid, result.diagnostics.to_dict())
-            for relative in ("apex_process.sql", "rpt_estado_cuenta.sql", "generado/layout.json",
+            for relative in ("apex_process.sql", "rpt_cuenta_academica.sql", "generado/layout.json",
                              "generado/validation.json"):
                 self.assertEqual((copy / relative).read_bytes(), (DEMO / relative).read_bytes(), relative)
 
@@ -359,10 +359,10 @@ class LayoutTests(unittest.TestCase):
 
     def test_paths_cannot_escape_the_project_folder(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            copy = Path(directory) / "proyectos" / "estado_cuenta"
+            copy = Path(directory) / "proyectos" / "cuenta_academica"
             shutil.copytree(DEMO, copy)
-            shutil.copyfile(copy / "estado_cuenta.docx", Path(directory) / "proyectos" / "fuera.docx")
-            project = copy / "generado" / "estado_cuenta.report.json"
+            shutil.copyfile(copy / "cuenta_academica.docx", Path(directory) / "proyectos" / "fuera.docx")
+            project = copy / "generado" / "cuenta_academica.report.json"
             raw = json.loads(project.read_text(encoding="utf-8"))
             raw["template"] = "../../fuera.docx"
             project.write_text(json.dumps(raw), encoding="utf-8")

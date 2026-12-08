@@ -21,7 +21,7 @@ from corporate_report_compiler.project import skeleton_sql
 from corporate_report_compiler.versions import list_versions
 
 ROOT = Path(__file__).resolve().parents[1]
-DEMO = ROOT / "proyectos" / "demo" / "estado_cuenta"
+DEMO = ROOT / "fixtures" / "academico" / "cuenta_academica"
 
 
 def run(argv: list[str]) -> tuple[int, str, str]:
@@ -34,10 +34,10 @@ def run(argv: list[str]) -> tuple[int, str, str]:
 class DemoCopy(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory()
-        self.folder = Path(self.temporary.name) / "estado_cuenta"
+        self.folder = Path(self.temporary.name) / "cuenta_academica"
         shutil.copytree(DEMO, self.folder, ignore=shutil.ignore_patterns(".versiones"))
-        self.report = self.folder / "generado" / "estado_cuenta.report.json"
-        self.docx = self.folder / "estado_cuenta.docx"
+        self.report = self.folder / "generado" / "cuenta_academica.report.json"
+        self.docx = self.folder / "cuenta_academica.docx"
 
     def tearDown(self) -> None:
         self.temporary.cleanup()
@@ -168,11 +168,10 @@ class DiagnoseMarkerTests(unittest.TestCase):
                 self.assertEqual(diagnose_marker(inner).fix, fix)
 
     def test_edge_cases_give_the_right_reason(self) -> None:
-        self.assertIn("rótulo", diagnose_marker("LABEL:CAJA.ANIO").message)
-        empty_label = diagnose_marker("LABEL:CAJA.ANIO|")
+        self.assertIn("rótulo", diagnose_marker("LABEL_IF:CAJA.ANIO").message)
+        empty_label = diagnose_marker("LABEL_IF:CAJA.ANIO|")
         self.assertIn("rótulo", empty_label.message)
         self.assertIsNone(empty_label.fix)                      # sin rótulo no hay corrección válida
-        self.assertEqual(diagnose_marker("GROUP_END_N0:Q.A").fix, "GROUP_END_N1:Q.A")
         self.assertLess(len(diagnose_marker("X" * 300).message), 80)
         for inner in ("", " ", "|"):
             self.assertIsNone(diagnose_marker(inner).fix)
@@ -183,22 +182,12 @@ class DiagnoseMarkerTests(unittest.TestCase):
         self.assertTrue(hint.message)
 
 
-class AliasAndPaletteCatalogTests(unittest.TestCase):
-    """C-05/C-06: alias explícitos, sinónimos ocultos y ayuda de cada marcador."""
-
-    def test_aliases_are_rewritten_to_their_usual_name(self) -> None:
-        def rewrite(text: str) -> str:
-            return markers.ALIAS_PATTERN.sub(lambda m: "{{" + markers.MARKER_ALIASES[m.group(1).upper()], text)
-
-        self.assertEqual(rewrite("{{GROUP_END_BREAK:Q.A}}"), "{{GROUP_END:Q.A}}")
-        self.assertEqual(rewrite("{{ table_header_repeat :Q}}"), "{{PAGE_HEADER :Q}}")
-        self.assertEqual(rewrite("{{GROUP_END_BREAKS:Q.A}}"), "{{GROUP_END_BREAKS:Q.A}}")
-
+class PaletteCatalogTests(unittest.TestCase):
     def test_catalog_says_where_each_marker_goes_and_what_follows_the_bar(self) -> None:
         catalog = {spec["kind"]: spec for spec in markers.catalog()}
-        self.assertTrue(catalog["KEEP_BOTTOM"]["hidden"])
+        self.assertIn("GROUP_BOTTOM", catalog)
         self.assertIn("detalle", catalog["COLUMN"]["zone_text"])
-        self.assertIn("rótulo", catalog["LABEL"]["argument_help"])
+        self.assertIn("texto", catalog["LABEL_IF"]["argument_help"])
         self.assertIn("formato", catalog["SUM"]["argument_help"])
         self.assertIn("GROUP_END_BREAK", catalog)
 
@@ -224,23 +213,22 @@ class WindowTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name) / "proyectos"
-        shutil.copytree(ROOT / "proyectos" / "demo", self.root / "demo",
+        shutil.copytree(ROOT / "fixtures" / "academico", self.root / "demo",
                         ignore=shutil.ignore_patterns(".versiones", "*.bak"))
         self.bench = Workbench(self.root)
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def test_palette_hides_old_synonyms_and_auto_without_the_reports_model(self) -> None:
-        self.bench.open("demo/estado_cuenta")
+    def test_palette_hides_auto_without_the_reports_model(self) -> None:
+        self.bench.open("demo/cuenta_academica")
         kinds = {spec["kind"]: spec for spec in self.bench.marker_palette()["catalog"]}
-        self.assertNotIn("KEEP_BOTTOM", kinds)
         self.assertNotIn("AUTO", kinds)
         self.assertTrue(kinds["KEEP"]["insert_pair"])
         self.assertFalse(kinds["GROUP"]["insert_pair"])
 
     def test_inserting_where_the_marker_does_not_go_asks_first(self) -> None:
-        self.bench.open("demo/estado_cuenta")
+        self.bench.open("demo/cuenta_academica")
         self.bench.word = FakeWord(zone="page")
         result = self.bench.word_insert_marker("COLUMN", "CAJA", "ANIO")
         self.assertIsNone(result["inserted"])
@@ -252,7 +240,7 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(self.bench.word_insert_marker("COLUMN", "CAJA", "ANIO")["inserted"], "{{COLUMN:CAJA.ANIO}}")
 
     def test_pairs_are_inserted_together(self) -> None:
-        self.bench.open("demo/estado_cuenta")
+        self.bench.open("demo/cuenta_academica")
         self.bench.word = FakeWord()
         self.bench.word_insert_pair("KEEP")
         self.assertEqual(self.bench.word.inserted, ["{{KEEP}}", "{{KEEP_END}}"])
@@ -260,36 +248,34 @@ class WindowTests(unittest.TestCase):
             self.bench.word_insert_pair("GROUP")
 
     def test_palette_folds_group_end_variants_into_a_popup_and_opens_before_closing(self) -> None:
-        self.bench.open("demo/estado_cuenta")
+        self.bench.open("demo/cuenta_academica")
         catalog = self.bench.marker_palette()["catalog"]
         kinds = [spec["kind"] for spec in catalog]
         popups = {spec["kind"]: spec.get("popup") for spec in catalog}
-        for folded in ("GROUP_END_NO_BREAK", "GROUP_END_N", "GROUP_END_BREAK"):
-            self.assertNotIn(folded, kinds)
-        self.assertEqual(popups["GROUP_END"], "group_end")
+        self.assertNotIn("GROUP_END_NO_BREAK", kinds)
+        self.assertEqual(popups["GROUP_END_BREAK"], "group_end")
         self.assertEqual(popups["GENERATED_AT"], "generated_at")
         self.assertIsNone(popups["GROUP"])
-        for opening, closing in (("GROUP", "GROUP_END"), ("KEEP", "KEEP_END"), ("COLUMNS", "COLUMNS_END"),
+        for opening, closing in (("GROUP", "GROUP_END_BREAK"), ("KEEP", "KEEP_END"), ("COLUMNS", "COLUMNS_END"),
                                  ("TABLE", "AFTER")):
             self.assertLess(kinds.index(opening), kinds.index(closing))
 
     def test_group_end_and_generated_at_are_built_in_their_popups(self) -> None:
-        self.bench.open("demo/estado_cuenta")
+        self.bench.open("demo/cuenta_academica")
         build = self.bench.group_end_text
         self.assertEqual(build("caja.anio", "no_break"), "{{GROUP_END_NO_BREAK:CAJA.ANIO}}")
-        self.assertEqual(build("CAJA.ANIO", "break"), "{{GROUP_END:CAJA.ANIO}}")
-        self.assertEqual(build("CAJA.ANIO", "level", "2"), "{{GROUP_END_N2:CAJA.ANIO}}")
-        self.assertEqual(build("F_tip_com", "level", 1), "{{GROUP_END_N1:F_TIP_COM}}")
-        for name, mode, level in (("", "no_break", 1), ("CAJA.ANIO", "level", 0), ("CAJA.ANIO", "otro", 1)):
+        self.assertEqual(build("CAJA.ANIO", "break"), "{{GROUP_END_BREAK:CAJA.ANIO}}")
+        self.assertEqual(build("F_tip_com", "break"), "{{GROUP_END_BREAK:F_TIP_COM}}")
+        for name, mode in (("", "no_break"), ("CAJA.ANIO", "otro")):
             with self.assertRaises(ServiceError):
-                build(name, mode, level)
+                build(name, mode)
         self.assertEqual(self.bench.generated_at_text(""), "{{GENERATED_AT}}")
         self.assertEqual(self.bench.generated_at_text(" HH24:MI "), "{{GENERATED_AT|HH24:MI}}")
         with self.assertRaises(ServiceError):
             self.bench.generated_at_text("DD|MM")
 
     def test_group_end_popup_lists_the_groups_already_in_the_word(self) -> None:
-        self.bench.open("demo/estado_cuenta")
+        self.bench.open("demo/cuenta_academica")
         document = Document()
         one = document.add_table(rows=3, cols=2)
         one.cell(0, 0).text = "{{GROUP:Q.CTA}}Cuenta {{FIELD:Q.CTA}}"
@@ -298,37 +284,37 @@ class WindowTests(unittest.TestCase):
         two.cell(0, 0).text = "{{GROUP:R.ANIO}}"
         two.cell(1, 0).text = "{{GROUP_REPEAT:R.MES}}"
         two.cell(2, 0).text = "{{COLUMN:R.IMP}}"
-        two.cell(3, 0).text = "{{GROUP_END_N1:R.MES}}Total mes"
+        two.cell(3, 0).text = "{{GROUP_END_NO_BREAK:R.MES}}Total mes"
         document.add_table(rows=1, cols=1).cell(0, 0).text = "Sin grupos"
-        document.save(str(self.root / "demo" / "estado_cuenta" / "estado_cuenta.docx"))
+        document.save(str(self.root / "demo" / "cuenta_academica" / "cuenta_academica.docx"))
         tables = self.bench.group_end_options()["tables"]
         self.assertEqual([table["table"] for table in tables], [1, 2])
-        self.assertEqual(tables[0]["suggested"], ["{{GROUP_END_NO_BREAK:Q.CTA}}", "{{GROUP_END:Q.CTA}}"])
-        self.assertEqual([end["text"] for end in tables[1]["ends"]], ["{{GROUP_END_N1:R.MES}}"])
-        self.assertEqual(tables[1]["suggested"], ["{{GROUP_END_N2:R.ANIO}}"])     # N1 ya está en el Word
+        self.assertEqual(tables[0]["suggested"], ["{{GROUP_END_NO_BREAK:Q.CTA}}", "{{GROUP_END_BREAK:Q.CTA}}"])
+        self.assertEqual([end["text"] for end in tables[1]["ends"]], ["{{GROUP_END_NO_BREAK:R.MES}}"])
+        self.assertEqual(tables[1]["suggested"], ["{{GROUP_END_NO_BREAK:R.ANIO}}", "{{GROUP_END_BREAK:R.ANIO}}"])
 
     def test_popup_markers_are_inserted_with_the_cursor_check(self) -> None:
-        self.bench.open("demo/estado_cuenta")
+        self.bench.open("demo/cuenta_academica")
         self.bench.word = FakeWord(zone="page")
-        warned = self.bench.word_insert_text("{{GROUP_END_N2:CAJA.ANIO}}")
+        warned = self.bench.word_insert_text("{{GROUP_END_NO_BREAK:CAJA.ANIO}}")
         self.assertIsNone(warned["inserted"])
-        self.assertIn("GROUP_END_N2", warned["warning"])
+        self.assertIn("GROUP_END_NO_BREAK", warned["warning"])
         self.assertEqual(self.bench.word_insert_text("{{GENERATED_AT|HH24:MI}}")["inserted"], "{{GENERATED_AT|HH24:MI}}")
         with self.assertRaises(ServiceError):
-            self.bench.word_insert_text("{{GROUP_END_N1_NO_BREAK:CAJA.ANIO}}")
+            self.bench.word_insert_text("{{GRUPO_CIERRE_INVALIDO:CAJA.ANIO}}")
 
     def test_library_warns_when_the_folder_page_is_not_the_page_items_page(self) -> None:
-        (self.root / "demo" / "estado_cuenta").rename(self.root / "demo" / "P70 - estado_cuenta")
-        entry = next(item for item in self.bench.library()["projects"] if item["code"] == "estado_cuenta")
+        (self.root / "demo" / "cuenta_academica").rename(self.root / "demo" / "P70 - cuenta_academica")
+        entry = next(item for item in self.bench.library()["projects"] if item["code"] == "cuenta_academica")
         self.assertIn("P70", entry["page_mismatch"])
         self.assertIn("P71", entry["page_mismatch"])
 
     def test_sync_adds_the_constants_the_word_asks_for(self) -> None:
-        report = self.root / "demo" / "estado_cuenta" / "generado" / "estado_cuenta.report.json"
+        report = self.root / "demo" / "cuenta_academica" / "generado" / "cuenta_academica.report.json"
         raw = json.loads(report.read_text(encoding="utf-8"))
         del raw["constants"]["SISTEMA"]
         report.write_text(json.dumps(raw), encoding="utf-8")
-        self.bench.open("demo/estado_cuenta")
+        self.bench.open("demo/cuenta_academica")
         result = self.bench.sync_project()
         self.assertTrue(result["changed"])
         self.assertIn("SISTEMA", json.loads(report.read_text(encoding="utf-8"))["constants"])

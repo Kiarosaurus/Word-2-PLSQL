@@ -82,7 +82,7 @@ Si el código no indica otra cosa: Corrija esa propiedad en el .report.json (el 
 | LAYOUT-REPORTS-015 | Una función de Reports choca con un nombre del package generado. | Renómbrela. | 13.4 |
 | LAYOUT-REPORTS-016 | Una función perdió su prefijo de paquete o esquema. | Revise el override: al quitar solo el DB link debe conservarse el prefijo. | 11 |
 | LAYOUT-REPORTS-020 | Un disparador del RDF que oculta datos no se convirtió. | Vea el detalle: referencias, reglas que ya aplica la tabla y opciones según el alcance. | 11 |
-| LAYOUT-REPORTS-021 | Un disparador de campo o texto fijo del RDF no coincide con el Word. | Vea el detalle: condición del RDF, lo que hace hoy el Word y cómo declararla con {{SHOW_IF}} o {{LABEL}}. | 11 |
+| LAYOUT-REPORTS-021 | Un disparador de campo o texto fijo del RDF no coincide con el Word. | Vea el detalle: condición del RDF, lo que hace hoy el Word y cómo declararla con {{SHOW_IF_NONZERO}} o {{LABEL_IF}}. | 11 |
 
 ## LAYOUT-DBLINK: Esquemas y DB links
 
@@ -113,7 +113,7 @@ Si el código no indica otra cosa: Agregue la marca propuesta (o use --corregir)
 |---|---|---|---|
 | LAYOUT-INFER-001 | Una fila se interpretó como fila de grupo sin marca de grupo. | Lo que indica el mensaje. | 13.5.3 |
 | LAYOUT-INFER-002 | Unas filas se interpretaron como títulos que se repiten en cada hoja, sin marca. | Lo que indica el mensaje. | 13.5.3 |
-| LAYOUT-INFER-003 | Se aplicó la condición de un disparador de campo del RDF sin marca en el Word. | Escriba el {{SHOW_IF:...}} que indica el mensaje al inicio del párrafo: así queda explícito. | 11 |
+| LAYOUT-INFER-003 | Se aplicó la condición de un disparador de campo del RDF sin marca en el Word. | Escriba el {{SHOW_IF_NONZERO:...}} que indica el mensaje al inicio del párrafo: así queda explícito. | 11 |
 
 ## LAYOUT-KEEP: Bloques en una sola hoja (KEEP)
 
@@ -129,17 +129,17 @@ Si el código no indica otra cosa: Agregue la marca propuesta (o use --corregir)
 
 | Código | Qué significa | Qué hacer | Manual |
 |---|---|---|---|
-| LAYOUT-SHOWIF-001 | SHOW_IF, HIDE_EMPTY o SHOW_EMPTY fuera de su lugar. | SHOW_IF: fila de detalle, fila {{GROUP:...}}, párrafo del cuerpo o celda fija; HIDE_EMPTY y SHOW_EMPTY: fila {{GROUP:...}}. | 11 |
-| LAYOUT-SHOWIF-002 | SHOW_IF sin columnas o con un nombre inválido. | Use CONSULTA.COLUMNA separadas por comas (en una tabla de datos, de su consulta). | 11 |
+| LAYOUT-SHOWIF-001 | SHOW_IF_NONZERO, HIDE_EMPTY o SHOW_EMPTY fuera de su lugar. | SHOW_IF_NONZERO: fila de detalle, fila {{GROUP:...}}, párrafo del cuerpo o celda fija; HIDE_EMPTY y SHOW_EMPTY: fila {{GROUP:...}}. | 11 |
+| LAYOUT-SHOWIF-002 | SHOW_IF_NONZERO sin columnas o con un nombre inválido. | Use CONSULTA.COLUMNA separadas por comas (en una tabla de datos, de su consulta). | 11 |
 | LAYOUT-SHOWIF-003 | SHOW_EMPTY mal ubicado o combinado. | Lo que indica el mensaje. | 11 |
 
-## LAYOUT-ROW-IF: Filas condicionales (ROW_IF)
+## LAYOUT-ROW-IF: Filas condicionales (SHOW_IF_PARAM)
 
 | Código | Qué significa | Qué hacer | Manual |
 |---|---|---|---|
-| LAYOUT-ROW-IF-001 | ROW_IF fuera de una fila estática del cuerpo. | Lo que indica el mensaje. | 13.5.5 |
-| LAYOUT-ROW-IF-002 | ROW_IF en un lugar no admitido o más de uno por fila. | Lo que indica el mensaje. | 13.5.5 |
-| LAYOUT-ROW-IF-003 | ROW_IF usa un parámetro que no es VARCHAR2 o no existe. | Lo que indica el mensaje. | 13.5.5 |
+| LAYOUT-ROW-IF-001 | SHOW_IF_PARAM fuera de una fila estática del cuerpo. | Lo que indica el mensaje. | 13.5.5 |
+| LAYOUT-ROW-IF-002 | SHOW_IF_PARAM en un lugar no admitido o más de uno por fila. | Lo que indica el mensaje. | 13.5.5 |
+| LAYOUT-ROW-IF-003 | SHOW_IF_PARAM usa un parámetro que no es VARCHAR2 o no existe. | Lo que indica el mensaje. | 13.5.5 |
 
 ## LAYOUT-SIDE: Tablas lado a lado (COLUMNS)
 

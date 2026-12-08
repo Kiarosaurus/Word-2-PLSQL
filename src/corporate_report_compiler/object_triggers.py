@@ -5,12 +5,12 @@ no dibuja objetos de Reports sino el Word, así que cada disparador se compara c
 ya declara en el párrafo donde está ese campo o ese texto:
 
 - el propio {{FIELD}} (un valor nulo no imprime nada),
-- un {{LABEL:Q.X|texto}} (el texto sale si Q.X tiene valor),
-- un {{SHOW_IF:Q.X}} en el párrafo (sale si Q.X tiene valor distinto de 0).
+- un {{LABEL_IF:Q.X|texto}} (el texto sale si Q.X tiene valor),
+- un {{SHOW_IF_NONZERO:Q.X}} en el párrafo (sale si Q.X tiene valor distinto de 0).
 
 Solo se reconocen condiciones de una columna con las formas que usan los RDF reales
 («IS NULL», «NVL(:X,0)=0», «:X > 0»...). Lo que coincide no se informa; un campo cuyo párrafo
-solo tiene marcadores recibe el {{SHOW_IF}} equivalente (LAYOUT-INFER-003, salvo "explicit");
+solo tiene marcadores recibe el {{SHOW_IF_NONZERO}} equivalente (LAYOUT-INFER-003, salvo "explicit");
 lo demás es LAYOUT-REPORTS-021 con su detalle. Los textos fijos nunca se completan solos: el
 Word no los nombra (solo trae el texto, que puede repetirse), así que solo se verifican.
 """
@@ -141,8 +141,8 @@ def _covers(model: Any, rule: ShowRule, *, label: str | None = None, show_if: li
 def _where(entry: dict[str, Any]) -> str:
     conditions = []
     if entry["block"].get("si"):
-        conditions.append("{{SHOW_IF:" + ", ".join(entry["block"]["si"]) + "}}")
-    conditions += [f"{{{{LABEL:{column}|{text}}}}}" for column, text in entry["labels"]]
+        conditions.append("{{SHOW_IF_NONZERO:" + ", ".join(entry["block"]["si"]) + "}}")
+    conditions += [f"{{{{LABEL_IF:{column}|{text}}}}}" for column, text in entry["labels"]]
     shown = " ".join(conditions) or "sin condición"
     return f"{entry['location']}: {shown}"
 
@@ -150,25 +150,25 @@ def _where(entry: dict[str, Any]) -> str:
 def _options(model: Any, rule: ShowRule | None, *, text: bool) -> list[str]:
     if rule is None:
         return [
-            "{{SHOW_IF:Q.COL}} al inicio del párrafo: se imprime si Q.COL tiene valor distinto de 0 (texto no vacío). "
+            "{{SHOW_IF_NONZERO:Q.COL}} al inicio del párrafo: se imprime si Q.COL tiene valor distinto de 0 (texto no vacío). "
             "Para otra condición, agregue al final del SELECT una columna CASE WHEN <condición> THEN 1 END y use "
-            "SHOW_IF sobre ella.",
-            "{{LABEL:Q.COL|texto}}: el texto sale si Q.COL tiene valor (incluido el 0).",
+            "SHOW_IF_NONZERO sobre ella.",
+            "{{LABEL_IF:Q.COL|texto}}: el texto sale si Q.COL tiene valor (incluido el 0).",
             _REVIEWED,
         ]
     target = _qualified(model, rule.column) or f"CONSULTA.{rule.column}"
     numeric = _datatype(model, rule.column) == "N"
-    options = [f"{{{{SHOW_IF:{target}}}}} al inicio del párrafo: se imprime si {target} tiene valor distinto de 0 "
+    options = [f"{{{{SHOW_IF_NONZERO:{target}}}}} al inicio del párrafo: se imprime si {target} tiene valor distinto de 0 "
                "(texto no vacío). Si el párrafo tiene otros datos que deben imprimirse igual, sepárelo en su "
                "propio párrafo o celda."]
     if rule.test == VALUE and numeric:
-        options.append("SHOW_IF también oculta el 0, que Reports sí imprimía: si importa, agregue al final del SELECT "
-                       f"CASE WHEN {rule.column} IS NOT NULL THEN 1 END con un alias y use SHOW_IF sobre ese alias.")
+        options.append("SHOW_IF_NONZERO también oculta el 0, que Reports sí imprimía: si importa, agregue al final del SELECT "
+                       f"CASE WHEN {rule.column} IS NOT NULL THEN 1 END con un alias y use SHOW_IF_NONZERO sobre ese alias.")
     if rule.test == POSITIVE:
-        options.append("SHOW_IF imprime también los negativos, que Reports ocultaba: si pueden darse, use una columna "
-                       f"CASE WHEN {rule.column} > 0 THEN 1 END al final del SELECT y SHOW_IF sobre ella.")
+        options.append("SHOW_IF_NONZERO imprime también los negativos, que Reports ocultaba: si pueden darse, use una columna "
+                       f"CASE WHEN {rule.column} > 0 THEN 1 END al final del SELECT y SHOW_IF_NONZERO sobre ella.")
     if text:
-        options.append(f"Para un rótulo: {{{{LABEL:{target}|texto}}}} sale si {target} tiene valor (incluido el 0)"
+        options.append(f"Para un rótulo: {{{{LABEL_IF:{target}|texto}}}} sale si {target} tiene valor (incluido el 0)"
                        + ("." if rule.test == VALUE or not numeric else "; no sirve para «distinto de 0»."))
     options.append(_REVIEWED)
     return options
@@ -197,7 +197,7 @@ def object_triggers(model: Any, paragraphs: list[dict[str, Any]], diagnostics: A
                     used: dict[str, set[str]] | None = None) -> list[dict[str, Any]]:
     """Compara los disparadores de campos y textos del RDF con el Word; devuelve cómo quedó cada uno.
 
-    ``used``: columnas que el Word ya usa por consulta. Un SHOW_IF solo se aplica solo sobre una
+    ``used``: columnas que el Word ya usa por consulta. Un SHOW_IF_NONZERO solo se aplica solo sobre una
     columna del SELECT o sobre una fórmula ya usada (las demás no se convierten al package).
     """
 
@@ -233,7 +233,7 @@ def object_triggers(model: Any, paragraphs: list[dict[str, Any]], diagnostics: A
             own = next((resolved.rsplit(".", 1)[-1] for written, resolved in place["fields"]
                         if written == name or resolved == _qualified(model, source or "")), None)
             if rule is not None and (_covers(model, rule, own=own) or _covers(model, rule, show_if=place["block"].get("si"))):
-                done.append("equivalente" if _covers(model, rule, own=own) else "SHOW_IF del Word")
+                done.append("equivalente" if _covers(model, rule, own=own) else "SHOW_IF_NONZERO del Word")
             else:
                 missing.append(place)
         if not missing:
@@ -251,19 +251,19 @@ def object_triggers(model: Any, paragraphs: list[dict[str, Any]], diagnostics: A
                 diagnostics.warning(
                     "LAYOUT-INFER-003",
                     f"El campo {name} del RDF se oculta si no cumple «{rule.text()}» (disparador de formato): se "
-                    f"aplicó {{{{SHOW_IF:{target}}}}} a su párrafo. El reporte sale como en Reports; solo falta "
+                    f"aplicó {{{{SHOW_IF_NONZERO:{target}}}}} a su párrafo. El reporte sale como en Reports; solo falta "
                     "dejarlo escrito en el Word.",
                     location=place["location"], origin=place.get("origin"),
-                    suggestion=f"Agregue {{{{SHOW_IF:{target}}}}} al inicio del párrafo del campo."
-                               + (" Diferencia: SHOW_IF imprime también los negativos." if rule.test == POSITIVE else ""))
-            result.append({**entry, "status": "convertido", "rule": f"{rule.text()} (SHOW_IF aplicado)"})
+                    suggestion=f"Agregue {{{{SHOW_IF_NONZERO:{target}}}}} al inicio del párrafo del campo."
+                               + (" Diferencia: SHOW_IF_NONZERO imprime también los negativos." if rule.test == POSITIVE else ""))
+            result.append({**entry, "status": "convertido", "rule": f"{rule.text()} (SHOW_IF_NONZERO aplicado)"})
             continue
         why = ("su condición no tiene una forma reconocible" if rule is None else
                "su párrafo tiene otro texto o datos, y la condición ocultaría todo el párrafo" if not only_markers else
                'el proyecto está en modo explícito ("explicit": true)' if explicit else
                f"{rule.column} no es una columna del SELECT ni una fórmula que el Word ya use"
                if not target or not usable(rule.column) else
-               "SHOW_IF ocultaría también el 0, que Reports imprimía")
+               "SHOW_IF_NONZERO ocultaría también el 0, que Reports imprimía")
         _warn(diagnostics, "campo", name, info["code"], rule, [_where(place) for place in missing],
               f"No se aplicó solo porque {why}.", missing[0], model, text=False)
         result.append({**entry, "status": "pendiente"})
@@ -287,7 +287,7 @@ def object_triggers(model: Any, paragraphs: list[dict[str, Any]], diagnostics: A
                     break
             if match is not None:
                 used.add(match)
-                result.append({**entry, "status": "convertido", "rule": f"{rule.text()} (LABEL o SHOW_IF del Word)"})
+                result.append({**entry, "status": "convertido", "rule": f"{rule.text()} (LABEL_IF o SHOW_IF_NONZERO del Word)"})
                 continue
             if _reviewed(reviewed, name, info["code"], entry, result):
                 continue

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-import os
 import shutil
 import subprocess
 import re
@@ -13,14 +12,14 @@ from docx.oxml.ns import qn
 from corporate_report_compiler.compiler import compile_project, validate_project
 from corporate_report_compiler.studio import create_from_queries, create_from_rdf, preview_project
 from corporate_report_compiler.reports_model import find_rwconverter
-from tests.support import private_project_test
+from tests.support import private_file, private_project_test
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def projects():
-    folder = ROOT / "proyectos" if os.environ.get("PRINT_PRIVATE_PROJECT_TESTS") == "1" else ROOT / "proyectos" / "demo"
+    folder = ROOT / "fixtures" / "academico"
     return sorted(folder.rglob("*.report.json"))
 
 
@@ -40,9 +39,6 @@ def test_corpus_validation_compilation_and_preview(tmp_path):
 
 def test_xml_import_round_trip(tmp_path):
     sources = [ROOT / "tests" / "fixtures" / "reports_demo.xml"]
-    if os.environ.get("PRINT_PRIVATE_PROJECT_TESTS") == "1":
-        sources += sorted(path for path in (ROOT / "proyectos").rglob("*.reports.xml")
-                          if ".versiones" not in path.parts)
     for xml in sources:
         result = create_from_rdf(xml, tmp_path / "projects")
         assert result["project"], (xml, result)
@@ -85,7 +81,7 @@ def test_rdf_word_uses_compact_operational_style_and_complete_markers(tmp_path):
 
 
 def test_reference_pdf_is_available_and_readable():
-    original = ROOT / "proyectos/demo/estado_cuenta/ejemplo_estado_cuenta.pdf"
+    original = ROOT / "fixtures/academico/cuenta_academica/ejemplo_cuenta_academica.pdf"
     assert original.read_bytes().startswith(b"%PDF-")
     pdfinfo = shutil.which("pdfinfo")
     if pdfinfo:
@@ -95,25 +91,18 @@ def test_reference_pdf_is_available_and_readable():
 
 @private_project_test
 def test_deploy_reference_pdf_structure_when_available():
-    archive = ROOT.parent / "Migración"
     pdfinfo, pdftotext = shutil.which("pdfinfo"), shutil.which("pdftotext")
-    if not archive.is_dir() or not pdfinfo or not pdftotext:
+    if not pdfinfo or not pdftotext:
         return
-    emitted_names = ("emitido", "generado")            # el PDF que produce el compilador (cambió de nombre)
-    originals = [path for path in archive.rglob("*") if path.suffix.lower() == ".pdf"
-                 and any(code in path.name.upper() for code in ("PFR201_3", "PSR308W_1I", "PSR308Y", "RPC004", "FCR118_E"))
-                 and not any(name in path.name.lower() for name in emitted_names)]
-    assert len(originals) >= 5
-    for path in originals:
+    original = private_file("pdf_original")
+    emitted = private_file("pdf_emitido")
+    for path in (original, emitted):
         metadata = subprocess.run([pdfinfo, str(path)], capture_output=True, text=True, check=True).stdout
         pages = re.search(r"^Pages:\s*(\d+)", metadata, re.M)
         assert pages and int(pages.group(1)) >= 1, path
         extracted = subprocess.run([pdftotext, "-f", "1", "-l", "1", str(path), "-"],
                                    capture_output=True, text=True, errors="replace", check=True).stdout
         assert len(extracted.strip()) > 100, path
-    original = next(path for path in originals if path.name.lower() == "fcr118_e - original.pdf")
-    emitted = next(path for path in archive.rglob("*")
-                   if path.name.lower() in {f"fcr118_e - {name}.pdf" for name in emitted_names})
     def numbers(path):
         text = subprocess.run([pdftotext, str(path), "-"], capture_output=True,
                               text=True, errors="replace", check=True).stdout
@@ -124,9 +113,9 @@ def test_deploy_reference_pdf_structure_when_available():
 
 @private_project_test
 def test_real_rdf_import_when_converter_and_archive_available(tmp_path):
-    archive = ROOT.parent / "Migración" / "22-10-2026" / "FCR118_E.RDF"
-    if not archive.is_file() or find_rwconverter() is None:
+    if find_rwconverter() is None:
         return
+    archive = private_file("rdf_binario")
     imported = create_from_rdf(archive, tmp_path / "projects", page="70")
     assert imported["project"], imported
     assert validate_project(Path(imported["project"]), strict=False).valid

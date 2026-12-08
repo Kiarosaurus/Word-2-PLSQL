@@ -92,12 +92,12 @@ class ServiceWordTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name) / "proyectos"
-        shutil.copytree(ROOT / "proyectos" / "demo", self.root / "demo",
+        shutil.copytree(ROOT / "fixtures" / "academico", self.root / "demo",
                         ignore=shutil.ignore_patterns(".versiones", "*.bak"))
         self.bench = Workbench(self.root)
         self.word = FakeWord()
         self.bench.word = self.word
-        self.bench.open("demo/estado_cuenta")
+        self.bench.open("demo/cuenta_academica")
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
@@ -114,8 +114,8 @@ class ServiceWordTests(unittest.TestCase):
         self.assertEqual(text("PAGE"), "{{PAGE}}")
         self.assertEqual(text("PAGE", mask="99"), "{{PAGE}}")                 # PAGE no lleva formato
         self.assertEqual(text("TABLE_HEADER", "ALUMNO"), "{{TABLE_HEADER:ALUMNO}}")
-        self.assertEqual(text("LABEL", "ALUMNO", "SEDE"), "{{LABEL:ALUMNO.SEDE|Rótulo:}}")
-        self.assertEqual(text("GROUP_END_N", "ALUMNO", "SEDE"), "{{GROUP_END_N1:ALUMNO.SEDE}}")
+        self.assertEqual(text("LABEL_IF", "ALUMNO", "SEDE"), "{{LABEL_IF:ALUMNO.SEDE|Rótulo:}}")
+        self.assertEqual(text("GROUP_END_BREAK", "ALUMNO", "SEDE"), "{{GROUP_END_BREAK:ALUMNO.SEDE}}")
         self.assertEqual(text("COLUMNS"), "{{COLUMNS:80,80|6}}")              # se completa a mano
         with self.assertRaises(ServiceError):
             text("COLUMN", "ALUMNO")
@@ -124,18 +124,18 @@ class ServiceWordTests(unittest.TestCase):
 
     def test_insert_marker_and_go_to_a_problem(self) -> None:
         self.bench.word_insert_marker("COLUMN", "ALUMNO", "NOMBRE")
-        self.assertEqual(self.word.calls[-1], ("insert_text", "estado_cuenta.docx", "{{COLUMN:ALUMNO.NOMBRE}}"))
-        docx = self.root / "demo" / "estado_cuenta" / "estado_cuenta.docx"
+        self.assertEqual(self.word.calls[-1], ("insert_text", "cuenta_academica.docx", "{{COLUMN:ALUMNO.NOMBRE}}"))
+        docx = self.root / "demo" / "cuenta_academica" / "cuenta_academica.docx"
         paragraph = next(p for p in Document(str(docx)).element.body.iter(qn("w:p"))
                          if "".join(t.text or "" for t in p.iter(qn("w:t"))).strip())
         origin = SourceLocator().locate(paragraph)
         self.bench.word_go(origin)
         call = self.word.calls[-1]
-        self.assertEqual((call[0], call[1], call[2]), ("go_to", "estado_cuenta.docx", origin))
+        self.assertEqual((call[0], call[1], call[2]), ("go_to", "cuenta_academica.docx", origin))
         self.assertTrue(call[3])
         with self.assertRaises(ServiceError):
             self.bench.word_go({"file": "q_alumno.sql"})                      # un problema del SQL: no está en Word
-        self.word.fail = "Haga clic en estado_cuenta.docx donde quiere insertar y vuelva a intentarlo."
+        self.word.fail = "Haga clic en cuenta_academica.docx donde quiere insertar y vuelva a intentarlo."
         with self.assertRaises(ServiceError) as raised:
             self.bench.word_insert_marker("PAGE")
         self.assertIn("Haga clic", str(raised.exception))
@@ -207,6 +207,46 @@ class WordStateTests(unittest.TestCase):
 class RealWordTests(unittest.TestCase):
     """Abre un Word oculto aparte (no toca el que esté usando la persona)."""
 
+    def test_group_highlights_save_once_and_keep_other_markers_uncolored(self) -> None:
+        import pythoncom
+        import win32com.client
+
+        from corporate_report_compiler.app.watcher import signature
+        from corporate_report_compiler.app.word_link import GROUP_COLORS, GROUP_ERROR_COLOR
+        from corporate_report_compiler.diagnostics import Diagnostics
+        from corporate_report_compiler.layout_reader import read_layout_template
+
+        pythoncom.CoInitialize()
+        app = win32com.client.DispatchEx("Word.Application")
+        app.Visible = False
+        app.DisplayAlerts = 0
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "grupos.docx"
+                source = Document()
+                opening = source.add_table(rows=5, cols=1)
+                samples = ["{{GROUP_REPEAT:Q.A}}", "{{GROUP:Q.B}}", "{{COLUMN:Q.V}}",
+                           "{{GROUP_END_NO_BREAK:Q.B}}", "{{GROUP_END_BREAK:Q.A}}"]
+                for index, text in enumerate(samples):
+                    opening.cell(index, 0).text = text
+                wrong = "{{GROUP_END_NO_BREAK:Q.C}}"
+                source.add_paragraph(wrong)
+                source.save(path)
+                diagnostics = Diagnostics()
+                read_layout_template(path, diagnostics)
+                link = WordLink(connect=lambda: app, same_thread=True)
+                document = app.Documents.Open(str(path))
+                saved = link.highlight_groups(path, diagnostics.group_levels, signature(path))
+                self.assertIsNotNone(saved)
+                expected = [GROUP_COLORS[0], GROUP_COLORS[1], 0, GROUP_COLORS[1], GROUP_COLORS[0], GROUP_ERROR_COLOR]
+                actual = [link._find(document.Content, text, 0).HighlightColorIndex for text in [*samples, wrong]]
+                self.assertEqual(actual, expected)
+                self.assertIsNone(link.highlight_groups(path, diagnostics.group_levels, saved))
+                self.assertEqual(signature(path), saved)
+                document.Close(0)
+        finally:
+            app.Quit(0)
+
     def test_go_to_every_paragraph_and_insert(self) -> None:
         import pythoncom
         import win32com.client
@@ -221,8 +261,8 @@ class RealWordTests(unittest.TestCase):
         word_link._foreground = lambda window, application: None
         try:
             with tempfile.TemporaryDirectory() as folder:
-                docx = Path(folder) / "estado_cuenta.docx"
-                shutil.copy(ROOT / "proyectos" / "demo" / "estado_cuenta" / "estado_cuenta.docx", docx)
+                docx = Path(folder) / "cuenta_academica.docx"
+                shutil.copy(ROOT / "fixtures" / "academico" / "cuenta_academica" / "cuenta_academica.docx", docx)
                 document = app.Documents.Open(str(docx))
                 link = WordLink(connect=lambda: app, same_thread=True)
                 locator = SourceLocator()

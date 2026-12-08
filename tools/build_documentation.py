@@ -22,7 +22,7 @@ from pathlib import Path
 from docx import Document
 from docx.enum.section import WD_SECTION
 from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT, WD_TABLE_ALIGNMENT
-from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_TAB_ALIGNMENT, WD_TAB_LEADER
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
@@ -374,7 +374,7 @@ def normalize_links(text: str) -> str:
 def is_block_start(stripped: str) -> bool:
     return (
         not stripped
-        or stripped.startswith(("```", "|", "#"))
+        or stripped.startswith(("```", "|", "#", ":::"))
         or LIST_ITEM.match(stripped) is not None
     )
 
@@ -391,16 +391,121 @@ def add_list_item(document: Document, marker: str, text: str, level: int) -> Non
     add_inline(p, text)
 
 
+def add_manual_index(document: Document, lines: list[str]) -> None:
+    """Índice interno con destinos en las páginas del manual."""
+
+    document.add_paragraph("Índice", style="Heading 1")
+    page = 1
+    for line in lines:
+        if line == ":::pagina":
+            page += 1
+        if not line.startswith("## "):
+            continue
+        label = line[3:]
+        paragraph = document.add_paragraph()
+        paragraph.paragraph_format.tab_stops.add_tab_stop(Cm(16.0), WD_TAB_ALIGNMENT.RIGHT, WD_TAB_LEADER.DOTS)
+        link = OxmlElement("w:hyperlink")
+        link.set(qn("w:anchor"), manual_bookmark(label))
+        run = OxmlElement("w:r")
+        properties = OxmlElement("w:rPr")
+        color = OxmlElement("w:color")
+        color.set(qn("w:val"), "245085")
+        properties.append(color)
+        run.append(properties)
+        value = OxmlElement("w:t")
+        value.text = label
+        run.append(value)
+        link.append(run)
+        paragraph._p.append(link)
+        paragraph.add_run(f"\t{page}")
+
+
+def manual_bookmark(label: str) -> str:
+    return "manual_" + re.match(r"\d+", label).group()
+
+
+def add_manual_flow(document: Document) -> None:
+    table = document.add_table(rows=0, cols=2)
+    table.alignment = WD_TABLE_ALIGNMENT.CENTER
+    table.autofit = False
+    for column in table.columns:
+        column.width = Cm(8)
+    for pair in (
+        ("A · Migrar Oracle Reports", "B · Crear desde una idea"),
+        ("Capturas del diseño y del PDF\nPrompt de plantilla", "Objetivo, filtros y esquema\nPrompt de reporte nuevo"),
+        ("Word + RDF o XML si está disponible", "Word + consultas q_<consulta>.sql"),
+        ("↓", "↓"),
+        ("Nuevo desde Word · Crear el proyecto",),
+        ("↓",),
+        ("Completar o revisar SQL · Corregir problemas · Revisar vista previa",),
+        ("↓",),
+        ("Compilar · Paso a paso para APEX · Ejecutar la página",),
+    ):
+        cells = table.add_row().cells
+        if len(pair) == 1:
+            cells = (cells[0].merge(cells[1]),)
+        for cell, label in zip(cells, pair):
+            paragraph = cell.paragraphs[0]
+            paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            paragraph.paragraph_format.space_after = Pt(2)
+            paragraph.paragraph_format.space_before = Pt(2)
+            run = paragraph.add_run(label)
+            run.bold = label != "↓"
+            if label != "↓":
+                shade(cell, LIGHT if len(pair) == 2 else PALE)
+                set_cell_margins(cell, 65, 110, 110, 65)
+    paragraph = document.add_paragraph("Figura 1. Las dos rutas llegan al mismo proyecto y siguen juntas hasta APEX.")
+    paragraph.paragraph_format.space_before = Pt(6)
+
+
+
 def markdown_to_docx(source: Path, destination: Path, title: str, subtitle: str) -> None:
     lines = source.read_text(encoding="utf-8").splitlines()
     document = Document()
     configure_document(document, title, subtitle)
+    manual = ":::indice" in lines
+    if manual:
+        section = document.sections[0]
+        normal = document.styles["Normal"]
+        normal.font.name = "Arial"
+        normal.font.size = Pt(11)
+        normal.paragraph_format.line_spacing = 1.15
+        normal.paragraph_format.space_after = Pt(7)
+        footer = section.footer.paragraphs[0]
+        footer.add_run("   Página ")
+        field = OxmlElement("w:fldSimple")
+        field.set(qn("w:instr"), "PAGE")
+        footer._p.append(field)
     index = 0
     skipped_title = False
     while index < len(lines):
         raw = lines[index]
         stripped = raw.strip()
         if not stripped:
+            index += 1
+            continue
+        if stripped.startswith(":::"):
+            directive, _, argument = stripped.partition(" ")
+            if directive == ":::indice":
+                add_manual_index(document, lines)
+            elif directive == ":::pagina":
+                document.add_page_break()
+            elif directive == ":::rutas":
+                add_manual_flow(document)
+            elif directive == ":::captura":
+                filename, caption = argument.split(" ", 1)
+                image_file = source.parent / "capturas_manual" / filename
+                paragraph = document.add_paragraph()
+                paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                paragraph.paragraph_format.keep_with_next = True
+                shape = paragraph.add_run().add_picture(str(image_file), width=Cm(17))
+                shape._inline.docPr.set("descr", caption)
+                label = document.add_paragraph(caption)
+                label.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                label.runs[0].italic = True
+                label.runs[0].font.size = Pt(9)
+            else:
+                raise ValueError(f"Directiva de documentación desconocida: {directive}")
             index += 1
             continue
         if stripped.startswith("```"):
@@ -431,7 +536,16 @@ def markdown_to_docx(source: Path, destination: Path, title: str, subtitle: str)
                 index += 1
                 continue
             paragraph = document.add_paragraph(style=f"Heading {min(max(level - 1, 1), 3)}")
+            if manual and level == 2:
+                start = OxmlElement("w:bookmarkStart")
+                end = OxmlElement("w:bookmarkEnd")
+                start.set(qn("w:id"), str(index))
+                end.set(qn("w:id"), str(index))
+                start.set(qn("w:name"), manual_bookmark(text))
+                paragraph._p.append(start)
             add_inline(paragraph, text)
+            if manual and level == 2:
+                paragraph._p.append(end)
             set_keep(paragraph)
             index += 1
             continue
@@ -476,37 +590,10 @@ def markdown_to_docx(source: Path, destination: Path, title: str, subtitle: str)
     document.save(destination)
 
 
-# (origen en tools/doc_sources, destino Word, título, subtítulo)
+# El manual de usuario es el único documento Word publicado.
 DOCUMENTS = (
     ("MANUAL.md", "deliverables/Manual_de_uso.docx", "Manual de uso",
-     "Compilador local Word → reportes Oracle APEX 24.2"),
-    ("INFORME_ALCANCE.md", "deliverables/Informe_de_alcance_y_limitaciones.docx",
-     "Informe de alcance y limitaciones",
-     "Arquitectura, seguridad y fronteras del producto · Versión 1.0"),
-    ("CONTRACT.md", "docs/CONTRACT.docx", "Contrato funcional y técnico",
-     "Compilador Word restringido para reportes Oracle APEX 24.2"),
-    ("TEMPLATE_QA.md", "docs/TEMPLATE_QA.docx", "Control de calidad de las plantillas",
-     "Plantillas de referencia del contrato 1.0"),
-    ("RELEASE_REVIEW.md", "docs/RELEASE_REVIEW.docx", "Revisión de liberación",
-     "APEX Word Report Compiler 1.0.0"),
-    ("README.md", "README.docx", "Compilador local Word → reportes Oracle APEX",
-     "Guía de inicio · Versión 1.0"),
-    ("SQL_README.md", "sql/README.docx", "Objetos de base de datos",
-     "Motores comunes RPT_PDF y RPT_LAYOUT · Oracle APEX 24.2"),
-    ("RENDIMIENTO.md", "docs/Informe_de_rendimiento.docx", "Informe de rendimiento del motor PDF",
-     "Tiempo, memoria y tamaño del PDF · diciembre de 2026"),
-    ("EXAMPLES_README.md", "proyectos/demo/README.docx", "Proyecto de demostración",
-     "estado_cuenta (página 71)"),
-    ("DIAGNOSTICOS.md", "docs/Catalogo_de_diagnosticos.docx", "Catálogo de diagnósticos",
-     "Qué significa cada código y qué hacer · generado desde el compilador"),
-    ("MARCADORES.md", "docs/Marcadores_en_una_pagina.docx", "Marcadores en una página",
-     "Referencia rápida · generada desde el catálogo del compilador"),
-    ("GUIA_15_MINUTOS.md", "deliverables/Guia_de_15_minutos.docx", "Su primer reporte en 15 minutos",
-     "Del .rdf de Oracle Reports a APEX con la ventana de trabajo"),
-    ("VEO_X_HAGO_Y.md", "docs/Veo_X_hago_Y.docx", "Veo X → hago Y",
-     "Síntomas frecuentes y qué hacer"),
-    ("FAQ_MIGRACION_REPORTS.md", "docs/Preguntas_frecuentes_migracion.docx",
-     "Preguntas frecuentes de la migración", "Desde Oracle Reports a APEX"),
+     "De una plantilla Word a un reporte en Oracle APEX 24.2"),
 )
 
 # Documentos que se generan desde el código antes de convertirlos (nunca se editan a mano).

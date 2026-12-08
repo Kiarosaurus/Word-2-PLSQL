@@ -54,7 +54,7 @@ Marcadores de datos (imprimen un valor; SIEMPRE con nombre):
 - {{FIELD:P_NOMBRE}} -> imprime el valor de un filtro tal como lo eligió el usuario ("Del : {{FIELD:P_FECHA_INI}}").
 - {{COLUMN:CONSULTA.COLUMNA}} -> en cada celda de la fila que se repite de una tabla de datos. Todas las COLUMN de una tabla son de la MISMA consulta.
 - {{SUM:CONSULTA.COLUMNA}}, {{AVG:CONSULTA.COLUMNA}}, {{COUNT:CONSULTA.COLUMNA}} -> suma, promedio y cantidad de valores. Solo en las filas de títulos, de grupo, de totales o de cierre de su tabla de datos; nunca en la fila que se repite.
-- {{LABEL:CONSULTA.COLUMNA|Texto:}} -> rótulo que solo se imprime si el dato tiene valor, por ejemplo {{LABEL:CABECERA.OBSERVACION|Observación:}} {{FIELD:CABECERA.OBSERVACION}}. El texto después de | es obligatorio.
+- {{LABEL_IF:CONSULTA.COLUMNA|Texto:}} -> rótulo que solo se imprime si el dato tiene valor, por ejemplo {{LABEL_IF:CABECERA.OBSERVACION|Observación:}} {{FIELD:CABECERA.OBSERVACION}}. El texto después de | es obligatorio.
 - Formato después de |, solo en FIELD, COLUMN, SUM, AVG, COUNT y GENERATED_AT. Escríbelo SIEMPRE en fechas e importes: {{COLUMN:MOVIMIENTOS.FECHA|DD/MM/YYYY}}, {{SUM:MOVIMIENTOS.IMPORTE|999,999,990.00}}, {{COLUMN:MOVIMIENTOS.CANTIDAD|999,990}}. Hasta 60 caracteres, sin llaves ni otra |.
 - CONSULTA y COLUMNA son los nombres de la sección 2: CONSULTA es el nombre de la consulta y COLUMNA es un alias de su SELECT, exactamente igual (mayúsculas, sin tildes). Cada nombre empieza con letra y sigue con letras ASCII, dígitos o guion bajo; máximo 30 caracteres.
 - Todos los marcadores van en el MISMO color y formato que el texto de su celda (normalmente negro): en este reporte no hay colores de confianza, porque los nombres los acordamos en el paso B. En el script usa la confianza "definido".
@@ -67,28 +67,27 @@ Marcadores integrados (van completos, porque no llevan nombre):
   - "Fecha :" de impresión -> {{GENERATED_AT|DD/MM/YYYY}}; "Hora :" -> {{GENERATED_AT|HH24:MI:SS}} (o HH24:MI si la captura no muestra segundos); fecha y hora juntas -> {{GENERATED_AT|DD/MM/YYYY HH24:MI}}. Si la fecha y la hora están en celdas separadas, usa dos GENERATED_AT, cada uno con su formato.
   - "Usuario :" -> {{APP_USER}}. "Página X de Y" -> {{PAGE}} y {{PAGES}}.
   - En el diseño de Reports, los orígenes &<Current Date>, SYSDATE, CURRENT_DATE o una fórmula de la fecha actual son fecha de impresión (GENERATED_AT); &<Physical Page Number> y &<Total Physical Pages> son PAGE y PAGES; USER o el usuario conectado es APP_USER.
-  - En cambio, una fecha que es DATO del reporte (de operación, de vencimiento, de corte, el "al 31/12/2026" o el "del ... al ..." que viene de los parámetros del reporte) sí es {{FIELD:NOMBRE}} o {{COLUMN:NOMBRE}} con su nombre. Si no se distingue cuál es, y la fecha está en la cabecera junto a la hora o al usuario, es de impresión; si está junto al título o a los filtros, es un parámetro: propón el FIELD en rojo.
+  - En cambio, una fecha que es DATO del reporte (de operación, de vencimiento, de corte, el "al 31/12/2026" o el "del ... al ..." que viene de los parámetros del reporte) sí es {{FIELD:NOMBRE}} o {{COLUMN:NOMBRE}} con su nombre. Si no se distingue cuál es, y la fecha está en la cabecera junto a la hora o al usuario, es de impresión; si está junto al título o a los filtros, es un parámetro: propón el FIELD en violeta.
 - Los textos fijos del original (nombre del sistema, módulo, código del reporte, etiquetas) se escriben como texto literal, no como marcador.
 
 Marcas de estructura (no se imprimen; le dicen al compilador qué hacer con la fila, la celda o el párrafo donde están):
-- Filas de una tabla de datos: TABLE_HEADER, GROUP, GROUP_REPEAT, GROUP_HEADER, GROUP_END, GROUP_END_NO_BREAK, GROUP_END_N1, GROUP_END_N2... Se escriben al INICIO de la primera celda de su fila (ver "Tablas de datos").
-- Visibilidad: {{SHOW_IF:NOMBRE1, NOMBRE2}} al inicio de la fila que se repite (la fila se imprime si alguno de esos valores es distinto de 0) o de una fila {{GROUP:...}} (el grupo se imprime si la suma de alguno es distinta de 0), o al inicio de un párrafo o de una celda de una tabla de MAQUETACIÓN (ese párrafo se imprime si alguno tiene valor: número distinto de 0 o texto no vacío; si a la fila no le queda nada visible, desaparece). {{HIDE_EMPTY}} en una fila {{GROUP:...}}: el grupo no se imprime si no le quedan filas visibles. {{SHOW_EMPTY}} en la fila {{GROUP:...}} de la consulta padre: el grupo se imprime aunque no tenga detalle (solo si el usuario lo pide; requiere el .rdf). {{ROW_IF:PARAMETRO='valor'}} en una celda de una tabla de MAQUETACIÓN: toda esa fila se imprime solo si el parámetro de texto tiene ese valor.
+- Filas de una tabla de datos: TABLE_HEADER, TABLE_HEADER_REPEAT, GROUP, GROUP_REPEAT, GROUP_END_BREAK, GROUP_END_NO_BREAK Se escriben al INICIO de la primera celda de su fila (ver "Tablas de datos").
+- Visibilidad: {{SHOW_IF_NONZERO:NOMBRE1, NOMBRE2}} al inicio de la fila que se repite (la fila se imprime si alguno de esos valores es distinto de 0) o de una fila {{GROUP:...}} (el grupo se imprime si la suma de alguno es distinta de 0), o al inicio de un párrafo o de una celda de una tabla de MAQUETACIÓN (ese párrafo se imprime si alguno tiene valor: número distinto de 0 o texto no vacío; si a la fila no le queda nada visible, desaparece). {{HIDE_EMPTY}} en una fila {{GROUP:...}}: el grupo no se imprime si no le quedan filas visibles. {{SHOW_EMPTY}} en la fila {{GROUP:...}} de la consulta padre: el grupo se imprime aunque no tenga detalle (solo si el usuario lo pide; requiere el .rdf). {{SHOW_IF_PARAM:PARAMETRO='valor'}} en una celda de una tabla de MAQUETACIÓN: toda esa fila se imprime solo si el parámetro de texto tiene ese valor.
 - Bloques del cuerpo: {{KEEP}} ... {{KEEP_END}} (lo que hay entre ambas se imprime completo en una misma hoja: actas, recuadros de firma); {{REPORT_BOTTOM}} (desde ese párrafo, el contenido va al pie de la ÚLTIMA hoja: firmas y vistos buenos). Cada una en un párrafo propio.
-- {{GROUP_BOTTOM:NOMBRE}}: en una tabla de maquetación que sigue a una tabla de datos con {{GROUP_END:NOMBRE}}; desde la fila donde está, esa tabla va al pie de la hoja de CADA grupo (firmas de cada comprobante).
+- {{GROUP_BOTTOM:NOMBRE}}: en una tabla de maquetación que sigue a una tabla de datos con {{GROUP_END_BREAK:NOMBRE}}; desde la fila donde está, esa tabla va al pie de la hoja de CADA grupo (firmas de cada comprobante).
 - {{WRAP}} en una celda: su texto baja de línea aunque el campo de Reports sea de alto fijo.
 - Directivas de disposición lateral COLUMNS, TABLE, AFTER y COLUMNS_END (descritas abajo).
 
 Tablas de datos (una por cada bloque repetitivo del original). Filas, de arriba hacia abajo:
-1. Banda de título y títulos de columna, sin marca. Por defecto se repiten en cada hoja donde sigue la tabla, como en Reports. Solo si el usuario lo pide o el original muestra los títulos ÚNICAMENTE al inicio de la tabla, escribe {{TABLE_HEADER:CONSULTA}} al inicio de la primera de esas filas (CONSULTA: la consulta del bloque si se ve en el diseño; si no, una propuesta como Q_1, en rojo). No escribas PAGE_HEADER: la repetición es el comportamiento por defecto y el compilador propone la marca exacta.
-2. Filas de grupo (opcional), de afuera hacia adentro. Si el original muestra un subtítulo que cambia dentro del bloque (por ejemplo "Planilla DITELE" antes de sus filas), hazlo una fila con {{GROUP:NOMBRE}} al inicio y los datos del grupo con {{FIELD:NOMBRE}}. NOMBRE en GROUP es el campo por el que cambia. En lugar de GROUP puedes usar {{GROUP_REPEAT:NOMBRE}} (el título del grupo vuelve a salir arriba de cada hoja donde el grupo continúa) o {{GROUP_HEADER:NOMBRE}} (solo al comenzar el grupo; para separadores y subtítulos que no deben repetirse).
+1. Banda de título y títulos de columna, sin marca. Por defecto se repiten en cada hoja donde sigue la tabla, como en Reports. Solo si el usuario lo pide o el original muestra los títulos ÚNICAMENTE al inicio de la tabla, escribe {{TABLE_HEADER:CONSULTA}} al inicio de la primera de esas filas (CONSULTA: la consulta del bloque si se ve en el diseño; si no, una propuesta como Q_1, en violeta). Usa {{TABLE_HEADER_REPEAT:CONSULTA}} cuando quieras declarar la repetición de los títulos.
+2. Filas de grupo (opcional), de afuera hacia adentro. Si el original muestra un subtítulo que cambia dentro del bloque (por ejemplo "Planilla DITELE" antes de sus filas), hazlo una fila con {{GROUP:NOMBRE}} al inicio y los datos del grupo con {{FIELD:NOMBRE}}. NOMBRE en GROUP es el campo por el que cambia. En lugar de GROUP puedes usar {{GROUP_REPEAT:NOMBRE}} (el título del grupo vuelve a salir arriba de cada hoja donde el grupo continúa). GROUP se imprime solo al abrir el grupo.
 3. UNA fila con {{COLUMN:NOMBRE}}: cada celda tiene {{COLUMN:NOMBRE}} o queda vacía.
 4. Total general de la tabla (opcional): fila sin marca con {{SUM:NOMBRE}}, {{AVG:NOMBRE}} o {{COUNT:NOMBRE}} en las columnas que el original totaliza. Va AQUÍ, entre el detalle y los cierres de grupo, aunque se imprime al final de la tabla: lo que va debajo de un cierre de grupo se repite en cada grupo. Si el original muestra el total arriba (junto al título del bloque), ponlo en esa fila.
 5. Cierres de grupo (opcional), con los subtotales del grupo:
    - Un nivel, todo seguido: {{GROUP_END_NO_BREAK:NOMBRE}} al inicio de la fila de subtotales.
-   - Un nivel, cada grupo en una hoja nueva (comprobantes, una hoja por cliente): {{GROUP_END:NOMBRE}}. Esa fila y TODAS las de abajo se imprimen en cada cierre.
-   - Varios niveles: una fila por nivel, de adentro hacia afuera: {{GROUP_END_N1:NOMBRE_INTERNO}}, {{GROUP_END_N2:NOMBRE_EXTERNO}}... Nunca saltan de hoja.
-   - No mezcles GROUP_END con GROUP_END_N en la misma tabla. NOMBRE es el mismo campo de su fila de grupo.
-- Lo que sigue a una tabla con cierres de grupo (párrafos y tablas de maquetación) también se imprime en CADA cierre, con los datos del grupo. Si algo posterior debe salir una sola vez, escribe antes un párrafo propio con el MISMO marcador de cierre de la tabla, por ejemplo {{GROUP_END:NRO_COM}}.
+   - Un nivel, cada grupo en una hoja nueva (comprobantes, una hoja por cliente): {{GROUP_END_BREAK:NOMBRE}}. Esa fila y TODAS las de abajo se imprimen en cada cierre.
+   - Varios niveles: una fila de cierre por nivel, del grupo interno al externo. Elige GROUP_END_BREAK o GROUP_END_NO_BREAK en cada fila y usa el campo de su apertura. Una fila sin marcador debajo del último cierre es el total general.
+- Lo que sigue a una tabla con cierres de grupo (párrafos y tablas de maquetación) también se imprime en CADA cierre, con los datos del grupo. Si algo posterior debe salir una sola vez, escribe antes un párrafo propio con el MISMO marcador de cierre de la tabla, por ejemplo {{GROUP_END_BREAK:NRO_COM}}.
 - Un bloque {{KEEP}}/{{KEEP_END}} dentro de una tabla de datos (por ejemplo las firmas del cierre de un grupo) se escribe al inicio de filas de la misma sección (títulos, cierre o pie), nunca en la fila que se repite.
 - Si el original apila varios bloques repetitivos con las mismas columnas (por ejemplo "Amortizaciones", "Moras"), puede ir todo en UNA tabla: cada bloque con su título, su fila {{COLUMN:NOMBRE}} y sus totales, uno debajo del otro.
 - Nada de tablas de datos dentro del encabezado o pie de Word.
@@ -96,7 +95,7 @@ Tablas de datos (una por cada bloque repetitivo del original). Filas, de arriba 
 Tablas de maquetación (cuadrículas, recuadros, bandas, el resumen final, el encabezado y el pie):
 - Cualquier tabla sin {{COLUMN:NOMBRE}}. Use bordes por celda: negro para líneas visibles, BLANCO o "sin borde" para separaciones invisibles. Rellenos de color permitidos.
 - Se permite combinar celdas en horizontal y en vertical (usa combinar() del script). Prohibido anidar tablas.
-- Combinación VERTICAL: el texto va solo en la celda superior; las de abajo quedan vacías. Las filas que comparten una celda vertical se imprimen juntas en la misma hoja, así que no la hagas más alta que una hoja. No la uses en una fila con {{ROW_IF:...}}.
+- Combinación VERTICAL: el texto va solo en la celda superior; las de abajo quedan vacías. Las filas que comparten una celda vertical se imprimen juntas en la misma hoja, así que no la hagas más alta que una hoja. No la uses en una fila con {{SHOW_IF_PARAM:...}}.
 - En TABLAS DE DATOS la combinación vertical solo puede abarcar filas de una misma zona: varias filas de títulos, varias filas de totales o de cierre, o títulos consecutivos del mismo grupo. Nunca puede tocar la fila que se repite ni unir grupos distintos. Por ejemplo, sí: un título "Importe" que ocupa dos filas de títulos; no: una celda que baja desde los títulos hasta el detalle.
 - Prohibidas las tablas flotantes (ajuste de texto "Alrededor" / posición absoluta). Las tablas se escriben en orden en el documento; por defecto se imprimen una debajo de otra. Para imprimir tablas al costado, usa las directivas explícitas siguientes.
 - Cada fila debe ocupar todas las columnas de la tabla.
@@ -186,7 +185,7 @@ d) Cabecera (datos que aparecen una sola vez): tabla de maquetación tipo cuadr�
 e) Cada bloque que se repite: una tabla de datos con su banda de título gris (celda combinada), la fila de títulos de columna en recuadros, la fila de {{COLUMN:...}} y, si hay totales, la fila de totales con {{SUM:...}} en celdas grises con recuadro. Use la función tabla_datos() del script.
 f) Recuadros de resumen (saldos, totales de otros orígenes): tabla de maquetación con borde exterior, filas etiqueta | {{FIELD:...}}.
 g) Pie de Word: "Generado por {{APP_USER}}" a la izquierda y "{{PAGE}} DE {{PAGES}}" a la derecha, con una línea superior.
-h) Firmas, si las hay: al pie de la última hoja con {{REPORT_BOTTOM}}; por cada grupo, con GROUP_END y {{GROUP_BOTTOM:...}} (sección 4).
+h) Firmas, si las hay: al pie de la última hoja con {{REPORT_BOTTOM}}; por cada grupo, con GROUP_END_BREAK y {{GROUP_BOTTOM:...}} (sección 4).
 i) Alineación: celdas centradas verticalmente; importes y cantidades a la derecha; fechas, códigos y números de documento al centro; textos y etiquetas a la izquierda; títulos de columna centrados.
 j) No agregues datos, bloques ni totales que no te pedí. Si algo podría ser útil, propónlo en el paso B.
 
@@ -199,22 +198,22 @@ Lo que te pida sobre cómo debe comportarse el reporte se traduce así (X, IMPOR
 - "Los títulos solo al inicio de la tabla" -> {{TABLE_HEADER:CONSULTA}} en la primera fila de títulos
 - "Agrupar por X", "un subtítulo por cada X" -> Fila {{GROUP:X}} antes del detalle
 - "Que el título del grupo se repita si sigue en otra hoja" -> {{GROUP_REPEAT:X}} en lugar de GROUP
-- "Un separador al inicio de cada grupo, que no se repita" -> Fila {{GROUP_HEADER:X}}
+- "Un separador al inicio de cada grupo, que no se repita" -> Fila {{GROUP:X}}
 - "Subtotal por X", "total por grupo, todo seguido" -> Fila {{GROUP_END_NO_BREAK:X}} con {{SUM:...}}
-- "Una hoja por X", "cada comprobante/cliente en hoja nueva" -> Fila {{GROUP_END:X}} con sus subtotales
-- "Subtotales por mes y por año", grupos dentro de grupos -> {{GROUP_END_N1:MES}}, {{GROUP_END_N2:ANIO}} (de adentro hacia afuera)
+- "Una hoja por X", "cada comprobante/cliente en hoja nueva" -> Fila {{GROUP_END_BREAK:X}} con sus subtotales
+- "Subtotales por mes y por año", grupos dentro de grupos -> {{GROUP_END_NO_BREAK:MES}}, {{GROUP_END_NO_BREAK:ANIO}} (de adentro hacia afuera)
 - "Total general", "total al final" -> Fila sin marca con {{SUM:...}} entre el detalle y los cierres
 - "Promedio de X", "cantidad de registros" -> {{AVG:X}}, {{COUNT:X}} en filas de totales o de cierre
-- "No mostrar filas con importe 0", "solo filas con saldo" -> {{SHOW_IF:IMPORTE}} (o varias columnas separadas por comas) en el detalle
-- "No mostrar grupos sin movimientos/en cero" -> {{SHOW_IF:...}} o {{HIDE_EMPTY}} en la fila {{GROUP:...}}
+- "No mostrar filas con importe 0", "solo filas con saldo" -> {{SHOW_IF_NONZERO:IMPORTE}} (o varias columnas separadas por comas) en el detalle
+- "No mostrar grupos sin movimientos/en cero" -> {{SHOW_IF_NONZERO:...}} o {{HIDE_EMPTY}} en la fila {{GROUP:...}}
 - "Mostrar el cliente aunque no tenga movimientos" -> {{SHOW_EMPTY}} en la fila {{GROUP:...}} de la consulta padre
-- "Esta fila solo sale si el parámetro P vale V" (ej. solo en diciembre) -> {{ROW_IF:P='V'}} en una celda de esa fila (tabla de maquetación)
-- "Mostrar 'Observación:' solo si hay observación" -> {{LABEL:OBS|Observación:}} {{FIELD:OBS}}
-- "Mostrar el descuento y su rótulo solo si no es 0" -> {{SHOW_IF:DESCUENTO}} al inicio de la celda del rótulo y de la celda del valor
+- "Esta fila solo sale si el parámetro P vale V" (ej. solo en diciembre) -> {{SHOW_IF_PARAM:P='V'}} en una celda de esa fila (tabla de maquetación)
+- "Mostrar 'Observación:' solo si hay observación" -> {{LABEL_IF:OBS|Observación:}} {{FIELD:OBS}}
+- "Mostrar el descuento y su rótulo solo si no es 0" -> {{SHOW_IF_NONZERO:DESCUENTO}} al inicio de la celda del rótulo y de la celda del valor
 - "Que el texto largo baje de línea / no se corte" -> {{WRAP}} en esa celda
 - "Que este bloque no se parta entre hojas" -> {{KEEP}} antes y {{KEEP_END}} después
 - "Firmas al final del reporte / al pie de la última hoja" -> Párrafo {{REPORT_BOTTOM}} antes de las firmas
-- "Firmas al pie de la hoja de cada comprobante/grupo" -> {{GROUP_END:X}} en la tabla y {{GROUP_BOTTOM:X}} en la tabla de firmas
+- "Firmas al pie de la hoja de cada comprobante/grupo" -> {{GROUP_END_BREAK:X}} en la tabla y {{GROUP_BOTTOM:X}} en la tabla de firmas
 - "Esto sale una sola vez después de todos los grupos" -> Párrafo con el mismo marcador de cierre de la tabla antes de ese contenido
 - "Fecha en formato dd/mm/aaaa", "montos con 2 decimales y miles" -> Formato después de |: {{COLUMN:F|DD/MM/YYYY}}, {{SUM:M|999,999,990.00}}
 - "Fecha de impresión", "hora de impresión", "fecha y hora actual" -> {{GENERATED_AT|DD/MM/YYYY}}, {{GENERATED_AT|HH24:MI:SS}}, {{GENERATED_AT|DD/MM/YYYY HH24:MI}} (nunca un parámetro ni un FIELD)
@@ -258,7 +257,7 @@ from docx.shared import Mm, Pt, RGBColor
 SALIDA = "REPORTE.docx"
 FUENTE = "Arial"
 NEGRO, BLANCO, GRIS, BANDA, CLARO = "000000", "FFFFFF", "D9D9D9", "BFBFBF", "D9D9D9"
-VERDE, AMARILLO, ROJO = "008000", "FFC000", "FF0000"
+VERDE, AMARILLO, VIOLETA = "008000", "FFC000", "7030A0"
 SIN_CAMBIO = object()
 
 
@@ -315,11 +314,11 @@ def parrafo_texto(contenedor, contenido, alinear="L", tam=7, negrita=False, curs
 
 
 NOMBRE = r"[A-Za-z][A-Za-z0-9_$#]{0,29}(?:\.[A-Za-z][A-Za-z0-9_$#]{0,29})?"
-COLORES = {"alta": VERDE, "media": AMARILLO, "baja": ROJO, "nula": ROJO,
+COLORES = {"alta": VERDE, "media": AMARILLO, "baja": VIOLETA, "nula": VIOLETA,
            "definido": NEGRO}           # definido: nombre ya acordado (reporte nuevo), sin color de confianza
-TIPOS_DATO = {"FIELD", "COLUMN", "SUM", "AVG", "COUNT", "LABEL"}
-TIPOS_ESTRUCTURA = {"TABLE_HEADER", "GROUP", "GROUP_REPEAT", "GROUP_HEADER", "GROUP_END",
-                    "GROUP_END_NO_BREAK", "GROUP_BOTTOM"}          # y GROUP_END_N1, GROUP_END_N2...
+TIPOS_DATO = {"FIELD", "COLUMN", "SUM", "AVG", "COUNT", "LABEL_IF"}
+TIPOS_ESTRUCTURA = {"TABLE_HEADER", "TABLE_HEADER_REPEAT", "GROUP", "GROUP_REPEAT",
+                    "GROUP_END_BREAK", "GROUP_END_NO_BREAK", "GROUP_BOTTOM"}
 MARCAS = {"KEEP", "KEEP_END", "REPORT_BOTTOM", "WRAP", "HIDE_EMPTY", "SHOW_EMPTY"}
 
 
@@ -332,18 +331,18 @@ def _color(confianza):
 def marcador(tipo, nombre, confianza, formato=None, **opciones):
     """Fragmentos para celda_texto()/parrafo_texto(): un marcador con nombre, completo en un run de color.
 
-    tipo: FIELD, COLUMN, SUM, AVG, COUNT, LABEL (formato = rótulo, obligatorio) o una marca de
-    estructura: TABLE_HEADER, GROUP, GROUP_REPEAT, GROUP_HEADER, GROUP_END, GROUP_END_NO_BREAK,
-    GROUP_END_N1, GROUP_END_N2..., GROUP_BOTTOM.
+    tipo: FIELD, COLUMN, SUM, AVG, COUNT, LABEL_IF (formato = rótulo, obligatorio) o una marca de
+    estructura: TABLE_HEADER, TABLE_HEADER_REPEAT, GROUP, GROUP_REPEAT, GROUP_END_BREAK,
+    GROUP_END_NO_BREAK, GROUP_BOTTOM.
     formato: máscara opcional después de | (FIELD, COLUMN, SUM, AVG, COUNT), por ejemplo "DD/MM/YYYY".
     """
     tipo = tipo.upper()
-    if tipo not in TIPOS_DATO | TIPOS_ESTRUCTURA and not re.fullmatch(r"GROUP_END_N[1-9][0-9]*", tipo):
+    if tipo not in TIPOS_DATO | TIPOS_ESTRUCTURA:
         raise ValueError(f"Tipo de marcador no admitido: {tipo}")
     if not re.fullmatch(NOMBRE, nombre):
         raise ValueError("Escriba un nombre técnico o propuesto válido y no vacío")
-    if tipo == "LABEL" and not formato:
-        raise ValueError("LABEL requiere el rótulo en formato=")
+    if tipo == "LABEL_IF" and not formato:
+        raise ValueError("LABEL_IF requiere el rótulo en formato=")
     if formato is not None:
         if tipo not in TIPOS_DATO:
             raise ValueError(f"{tipo} no admite formato")
@@ -354,18 +353,18 @@ def marcador(tipo, nombre, confianza, formato=None, **opciones):
 
 
 def mostrar_si(nombres, confianza, **opciones):
-    """{{SHOW_IF:A, B}} al inicio de la fila que se repite o de una fila de grupo."""
+    """{{SHOW_IF_NONZERO:A, B}} al inicio de la fila que se repite o de una fila de grupo."""
     if not nombres or not all(re.fullmatch(NOMBRE, nombre) for nombre in nombres):
-        raise ValueError("SHOW_IF requiere uno o más nombres válidos")
-    return [("{{SHOW_IF:" + ", ".join(nombres) + "}}", {**opciones, "color": _color(confianza)})]
+        raise ValueError("SHOW_IF_NONZERO requiere uno o más nombres válidos")
+    return [("{{SHOW_IF_NONZERO:" + ", ".join(nombres) + "}}", {**opciones, "color": _color(confianza)})]
 
 
 def fila_si(parametro, valor, confianza, **opciones):
-    """{{ROW_IF:PARAMETRO='valor'}} en una celda de una tabla de MAQUETACIÓN: la fila sale solo con ese valor."""
+    """{{SHOW_IF_PARAM:PARAMETRO='valor'}} en una celda de una tabla de MAQUETACIÓN: la fila sale solo con ese valor."""
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_$#]{0,29}", parametro) or not valor or re.search(r"[{}\r\n]", valor):
-        raise ValueError("ROW_IF requiere un parámetro válido y un valor sin llaves ni saltos de línea")
+        raise ValueError("SHOW_IF_PARAM requiere un parámetro válido y un valor sin llaves ni saltos de línea")
     valor = valor.replace("'", "''")
-    return [("{{ROW_IF:" + parametro + "='" + valor + "'}}", {**opciones, "color": _color(confianza)})]
+    return [("{{SHOW_IF_PARAM:" + parametro + "='" + valor + "'}}", {**opciones, "color": _color(confianza)})]
 
 
 def marca(tipo, **opciones):
@@ -377,7 +376,7 @@ def marca(tipo, **opciones):
 
 def parrafo_marca(contenedor, fragmentos):
     """Párrafo propio y mínimo con una marca: KEEP, KEEP_END, REPORT_BOTTOM o el cierre de grupo
-    que termina lo que se repite después de una tabla, por ejemplo marcador("GROUP_END", "NRO", "media")."""
+    que termina lo que se repite después de una tabla, por ejemplo marcador("GROUP_END_BREAK", "NRO", "media")."""
     escribir(ajustar(contenedor.add_paragraph(), tam_marca=2), fragmentos, tam=2)
 
 
@@ -552,9 +551,9 @@ def tabla_datos(doc, titulo, columnas_titulo, encabezados, marcadores, anchos, a
       Va antes de los cierres a propósito: lo que está debajo de un cierre se repite en cada grupo.
     grupos: filas de grupo, de afuera hacia adentro. Cada una es una lista con el contenido de cada
       columna ("" = vacía); la primera celda empieza con marcador("GROUP", nombre, confianza)
-      (o GROUP_REPEAT / GROUP_HEADER) y puede llevar mostrar_si() o marca("HIDE_EMPTY").
+      (o GROUP_REPEAT) y puede llevar mostrar_si() o marca("HIDE_EMPTY").
     cierres: filas de cierre de grupo, de adentro hacia afuera, como grupos; la primera celda empieza
-      con marcador("GROUP_END_NO_BREAK" | "GROUP_END" | "GROUP_END_N1"..., nombre, confianza).
+      con marcador("GROUP_END_NO_BREAK" | "GROUP_END_BREAK", nombre, confianza).
     marca_titulos: fragmentos al inicio de la banda de título, por ejemplo marcador("TABLE_HEADER", "Q_1", "baja")
       cuando los títulos salen solo al inicio de la tabla (sin marca, se repiten en cada hoja).
     marca_detalle: fragmentos al inicio de la fila que se repite, por ejemplo mostrar_si(["IMPORTE"], "media").

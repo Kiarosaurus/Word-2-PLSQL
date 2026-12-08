@@ -163,9 +163,9 @@ def test_nested_group_page_break_repeats_month_and_current_day(tmp_path, oracle,
     labels = [
         "{{GROUP_REPEAT:Q.MONTH}}MONTH {{FIELD:Q.MONTH}}",
         "COLUMNS",
-        "{{GROUP_HEADER:Q.DAY}}",  # separación: solo al abrir cada día
+        "{{GROUP:Q.DAY}}",  # separación: solo al abrir cada día
         "{{GROUP_REPEAT:Q.DAY}}DAY {{FIELD:Q.DAY}}",
-        "{{GROUP_HEADER:Q.VOUCHER}}VOUCHER {{FIELD:Q.VOUCHER}}",
+        "{{GROUP:Q.VOUCHER}}VOUCHER {{FIELD:Q.VOUCHER}}",
         "{{COLUMN:Q.SEQ}}",
     ]
     for row, label in zip(table.rows, labels):

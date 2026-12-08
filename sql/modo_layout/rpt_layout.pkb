@@ -36,7 +36,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     TYPE t_acc_map   IS TABLE OF t_acc_state INDEX BY VARCHAR2(4300);   -- total + fila del grupo
     TYPE t_pos_map   IS TABLE OF PLS_INTEGER INDEX BY VARCHAR2(128);    -- consulta -> posición de su fila
     -- Filas guardadas de una tabla de datos, por columna. Un t_value_map por fila repite el
-    -- nombre de cada valor en cada fila: FCR208 (80.000 filas) ocupaba 1,3 GB de PGA. Por
+    -- nombre de cada valor en cada fila: un reporte de 80.000 filas ocupaba 1,3 GB de PGA. Por
     -- columna, cada fila guarda solo sus valores; row_at vuelve a armar la fila idéntica.
     -- Cada campo no nulo del valor (n, d, t) va en su lista. 'x' guarda el tipo solo cuando
     -- difiere del de la columna o cuando el valor no tiene campos (existe, pero es nulo);
@@ -86,7 +86,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     TYPE r_para IS RECORD (
         al VARCHAR2(4000), bf NUMBER, af NUMBER, es NUMBER, li NUMBER, ri NUMBER, fi NUMBER,
         ini PLS_INTEGER, cnt PLS_INTEGER,                            -- g_lines(ini ..)
-        si VARCHAR2(4000));                     -- {{SHOW_IF}} del párrafo: CONSULTA.COLUMNA separadas por comas
+        si VARCHAR2(4000));                     -- {{SHOW_IF_NONZERO}} del párrafo: CONSULTA.COLUMNA separadas por comas
     TYPE r_side IS RECORD (ok BOOLEAN, w NUMBER, c VARCHAR2(4000), st VARCHAR2(4000));
     TYPE r_cell IS RECORD (
         c NUMBER, sp NUMBER, fl BOOLEAN, flc VARCHAR2(4000), va VARCHAR2(4000), clip BOOLEAN,
@@ -94,7 +94,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         ini PLS_INTEGER, cnt PLS_INTEGER);                           -- párrafos: g_paras(ini ..)
     TYPE r_trow IS RECORD (                    -- fila de una tabla del diseño
         h NUMBER, hr VARCHAR2(4000), kr BOOLEAN, krn NUMBER, hg BOOLEAN, g r_keys,
-        gh BOOLEAN, gr BOOLEAN, ho BOOLEAN, hx BOOLEAN, se BOOLEAN, sen VARCHAR2(4000),
+        gh BOOLEAN, gr BOOLEAN, ho BOOLEAN, hrep BOOLEAN, hx BOOLEAN, se BOOLEAN, sen VARCHAR2(4000),
         ini PLS_INTEGER, cnt PLS_INTEGER);                           -- celdas: g_cells(ini ..)
     TYPE r_footer IS RECORD (                  -- cierre de grupo; tb y bb son tablas
         g r_keys, nb BOOLEAN, hx BOOLEAN, rs t_list, bl BOOLEAN, bln PLS_INTEGER,
@@ -1409,7 +1409,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         RETURN has_key(g_formulas, p_name) OR has_key(g_summaries, p_name) OR has_key(g_holders, p_name);
     END is_computed;
 
-    -- Una fórmula de fila requiere cargar primero su consulta al usarse con FIELD/LABEL.
+    -- Una fórmula de fila requiere cargar primero su consulta al usarse con FIELD/LABEL_IF.
     -- Las fórmulas globales y los totales conservan su evaluación independiente.
     FUNCTION is_row_formula(p_query IN VARCHAR2, p_name IN VARCHAR2) RETURN BOOLEAN IS
     BEGIN
@@ -1471,8 +1471,8 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                 l_result := l_result || fmt(null_default(SUBSTR(l_name, l_dot + 1),
                                                 CASE WHEN g_scalars.EXISTS(l_name) THEN g_scalars(l_name)
                                                      ELSE value_of(SUBSTR(l_name, l_dot + 1)) END), l_mask);
-            ELSIF l_token LIKE 'LABEL:%' THEN
-                l_name := SUBSTR(l_token, 7);
+            ELSIF SUBSTR(l_token, 1, 9) = 'LABEL_IF:' THEN
+                l_name := SUBSTR(l_token, 10);
                 l_dot := INSTR(l_name, '.');
                 IF l_dot > 0 AND (NOT is_computed(SUBSTR(l_name, l_dot + 1))
                     OR is_row_formula(SUBSTR(l_name, 1, l_dot - 1), SUBSTR(l_name, l_dot + 1))) THEN
@@ -1514,7 +1514,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         RETURN l_result || SUBSTR(p_text, l_pos);
     END resolve;
 
-    -- {{SHOW_IF:Q.A, Q.B}} en un párrafo fuera de las tablas de datos: el párrafo se imprime si
+    -- {{SHOW_IF_NONZERO:Q.A, Q.B}} en un párrafo fuera de las tablas de datos: el párrafo se imprime si
     -- alguna columna tiene valor (con su «Valor si es nulo») distinto de 0. Cada columna se lee
     -- como {{FIELD:}}: primera fila de su consulta, o la fórmula o el total de Reports.
     FUNCTION para_shown(p_list IN VARCHAR2) RETURN BOOLEAN IS
@@ -1709,6 +1709,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         l.gh := p_row.has('gh');
         l.gr := p_row.has('gr');
         l.ho := p_row.has('ho');
+        l.hrep := p_row.has('hrep');
         l.hx := p_row.has('hx');
         l.se := p_row.has('se');
         IF l.se THEN
@@ -1740,12 +1741,12 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     FUNCTION load_blocks(p_blocks IN JSON_ARRAY_T) RETURN PLS_INTEGER;
 
     -- Cierre de grupo ('gf' o cada uno de 'gfs').
-    FUNCTION load_footer(p_def IN JSON_OBJECT_T) RETURN PLS_INTEGER IS
+    FUNCTION load_footer(p_def IN JSON_OBJECT_T, p_nested IN BOOLEAN := FALSE) RETURN PLS_INTEGER IS
         l    r_footer;
         l_id PLS_INTEGER;
     BEGIN
         l.g  := to_keys(p_def.get_array('g'));
-        l.nb := p_def.has('nb');
+        l.nb := CASE WHEN p_nested THEN NOT p_def.has('br') ELSE p_def.has('nb') END;
         l.hx := p_def.has('hx');
         l.rs := load_rows(p_def.get_array('rs'));
         l.bl := p_def.has('bl');
@@ -1807,7 +1808,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         l_list := CASE WHEN l.hgfs THEN p_table.get_array('gfs') END;
         IF l_list IS NOT NULL THEN
             FOR i IN 0 .. l_list.get_size - 1 LOOP
-                l.gfs(i) := load_footer(TREAT(l_list.get(i) AS JSON_OBJECT_T));
+                l.gfs(i) := load_footer(TREAT(l_list.get(i) AS JSON_OBJECT_T), p_nested => TRUE);
             END LOOP;
         END IF;
         l_id := g_tables.COUNT;
@@ -2050,7 +2051,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                 RETURN l_y + NVL(g_paras(p_para).af, 0) - p_y;
             END IF;
         END IF;
-        -- {{SHOW_IF}} del párrafo: si ninguna columna tiene valor distinto de 0, no ocupa alto.
+        -- {{SHOW_IF_NONZERO}} del párrafo: si ninguna columna tiene valor distinto de 0, no ocupa alto.
         IF g_paras(p_para).si IS NOT NULL AND NOT para_shown(g_paras(p_para).si) THEN
             keep_play(TRUE);
             RETURN 0;
@@ -2881,7 +2882,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         IF l_first_group IS NOT NULL AND l_first_group > 0 THEN
             FOR i IN REVERSE 0 .. l_first_group - 1 LOOP
                 l_row := l_all(i);
-                EXIT WHEN g_trows(l_row).cnt != 1;
+                EXIT WHEN g_trows(l_row).ho OR g_trows(l_row).hrep OR g_trows(l_row).cnt != 1;
                 l_cell := g_trows(l_row).ini;
                 EXIT WHEN NVL(g_cells(l_cell).c, -1) != 0
                        OR NVL(g_cells(l_cell).sp, 1) != g_tables(p_table).w.COUNT;
@@ -2984,7 +2985,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                 FOR i IN 0 .. l_gt_rules.get_size - 1 LOOP
                     l_gt_rule := TREAT(l_gt_rules.get(i) AS JSON_OBJECT_T);
                     IF l_gt_rule.has('ss') THEN
-                        -- {{SHOW_IF:...}} en una fila de grupo: una suma por columna.
+                        -- {{SHOW_IF_NONZERO:...}} en una fila de grupo: una suma por columna.
                         FOR k IN 0 .. l_gt_rule.get_array('ss').get_size - 1 LOOP
                             l_gt_source := UPPER(l_gt_rule.get_array('ss').get_string(k));
                             l_gt_key := i || CHR(2) || k || CHR(2) || group_key(g_row, l_gt_rule.get_array('g'));
@@ -3151,17 +3152,35 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                     progress('dibuja ' || l_query || ' fila ' || r || '/' || l_n || ' pag ' || rpt_pdf.page_count);
                 END IF;
                 l_linked := inherit_links(l_query, g_row);
-                -- Un solo GROUP_END: cada grupo en hoja nueva (comprobantes). 'nb' =
-                -- {{GROUP_END_NO_BREAK}}: el grupo siguiente continúa en la misma hoja.
-                IF l_gfooter IS NOT NULL AND NOT g_footers(l_gfooter).nb AND r > 1 AND
-                   group_key(l_store, row_pos(r - 1), g_footers(l_gfooter).g) <>
-                   group_key(g_row, g_footers(l_gfooter).g)
-                   AND (NOT (l_vg OR g_footers(l_gfooter).hx)   -- un grupo oculto no abre hoja nueva
-                        OR l_vcounts.EXISTS('F' || (l_gfooters.COUNT - 1) || CHR(2)
-                                            || group_key(g_row, g_footers(l_gfooter).g))) THEN
-                    next_flow_page;
-                    g_y := g_top;
-                    draw_rows(p_table, l_header);
+                -- Basta un cierre con salto entre estas filas. Los títulos del grupo
+                -- padre siguen vigentes si solo cambia un subgrupo.
+                IF r > 1 THEN
+                    l_group_start := NULL;
+                    FOR f IN 0 .. l_gfooters.COUNT - 1 LOOP
+                        l_gfooter_def := l_gfooters(f);
+                        IF NOT g_footers(l_gfooter_def).nb AND
+                           group_key(l_store, row_pos(r - 1), g_footers(l_gfooter_def).g) <>
+                           group_key(g_row, g_footers(l_gfooter_def).g)
+                           AND (NOT (l_vg OR g_footers(l_gfooter_def).hx)
+                                OR l_vcounts.EXISTS('F' || f || CHR(2)
+                                                   || group_key(g_row, g_footers(l_gfooter_def).g))) THEN
+                            l_group_start := l_groups.COUNT;
+                            EXIT;
+                        END IF;
+                    END LOOP;
+                    IF l_group_start IS NOT NULL THEN
+                        FOR j IN 0 .. l_groups.COUNT - 1 LOOP
+                            IF group_key(l_store, row_pos(r - 1), g_trows(l_groups(j)).g) <>
+                               group_key(g_row, g_trows(l_groups(j)).g) THEN
+                                l_group_start := j;
+                                EXIT;
+                            END IF;
+                        END LOOP;
+                        l_continued := continued_header(l_group_start);
+                        next_flow_page;
+                        g_y := g_top;
+                        draw_rows(p_table, l_continued);
+                    END IF;
                 END IF;
                 IF r = 1 THEN
                     -- Una celda vertical une títulos consecutivos del mismo grupo. Las filas de

@@ -1,4 +1,4 @@
-"""Regresión de FIELD/LABEL sobre fórmulas de fila, con datos completamente ficticios.
+"""Regresión de FIELD/LABEL_IF sobre fórmulas de fila, con datos completamente ficticios.
 
 Usa PRINT_ORACLE_DSN/USER/PASSWORD como las otras pruebas Oracle. Requiere un
 esquema de pruebas con CREATE PROCEDURE: crea un paquete temporal de nombre único
@@ -77,7 +77,7 @@ def test_scalar_descriptions_survive_measurement_draw_and_other_query_context(tm
     # La descripción se mide ANTES que el importe, exactamente la secuencia que perdía el texto.
     doc.add_paragraph("{{FIELD:MASTER.CF_LABEL}}")
     doc.add_paragraph("{{FIELD:MASTER.AMOUNT}}")
-    doc.add_paragraph("{{LABEL:MASTER.CF_LABEL|LABEL_OK}}")
+    doc.add_paragraph("{{LABEL_IF:MASTER.CF_LABEL|LABEL_OK}}")
     if with_detail:
         doc.add_paragraph("{{FIELD:CF_CURRENT}}")
     # Una fórmula global no debe abrir la consulta artificial que fallaría al ejecutarse.

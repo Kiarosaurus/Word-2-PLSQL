@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tests.support import private_project, private_project_test
+from tests.support import private_project, private_project_test, private_report, private_word, private_xml
 
 from docx import Document
 from docx.shared import Mm
@@ -24,7 +24,7 @@ from corporate_report_compiler.workspace import import_docx, workspace_outputs
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DEMO = ROOT / "proyectos" / "demo" / "estado_cuenta"
+DEMO = ROOT / "fixtures" / "academico" / "cuenta_academica"
 _spec = importlib.util.spec_from_file_location("layout_template_tool", ROOT / "tools" / "generate_layout_template.py")
 tool = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = tool
@@ -84,7 +84,7 @@ class LayoutReaderTests(unittest.TestCase):
 
     def test_demo_template_structure(self) -> None:
         diagnostics = Diagnostics(strict=True)
-        template = read_layout_template(DEMO / "estado_cuenta.docx", diagnostics)
+        template = read_layout_template(DEMO / "cuenta_academica.docx", diagnostics)
         self.assertIsNotNone(template, diagnostics.to_dict())
         self.assertEqual(template.data_tables, ["CAJA", "CUOTAS", "TRANSFERENCIAS", "ATRASOS"])
         self.assertEqual({"SISTEMA", "MODULO", "CODIGO"}, template.fields)
@@ -105,8 +105,8 @@ class LayoutReaderTests(unittest.TestCase):
 
     @private_project_test
     def test_reports_hierarchy_uses_one_detail_pass_and_group_subtotals(self) -> None:
-        project_dir = private_project("FCR118_E")
-        project = project_dir / "generado" / "FCR118_E.report.json"
+        project_dir = private_project("jerarquia")
+        project = private_report(project_dir)
         result = validate_project(project)
         self.assertTrue(result.valid, result.diagnostics.to_dict())
         tables = [block for block in result.definition["layout"]["body"] if block["k"] == "D"]
@@ -153,9 +153,9 @@ class LayoutReaderTests(unittest.TestCase):
         self.assertIn("CF_SALDO_FIN8", result.definition["reports"]["model"]["formulas"])
 
     @private_project_test
-    def test_psr308w_paid_planilla_frame_uses_group_balance_trigger(self) -> None:
-        project_dir = private_project("PSR308W_1I")
-        project = project_dir / "generado" / "PSR308W_1I.report.json"
+    def test_reports_paid_planilla_frame_uses_group_balance_trigger(self) -> None:
+        project_dir = private_project("filtros")
+        project = private_report(project_dir)
         result = validate_project(project, strict=False)
         self.assertTrue(result.valid, result.diagnostics.to_dict())
         table = next(block for block in result.definition["layout"]["body"]
@@ -171,9 +171,9 @@ class LayoutReaderTests(unittest.TestCase):
         self.assertIn("CF_SALDO_ACTUAL1", result.definition["queries"]["Q_LINEA"]["formulas"])
 
     @private_project_test
-    def test_psr308w_decree_and_observations_are_one_bottom_block(self) -> None:
-        project_dir = private_project("PSR308W_1I")
-        project = project_dir / "generado" / "PSR308W_1I.report.json"
+    def test_reports_decree_and_observations_are_one_bottom_block(self) -> None:
+        project_dir = private_project("filtros")
+        project = private_report(project_dir)
         result = validate_project(project, strict=False)
         self.assertTrue(result.valid, result.diagnostics.to_dict())
         layout = result.definition["layout"]
@@ -189,9 +189,9 @@ class LayoutReaderTests(unittest.TestCase):
             {"s": "CF_SALDO_ACTUAL11", "op": ">", "v": 0, "trunc": True},
         ])
         self.assertEqual(result.definition["queries"]["Q_4"]["rf"], promo["rf"])
-        built = compile_project(project, self.root / "psr308w", strict=False)
+        built = compile_project(project, self.root / "compilado", strict=False)
         self.assertTrue(built.valid, built.diagnostics.to_dict())
-        package = (self.root / "psr308w" / "rpt_psr308w_1i.sql").read_text(encoding="utf-8")
+        package = next(path for path in built.artifacts if path.name.startswith("rpt_")).read_text(encoding="utf-8")
         self.assertEqual(package.count("l_query.put('rf'"), 2)
 
     def test_field_of_the_table_query_in_the_detail_row_is_the_value_of_each_row(self) -> None:
@@ -212,14 +212,14 @@ class LayoutReaderTests(unittest.TestCase):
     @private_project_test
     def test_report_bottom_marker_puts_signatures_at_the_bottom_of_the_last_page(self) -> None:
         import shutil
-        source = private_project("FCR106")
-        target = self.root / "FCR106"
+        source = private_project("formato")
+        target = self.root / "formato"
         shutil.copytree(source, target, ignore=shutil.ignore_patterns("~$*", "*.bak", "__pycache__"))
-        document = Document(target / "FCR106.docx")
+        document = Document(private_word(target))
         document.add_paragraph("{{REPORT_BOTTOM}}Firmas")
         document.add_paragraph("Jefe de Contabilidad")
-        document.save(target / "FCR106.docx")
-        result = validate_project(target / "generado" / "FCR106.report.json")
+        document.save(private_word(target))
+        result = validate_project(private_report(target))
         self.assertTrue(result.valid, result.diagnostics.to_dict())
         layout = result.definition["layout"]
         texts = ["".join(r["t"] for line in b["ln"] for r in line) for b in layout["bottom"]]
@@ -227,8 +227,8 @@ class LayoutReaderTests(unittest.TestCase):
         self.assertTrue(all(b.get("bottom_only") for b in layout["body"] if b.get("rb")))
 
     @private_project_test
-    def test_fcr106_rdf_initial_values_make_process_arguments_commentable(self) -> None:
-        project = private_project("FCR106") / "generado" / "FCR106.report.json"
+    def test_reports_rdf_initial_values_make_process_arguments_commentable(self) -> None:
+        project = private_report(private_project("formato"))
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)
             result = compile_project(project, output, process_directory=output)
@@ -236,7 +236,7 @@ class LayoutReaderTests(unittest.TestCase):
             defaults = {p["name"]: p.get("default") for p in result.definition["parameters"]}
             self.assertEqual(defaults, {"ANO": "2017", "FONDO": "5", "MES": "01"})
 
-            package = (output / "rpt_fcr106.sql").read_text(encoding="utf-8")
+            package = next(path for path in result.artifacts if path.name.startswith("rpt_")).read_text(encoding="utf-8")
             self.assertIn("p_ano IN VARCHAR2 DEFAULT '2017'", package)
             self.assertIn("p_fondo IN VARCHAR2 DEFAULT '5'", package)
             self.assertIn("p_mes IN VARCHAR2 DEFAULT '01'", package)
@@ -266,7 +266,7 @@ class LayoutReaderTests(unittest.TestCase):
 
     @staticmethod
     def linked_model():
-        """Q0 > Q1 > Q2 por Data Links, como FCR200_A (cuenta de 2, de 3 dígitos y detalle)."""
+        """Q0 > Q1 > Q2 por Data Links (cuenta de 2, de 3 dígitos y detalle)."""
         from corporate_report_compiler.reports_model import ReportsColumn, ReportsModel
 
         model = ReportsModel("R")
@@ -299,7 +299,7 @@ class LayoutReaderTests(unittest.TestCase):
                 tool.text_cell(table.rows[1].cells[0], f"{{{{GROUP:{inner}}}}}{{{{FIELD:Q1.CTA_CON3}}}}")
                 tool.text_cell(table.rows[2].cells[0], "{{COLUMN:Q2.CTA_CON4}}")
                 tool.text_cell(table.rows[2].cells[1], "{{COLUMN:Q2.TOT}}")
-                tool.text_cell(table.rows[3].cells[0], f"{{{{GROUP_END:{end}}}}}")
+                tool.text_cell(table.rows[3].cells[0], f"{{{{GROUP_END_BREAK:{end}}}}}")
                 tool.text_cell(table.rows[3].cells[1], "{{SUM:Q2.TOT}}")
                 diagnostics = Diagnostics(strict=True)
                 template = read_layout_template(save(document, self.root / "linked.docx"), diagnostics,
@@ -320,8 +320,8 @@ class LayoutReaderTests(unittest.TestCase):
             ["{{GROUP:NOTAS.AULA}}Aula {{FIELD:NOTAS.AULA}}", "", ""],
             ["{{GROUP:NOTAS.ALUMNO}}{{FIELD:NOTAS.ALUMNO}}", "", ""],
             ["{{COLUMN:NOTAS.CURSO}}", "{{COLUMN:NOTAS.NOTA}}", ""],
-            ["{{GROUP_END_N1:NOTAS.ALUMNO}}Promedio", "{{AVG:NOTAS.NOTA|990.00}}", "{{COUNT:NOTAS.CURSO}} cursos"],
-            ["{{GROUP_END_N2:NOTAS.AULA}}Promedio del aula", "{{AVG:NOTAS.NOTA|990.00}}", "{{SUM:NOTAS.NOTA}}"],
+            ["{{GROUP_END_NO_BREAK:NOTAS.ALUMNO}}Promedio", "{{AVG:NOTAS.NOTA|990.00}}", "{{COUNT:NOTAS.CURSO}} cursos"],
+            ["{{GROUP_END_NO_BREAK:NOTAS.AULA}}Promedio del aula", "{{AVG:NOTAS.NOTA|990.00}}", "{{SUM:NOTAS.NOTA}}"],
         ]
         for index, cells in enumerate(rows):
             for column, text in enumerate(cells):
@@ -348,7 +348,7 @@ class LayoutReaderTests(unittest.TestCase):
         self.assertTrue(codes(diagnostics) & {"LAYOUT-TOKEN-005", "LAYOUT-TOKEN-006"}, diagnostics.to_dict())
 
     def test_group_end_no_break_keeps_next_group_on_the_same_page(self) -> None:
-        for marker, expected in (("GROUP_END", None), ("GROUP_END_NO_BREAK", True)):
+        for marker, expected in (("GROUP_END_BREAK", None), ("GROUP_END_NO_BREAK", True)):
             with self.subTest(marker=marker):
                 document = base_document()
                 table = tool.new_table(document, 3, [40, 40])
@@ -362,7 +362,7 @@ class LayoutReaderTests(unittest.TestCase):
                 block = next(item for item in template.layout["body"] if item["k"] == "D")
                 self.assertEqual(block["gf"]["g"], ["ALUMNO"])
                 self.assertEqual(block["gf"].get("nb"), expected)    # sin nb: cada grupo en hoja nueva
-                self.assertNotIn("GROUP_END", json.dumps(block["gf"]["rs"]))   # la marca no se imprime
+                self.assertNotIn("GROUP_END_BREAK", json.dumps(block["gf"]["rs"]))   # la marca no se imprime
 
     def notas_table(self, rows: list[list[str]]):
         document = base_document()
@@ -375,10 +375,10 @@ class LayoutReaderTests(unittest.TestCase):
     def test_show_if_and_hide_empty_declare_visibility_group_by_group(self) -> None:
         template, diagnostics = self.notas_table([
             ["{{GROUP:NOTAS.AULA}}{{HIDE_EMPTY}}Aula {{FIELD:NOTAS.AULA}}", "", ""],
-            ["{{GROUP:NOTAS.ALUMNO}}{{SHOW_IF:NOTAS.NOTA, NOTAS.EXTRA}}{{FIELD:NOTAS.ALUMNO}}", "", ""],
-            ["{{SHOW_IF:NOTAS.NOTA}}{{COLUMN:NOTAS.CURSO}}", "{{COLUMN:NOTAS.NOTA}}", ""],
-            ["{{GROUP_END_N1:NOTAS.ALUMNO}}Promedio", "{{AVG:NOTAS.NOTA}}", ""],
-            ["{{GROUP_END_N2:NOTAS.AULA}}Total aula", "{{SUM:NOTAS.NOTA}}", ""],
+            ["{{GROUP:NOTAS.ALUMNO}}{{SHOW_IF_NONZERO:NOTAS.NOTA, NOTAS.EXTRA}}{{FIELD:NOTAS.ALUMNO}}", "", ""],
+            ["{{SHOW_IF_NONZERO:NOTAS.NOTA}}{{COLUMN:NOTAS.CURSO}}", "{{COLUMN:NOTAS.NOTA}}", ""],
+            ["{{GROUP_END_NO_BREAK:NOTAS.ALUMNO}}Promedio", "{{AVG:NOTAS.NOTA}}", ""],
+            ["{{GROUP_END_NO_BREAK:NOTAS.AULA}}Total aula", "{{SUM:NOTAS.NOTA}}", ""],
         ])
         self.assertIsNotNone(template, diagnostics.to_dict())
         block = next(item for item in template.layout["body"] if item["k"] == "D")
@@ -389,7 +389,7 @@ class LayoutReaderTests(unittest.TestCase):
         # HIDE_EMPTY del aula alcanza al alumno (subgrupo) y a ambos cierres.
         self.assertEqual([row.get("hx") for row in block["hd"]], [True, True])
         self.assertEqual([item.get("hx") for item in block["gfs"]], [True, True])
-        self.assertNotIn("SHOW_IF", json.dumps(block))
+        self.assertNotIn("SHOW_IF_NONZERO", json.dumps(block))
         self.assertNotIn("HIDE_EMPTY", json.dumps(block))
         self.assertNotIn('"_si"', json.dumps(block))
 
@@ -397,7 +397,7 @@ class LayoutReaderTests(unittest.TestCase):
         template, diagnostics = self.notas_table([
             ["{{GROUP:NOTAS.AULA}}Aula {{FIELD:NOTAS.AULA}}", "", ""],
             ["{{GROUP:NOTAS.ALUMNO}}{{HIDE_EMPTY}}{{FIELD:NOTAS.ALUMNO}}", "", ""],
-            ["{{SHOW_IF:NOTAS.NOTA}}{{COLUMN:NOTAS.CURSO}}", "{{COLUMN:NOTAS.NOTA}}", ""],
+            ["{{SHOW_IF_NONZERO:NOTAS.NOTA}}{{COLUMN:NOTAS.CURSO}}", "{{COLUMN:NOTAS.NOTA}}", ""],
         ])
         self.assertIsNotNone(template, diagnostics.to_dict())
         block = next(item for item in template.layout["body"] if item["k"] == "D")
@@ -406,17 +406,17 @@ class LayoutReaderTests(unittest.TestCase):
     def test_show_if_and_hide_empty_errors(self) -> None:
         cases = [
             ([["{{GROUP:NOTAS.AULA}}x", "", ""], ["{{HIDE_EMPTY}}{{COLUMN:NOTAS.CURSO}}", "", ""]], "LAYOUT-SHOWIF-001"),
-            ([["{{COLUMN:NOTAS.CURSO}}", "{{SHOW_IF:OTRA.X}}", ""]], "LAYOUT-SHOWIF-002"),
-            ([["{{COLUMN:NOTAS.CURSO}}", "{{SHOW_IF: }}", ""]], "LAYOUT-SHOWIF-002"),
+            ([["{{COLUMN:NOTAS.CURSO}}", "{{SHOW_IF_NONZERO:OTRA.X}}", ""]], "LAYOUT-SHOWIF-002"),
+            ([["{{COLUMN:NOTAS.CURSO}}", "{{SHOW_IF_NONZERO: }}", ""]], "LAYOUT-SHOWIF-002"),
         ]
         for rows, code in cases:
             with self.subTest(code=code, rows=rows):
                 template, diagnostics = self.notas_table(rows)
                 self.assertIsNone(template)
                 self.assertIn(code, codes(diagnostics))
-        # Fuera de una tabla de datos: SHOW_IF condiciona el párrafo; HIDE_EMPTY sigue siendo un error.
+        # Fuera de una tabla de datos: SHOW_IF_NONZERO condiciona el párrafo; HIDE_EMPTY sigue siendo un error.
         document = base_document()
-        tool.run(document.add_paragraph(), "{{SHOW_IF:NOTAS.NOTA}}Fuera de tabla")
+        tool.run(document.add_paragraph(), "{{SHOW_IF_NONZERO:NOTAS.NOTA}}Fuera de tabla")
         tool.run(document.add_paragraph(), "{{HIDE_EMPTY}}Otro")
         data_table(document, ["{{COLUMN:NOTAS.CURSO}}"])
         template, diagnostics = self.read(document)
@@ -473,12 +473,12 @@ class LayoutReaderTests(unittest.TestCase):
         warning = next(item for item in diagnostics.items if item.code == "LAYOUT-REPORTS-020")
         self.assertIn("R_Q1", warning.message)
         self.assertIn(":CF_DEUDA > 0", warning.message)                  # su código, para trasladarlo a mano
-        self.assertIn("{{SHOW_IF", warning.suggestion)
+        self.assertIn("{{SHOW_IF_NONZERO", warning.suggestion)
         self.assertEqual(warning.detail["scope"], "otro")                  # CF_DEUDA no está en el modelo
         self.assertIn("no está en el Modelo de Datos", warning.detail["references"][0]["text"])
 
     def trigger_model(self):
-        """Q_3 (grupos SUM_NOPROCE > NO_PROCE) y Q_10 con su total de reporte, como RPC004."""
+        """Q_3 (grupos SUM_NOPROCE > NO_PROCE) y Q_10 con su total de reporte."""
         from corporate_report_compiler.reports_model import ReportsColumn as C
 
         model = self.linked_model()
@@ -529,7 +529,7 @@ class LayoutReaderTests(unittest.TestCase):
         self.assertIn("Q_3: sin filas → la tabla no se imprime", constant["applied"])
         self.assertIn("WHERE de Q_3", constant["options"][0])
         self.assertIn("SUM(col) OVER ()", " ".join(total["options"]))
-        self.assertIn("{{SHOW_IF:Q_3.COL}}", row["options"][0])
+        self.assertIn("{{SHOW_IF_NONZERO:Q_3.COL}}", row["options"][0])
         self.assertTrue(all("Marcar revisado" in detail["options"][-1] for detail in details.values()))
         text = "\n".join(detail_lines(constant))
         for part in ("Disparador (RDF):", "Referencias:", "Lo que el compilador aplica hoy:", "Opciones"):
@@ -690,7 +690,7 @@ class LayoutReaderTests(unittest.TestCase):
         table = tool.new_table(document, 8, [50, 50])
         tool.text_cell(table.rows[0].cells[0], "{{GROUP:Q.MES}}")
         tool.text_cell(table.rows[1].cells[0], "{{COLUMN:Q.A}}")
-        tool.text_cell(table.rows[2].cells[0], "{{GROUP_END:Q.MES}}")
+        tool.text_cell(table.rows[2].cells[0], "{{GROUP_END_BREAK:Q.MES}}")
         tool.text_cell(table.rows[2].cells[1], "{{SUM:Q.A}}")
         tool.text_cell(table.rows[3].cells[0], "{{KEEP}}")            # fila solo con la marca
         tool.text_cell(table.rows[4].cells[0], "Firma 1")
@@ -735,9 +735,9 @@ class LayoutReaderTests(unittest.TestCase):
 
     @private_project_test
     def test_group_marker_resolves_reports_field_name(self) -> None:
-        project_dir = private_project("FCR118_E")
+        project_dir = private_project("jerarquia")
         diagnostics = Diagnostics(strict=True)
-        model = load_reports_model(project_dir / "generado" / "FCR118_E.reports.xml", diagnostics)
+        model = load_reports_model(private_xml(project_dir), diagnostics)
         self.assertIsNotNone(model, diagnostics.to_dict())
         document = base_document()
         table = tool.new_table(document, 2, [100])
@@ -773,7 +773,7 @@ class LayoutReaderTests(unittest.TestCase):
         table = tool.new_table(document, 4, [100])
         tool.text_cell(table.rows[0].cells[0], "{{GROUP:Q.A}}Comprobante {{FIELD:Q.A}}")
         tool.text_cell(table.rows[1].cells[0], "{{COLUMN:Q.A}} {{COLUMN:Q.V}}")
-        tool.text_cell(table.rows[2].cells[0], "{{GROUP_END:Q.A}}Total {{SUM:Q.V}}")
+        tool.text_cell(table.rows[2].cells[0], "{{GROUP_END_BREAK:Q.A}}Total {{SUM:Q.V}}")
         tool.text_cell(table.rows[3].cells[0], "Firma {{FIELD:Q.SIGNATURE}}")
 
         template, diagnostics = self.read(document)
@@ -783,26 +783,27 @@ class LayoutReaderTests(unittest.TestCase):
         self.assertEqual(len(block["gf"]["rs"]), 2)
         self.assertEqual(block["ft"], [])
         self.assertEqual(block["sm"], ["V"])
-        self.assertNotIn("GROUP_END", str(block))
+        self.assertNotIn("GROUP_END_BREAK", str(block))
 
     def test_nested_group_end_keeps_inner_outer_and_report_totals_separate(self) -> None:
         document = base_document()
-        table = tool.new_table(document, 5, [100])
-        tool.text_cell(table.rows[0].cells[0], "{{GROUP:Q.ACCOUNT}}Cuenta {{FIELD:Q.ACCOUNT}}")
-        tool.text_cell(table.rows[1].cells[0], "{{COLUMN:Q.PREFIX}} {{COLUMN:Q.ACCOUNT}} {{COLUMN:Q.VALUE}}")
-        tool.text_cell(table.rows[2].cells[0], "{{GROUP_END_N1:Q.ACCOUNT}}Total cuenta {{SUM:Q.VALUE}}")
-        tool.text_cell(table.rows[3].cells[0], "{{GROUP_END_N2:Q.PREFIX}}Total prefijo {{SUM:Q.VALUE}}")
-        tool.text_cell(table.rows[4].cells[0], "{{GROUP_END_N3:Q.PREFIX}}Total general {{SUM:Q.VALUE}}")
+        table = tool.new_table(document, 6, [100])
+        tool.text_cell(table.rows[0].cells[0], "{{GROUP:Q.PREFIX}}Prefijo {{FIELD:Q.PREFIX}}")
+        tool.text_cell(table.rows[1].cells[0], "{{GROUP:Q.ACCOUNT}}Cuenta {{FIELD:Q.ACCOUNT}}")
+        tool.text_cell(table.rows[2].cells[0], "{{COLUMN:Q.PREFIX}} {{COLUMN:Q.ACCOUNT}} {{COLUMN:Q.VALUE}}")
+        tool.text_cell(table.rows[3].cells[0], "{{GROUP_END_NO_BREAK:Q.ACCOUNT}}Total cuenta {{SUM:Q.VALUE}}")
+        tool.text_cell(table.rows[4].cells[0], "{{GROUP_END_BREAK:Q.PREFIX}}Total prefijo {{SUM:Q.VALUE}}")
+        tool.text_cell(table.rows[5].cells[0], "Total general {{SUM:Q.VALUE}}")
 
         template, diagnostics = self.read(document)
         self.assertIsNotNone(template, diagnostics.to_dict())
         block = next(item for item in template.layout["body"] if item["k"] == "D")
         self.assertNotIn("gf", block)
-        self.assertEqual([footer["g"] for footer in block["gfs"]], [["ACCOUNT"], ["PREFIX"]])
-        self.assertEqual([footer["lv"] for footer in block["gfs"]], [1, 2])
+        self.assertEqual([footer["g"] for footer in block["gfs"]], [["PREFIX", "ACCOUNT"], ["PREFIX"]])
+        self.assertEqual([footer.get("br", False) for footer in block["gfs"]], [False, True])
         self.assertEqual([len(footer["rs"]) for footer in block["gfs"]], [1, 1])
         self.assertEqual(len(block["ft"]), 1)
-        self.assertNotIn("GROUP_END", str(block))
+        self.assertNotIn("GROUP_END_BREAK", str(block))
         self.assertEqual(block["sm"], ["VALUE"])
 
     def test_separate_group_bottom_table_stays_with_group_footer(self) -> None:
@@ -810,7 +811,7 @@ class LayoutReaderTests(unittest.TestCase):
         detail = tool.new_table(document, 3, [100])
         tool.text_cell(detail.rows[0].cells[0], "{{GROUP:Q.A}}Comprobante {{FIELD:Q.A}}")
         tool.text_cell(detail.rows[1].cells[0], "{{COLUMN:Q.A}}")
-        tool.text_cell(detail.rows[2].cells[0], "{{GROUP_END:Q.A}}Total")
+        tool.text_cell(detail.rows[2].cells[0], "{{GROUP_END_BREAK:Q.A}}Total")
         signatures = tool.new_table(document, 2, [50, 50])
         tool.text_cell(signatures.rows[0].cells[0], "{{GROUP_BOTTOM:Q.A}}")
         tool.text_cell(signatures.rows[1].cells[0], "Firma")
@@ -829,7 +830,7 @@ class LayoutReaderTests(unittest.TestCase):
         document = base_document()
         detail = tool.new_table(document, 2, [100])
         tool.text_cell(detail.rows[0].cells[0], "{{COLUMN:Q.A}}")
-        tool.text_cell(detail.rows[1].cells[0], "{{GROUP_END:Q.A}}Total")
+        tool.text_cell(detail.rows[1].cells[0], "{{GROUP_END_BREAK:Q.A}}Total")
         signatures = tool.new_table(document, 1, [100])
         tool.text_cell(signatures.rows[0].cells[0], "Firma")
 
@@ -844,13 +845,17 @@ class LayoutReaderTests(unittest.TestCase):
 
     def group_section_document(self, *, report_close: bool = False, report_bottom: bool = False) -> Document:
         document = base_document()
-        detail = tool.new_table(document, 3 if report_close else 2, [100])
-        tool.text_cell(detail.rows[0].cells[0], "{{COLUMN:Q.A}}")
+        detail = tool.new_table(document, 6 if report_close else 2, [100])
         if report_close:
-            tool.text_cell(detail.rows[1].cells[0], "{{GROUP_END_N1:Q.MES}}Total mes")
-            tool.text_cell(detail.rows[2].cells[0], "{{GROUP_END_N2:Q.MES}}Total general")
+            tool.text_cell(detail.rows[0].cells[0], "{{GROUP:Q.ANIO}}Año")
+            tool.text_cell(detail.rows[1].cells[0], "{{GROUP:Q.MES}}Mes")
+            tool.text_cell(detail.rows[2].cells[0], "{{COLUMN:Q.A}}")
+            tool.text_cell(detail.rows[3].cells[0], "{{GROUP_END_NO_BREAK:Q.MES}}Total mes")
+            tool.text_cell(detail.rows[4].cells[0], "{{GROUP_END_NO_BREAK:Q.ANIO}}Total año")
+            tool.text_cell(detail.rows[5].cells[0], "Total general")
         else:
-            tool.text_cell(detail.rows[1].cells[0], "{{GROUP_END:Q.MES}}Total mes")
+            tool.text_cell(detail.rows[0].cells[0], "{{COLUMN:Q.A}}")
+            tool.text_cell(detail.rows[1].cells[0], "{{GROUP_END_BREAK:Q.MES}}Total mes")
         document.add_paragraph("")
         document.add_paragraph("{{KEEP}}")
         document.add_paragraph("Firmas del mes")
@@ -893,7 +898,7 @@ class LayoutReaderTests(unittest.TestCase):
             document = base_document()
             detail = tool.new_table(document, 2, [100])
             tool.text_cell(detail.rows[0].cells[0], "{{COLUMN:Q.A}}")
-            tool.text_cell(detail.rows[1].cells[0], "{{GROUP_END:Q.A}}Total")
+            tool.text_cell(detail.rows[1].cells[0], "{{GROUP_END_BREAK:Q.A}}Total")
             document.add_paragraph("Observaciones del grupo")
             closing = tool.new_table(document, 1, [100])
             tool.text_cell(closing.rows[0].cells[0], "{{GROUP_BOTTOM:Q.A}}Firma")
@@ -919,31 +924,12 @@ class LayoutReaderTests(unittest.TestCase):
         tool.text_cell(table.rows[1].cells[0], "{{GROUP:Q.MES}}Saldo anterior")
         tool.text_cell(table.rows[2].cells[0], "Día")
         tool.text_cell(table.rows[3].cells[0], "{{COLUMN:Q.A}}")
-        tool.text_cell(table.rows[4].cells[0], "{{GROUP_END:Q.MES}}Total")
+        tool.text_cell(table.rows[4].cells[0], "{{GROUP_END_BREAK:Q.MES}}Total")
         template, diagnostics = self.read(document)
         self.assertIsNotNone(template, diagnostics.to_dict())
         header = next(block for block in template.layout["body"] if block["k"] == "D")["hd"]
         self.assertTrue(header[0].get("gr"))                       # el título explícito
         self.assertEqual([row.get("gr") for row in header[1:]], [None] * (len(header) - 1))
-
-    def test_keep_bottom_is_a_synonym_of_group_bottom(self) -> None:
-        def layout_with(marker: str) -> dict:
-            document = base_document()
-            detail = tool.new_table(document, 2, [100])
-            tool.text_cell(detail.rows[0].cells[0], "{{COLUMN:Q.A}}")
-            tool.text_cell(detail.rows[1].cells[0], "{{GROUP_END:Q.A}}Total")
-            closing = tool.new_table(document, 2, [100])
-            tool.text_cell(closing.rows[0].cells[0], "Lugar y fecha")
-            tool.text_cell(closing.rows[1].cells[0], "{{" + marker + ":Q.A}}Firma")
-            template, diagnostics = self.read(document)
-            self.assertIsNotNone(template, diagnostics.to_dict())
-            return template.layout
-
-        group_bottom, keep_bottom = layout_with("GROUP_BOTTOM"), layout_with("KEEP_BOTTOM")
-        self.assertEqual(keep_bottom, group_bottom)
-        detail = next(block for block in keep_bottom["body"] if block["k"] == "D")
-        self.assertIn("tb", detail["gf"])
-        self.assertNotIn("BOTTOM", json.dumps(keep_bottom))
 
     def test_group_end_paragraph_ends_the_content_that_repeats_with_the_group(self) -> None:
         def document_with(end_marker: str | None) -> Document:
@@ -968,14 +954,14 @@ class LayoutReaderTests(unittest.TestCase):
         self.assertNotIn("_ge", json.dumps(template.layout))
 
         # Debe ser el mismo marcador de la tabla (tipo y columna).
-        for wrong in ("{{GROUP_END:Q.MES}}", "{{GROUP_END_NO_BREAK:Q.OTRA}}"):
+        for wrong in ("{{GROUP_END_BREAK:Q.MES}}", "{{GROUP_END_NO_BREAK:Q.OTRA}}"):
             template, diagnostics = self.read(document_with(wrong))
             self.assertIsNone(template)
             self.assertIn("LAYOUT-TABLE-008", codes(diagnostics))
 
         # Sin tabla de datos antes no cierra nada.
         document = base_document()
-        document.add_paragraph("{{GROUP_END:Q.MES}}")
+        document.add_paragraph("{{GROUP_END_BREAK:Q.MES}}")
         data_table(document, ["{{COLUMN:Q.A}}"])
         template, diagnostics = self.read(document)
         self.assertIsNone(template)
@@ -985,10 +971,10 @@ class LayoutReaderTests(unittest.TestCase):
         document = base_document()
         detail = tool.new_table(document, 2, [100])
         tool.text_cell(detail.rows[0].cells[0], "{{COLUMN:Q.A}}")
-        tool.text_cell(detail.rows[1].cells[0], "{{GROUP_END:Q.A}}Total")
+        tool.text_cell(detail.rows[1].cells[0], "{{GROUP_END_BREAK:Q.A}}Total")
         closing = tool.new_table(document, 1, [100])
-        tool.text_cell(closing.rows[0].cells[0], "{{KEEP_BOTTOM:Q.A}}Firma")
-        document.add_paragraph("{{GROUP_END:Q.A}}")
+        tool.text_cell(closing.rows[0].cells[0], "{{GROUP_BOTTOM:Q.A}}Firma")
+        document.add_paragraph("{{GROUP_END_BREAK:Q.A}}")
         document.add_paragraph("Resumen final")
         template, diagnostics = self.read(document)
         self.assertIsNotNone(template, diagnostics.to_dict())
@@ -999,7 +985,7 @@ class LayoutReaderTests(unittest.TestCase):
         document = base_document()
         detail = tool.new_table(document, 2, [100])
         tool.text_cell(detail.rows[0].cells[0], "{{COLUMN:Q.A}}")
-        tool.text_cell(detail.rows[1].cells[0], "{{GROUP_END:Q.A}}Totales :")
+        tool.text_cell(detail.rows[1].cells[0], "{{GROUP_END_BREAK:Q.A}}Totales :")
         signatures = tool.new_table(document, 3, [100])
         tool.text_cell(signatures.rows[0].cells[0], "Antes de la marca")
         tool.text_cell(signatures.rows[1].cells[0], "{{GROUP_BOTTOM:Q.A}}")
@@ -1019,7 +1005,7 @@ class LayoutReaderTests(unittest.TestCase):
         document = base_document()
         detail = tool.new_table(document, 2, [100])
         tool.text_cell(detail.rows[0].cells[0], "{{COLUMN:Q.A}}")
-        tool.text_cell(detail.rows[1].cells[0], "{{GROUP_END:Q.A}}Total")
+        tool.text_cell(detail.rows[1].cells[0], "{{GROUP_END_BREAK:Q.A}}Total")
         signatures = tool.new_table(document, 1, [100])
         tool.text_cell(signatures.rows[0].cells[0], "Antes\n{{GROUP_BOTTOM:Q.A}}\nFirma")
 
@@ -1034,8 +1020,8 @@ class LayoutReaderTests(unittest.TestCase):
     def test_explicit_header_scope_markers_override_inference(self) -> None:
         document = base_document()
         table = tool.new_table(document, 5, [100])
-        tool.text_cell(table.rows[0].cells[0], "{{GROUP_HEADER:Q.A}}Tipo")
-        tool.text_cell(table.rows[1].cells[0], "{{PAGE_HEADER:Q.A}}N°")
+        tool.text_cell(table.rows[0].cells[0], "{{GROUP:Q.A}}Tipo")
+        tool.text_cell(table.rows[1].cells[0], "{{TABLE_HEADER_REPEAT:Q.A}}N°")
         tool.text_cell(table.rows[2].cells[0], "Continuación")
         tool.text_cell(table.rows[3].cells[0], "{{TABLE_HEADER:Q.A}}Solo inicio")
         tool.text_cell(table.rows[4].cells[0], "{{COLUMN:Q.A}}")
@@ -1048,7 +1034,7 @@ class LayoutReaderTests(unittest.TestCase):
         self.assertTrue(block["hd"][3]["ho"])
         # Las marcas no llegan al PDF (el motor rechaza una marca que no conoce).
         printed = json.dumps(block["hd"], ensure_ascii=False)
-        for marker in ("GROUP_HEADER", "PAGE_HEADER", "TABLE_HEADER"):
+        for marker in ("GROUP", "TABLE_HEADER_REPEAT", "TABLE_HEADER"):
             self.assertNotIn(marker, printed)
         self.assertIn("N°", printed)
         self.assertIn("Solo inicio", printed)
@@ -1056,15 +1042,14 @@ class LayoutReaderTests(unittest.TestCase):
     @private_project_test
     def test_group_bottom_infers_reports_group_from_field_or_summary(self) -> None:
         diagnostics = Diagnostics(strict=True)
-        model = load_reports_model(private_project("FCR108_B") / "generado" /
-                                   "FCR108_B.reports.xml", diagnostics)
+        model = load_reports_model(private_xml(private_project("cierres")), diagnostics)
         self.assertIsNotNone(model, diagnostics.to_dict())
         for name in ("F_tip_com", "CS_imp_car"):
             with self.subTest(name=name):
                 document = base_document()
                 detail = tool.new_table(document, 2, [100])
                 tool.text_cell(detail.rows[0].cells[0], "{{COLUMN:Q_1.NRO_COM}}")
-                tool.text_cell(detail.rows[1].cells[0], "{{GROUP_END:Q_1.NRO_COM}}Total")
+                tool.text_cell(detail.rows[1].cells[0], "{{GROUP_END_BREAK:Q_1.NRO_COM}}Total")
                 signatures = tool.new_table(document, 1, [100])
                 tool.text_cell(signatures.rows[0].cells[0], "{{GROUP_BOTTOM:" + name + "}}Firma")
                 local = Diagnostics(strict=True)
@@ -1077,7 +1062,7 @@ class LayoutReaderTests(unittest.TestCase):
 
     @private_project_test
     def test_reports_page_repeat_and_fixed_height_come_from_the_rdf(self) -> None:
-        model = load_reports_model(private_project("FCR106") / "generado" / "FCR106.reports.xml",
+        model = load_reports_model(private_xml(private_project("formato")),
                                    Diagnostics())
         self.assertIsNotNone(model)
         # El marco del encabezado de cuenta es «allPage»; los campos no declaran elasticidad (fija).
@@ -1098,11 +1083,11 @@ class LayoutReaderTests(unittest.TestCase):
             return next(item for item in template.layout["body"] if item["k"] == "D")
 
         block = read("{{GROUP:CTA_CON1}}", "{{COLUMN:NOMBRE1}}{{WRAP}}")
-        self.assertTrue(block["hd"][0]["gh"])                       # se repite en cada página del grupo
+        self.assertNotIn("gh", block["hd"][0])                      # GROUP solo abre el grupo
         self.assertTrue(block["bd"]["cs"][0].get("clip"))           # Reports corta el texto
         self.assertNotIn("clip", block["bd"]["cs"][1])              # {{WRAP}}: ajusta el texto
         self.assertNotIn("WRAP", str(block))
-        explicit = read("{{GROUP_HEADER:Q1.CTA_CON2}}", "{{COLUMN:NOMBRE1}}")
+        explicit = read("{{GROUP:Q1.CTA_CON2}}", "{{COLUMN:NOMBRE1}}")
         self.assertNotIn("gh", explicit["hd"][0])                   # marca explícita: solo al comenzar
         self.assertTrue(explicit["bd"]["cs"][1].get("clip"))
         repeat = read("{{GROUP_REPEAT:CTA_CON1}}", "{{COLUMN:NOMBRE1}}")
@@ -1124,7 +1109,7 @@ class LayoutReaderTests(unittest.TestCase):
         sql = _reports_query_file("Q", model, plan, template)
         self.assertIn("order by 1, B", sql)
 
-        # FCR200_A: Reports llama CTA_CON23/CTA_CON32 a columnas cuyo alias SQL es cta_con2/cta_con3.
+        # Reports llama CTA_CON23/CTA_CON32 a columnas cuyo alias SQL es cta_con2/cta_con3.
         # Ordenar por esos nombres daba ORA-00904; por posición es válido (también con DISTINCT).
         model.queries["Q"] = {"name": "Q", "columns": ["CTA_CON23", "CTA_CON32", "CTA_CON4"],
                               "sql": "select distinct substr(c,1,2) cta_con2, substr(c,1,3) cta_con3, c cta_con4\n"
@@ -1137,7 +1122,7 @@ class LayoutReaderTests(unittest.TestCase):
         # Clave que no está en el SELECT: no se adivina, queda una nota pendiente.
         template.layout["body"][0]["gf"]["g"] = ["OTRA"]
         sql = _reports_query_file("Q", model, plan, template)
-        self.assertIn("PENDIENTE GROUP_END", sql)
+        self.assertIn("PENDIENTE GROUP_END_BREAK", sql)
         self.assertIn("ORDER BY substr(c,1,2), c", sql)
 
     def test_page_number_only_in_header_or_footer(self) -> None:
@@ -1288,9 +1273,9 @@ class LayoutReaderTests(unittest.TestCase):
 class LayoutProjectTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory()
-        self.copy = Path(self.temporary.name) / "estado_cuenta"
+        self.copy = Path(self.temporary.name) / "cuenta_academica"
         shutil.copytree(DEMO, self.copy)
-        self.project = self.copy / "generado" / "estado_cuenta.report.json"
+        self.project = self.copy / "generado" / "cuenta_academica.report.json"
 
     def tearDown(self) -> None:
         self.temporary.cleanup()
@@ -1321,8 +1306,8 @@ class LayoutProjectTests(unittest.TestCase):
         result = compile_project(self.project, output, process_directory=process_directory)
         self.assertTrue(result.valid, result.diagnostics.to_dict())
         names = {path.relative_to(self.copy).as_posix() for path in result.artifacts}
-        self.assertEqual(names, {"apex_process.sql", "rpt_estado_cuenta.sql", "generado/layout.json", "generado/validation.json"})
-        package = (self.copy / "rpt_estado_cuenta.sql").read_text(encoding="utf-8")
+        self.assertEqual(names, {"apex_process.sql", "rpt_cuenta_academica.sql", "generado/layout.json", "generado/validation.json"})
+        package = (self.copy / "rpt_cuenta_academica.sql").read_text(encoding="utf-8")
         self.assertIn("FUNCTION build(", package)
         self.assertIn("p_cod_alumno IN VARCHAR2", package)
         self.assertIn("FUNCTION q_cuotas RETURN CLOB", package)
@@ -1334,16 +1319,16 @@ class LayoutProjectTests(unittest.TestCase):
     def test_committed_demo_outputs_match_a_fresh_compilation(self) -> None:
         output, process_directory = workspace_outputs(self.project)
         compile_project(self.project, output, process_directory=process_directory)
-        for relative in ("apex_process.sql", "rpt_estado_cuenta.sql", "generado/layout.json"):
+        for relative in ("apex_process.sql", "rpt_cuenta_academica.sql", "generado/layout.json"):
             self.assertEqual((self.copy / relative).read_bytes(), (DEMO / relative).read_bytes(), relative)
 
     def test_static_row_conditions_compile_with_null_guard_and_reverse_removal_order(self) -> None:
-        source = self.copy / "estado_cuenta.docx"
+        source = self.copy / "cuenta_academica.docx"
         document = Document(source)
         table = document.add_table(rows=3, cols=2)
-        table.cell(0, 0).text = "RESULTADO {{ROW_IF:MES='12'}}"
+        table.cell(0, 0).text = "RESULTADO {{SHOW_IF_PARAM:MES='12'}}"
         table.cell(0, 1).text = "20.00"
-        table.cell(1, 0).text = "RESERVA {{ROW_IF:MES='12'}}"
+        table.cell(1, 0).text = "RESERVA {{SHOW_IF_PARAM:MES='12'}}"
         table.cell(1, 1).text = "5.00"
         table.cell(2, 0).text = "UTILIDAD NETA"
         save(document, source)
@@ -1356,8 +1341,8 @@ class LayoutProjectTests(unittest.TestCase):
         rows = next(block["rs"] for block in result.definition["layout"]["body"]
                     if block["k"] == "G" and any("row_if" in row for row in block["rs"]))
         self.assertEqual([row.get("row_if") for row in rows], [("MES", "12"), ("MES", "12"), None])
-        self.assertNotIn("{{ROW_IF:", json.dumps(rows))
-        package = (process_directory / "rpt_estado_cuenta.sql").read_text(encoding="utf-8")
+        self.assertNotIn("{{SHOW_IF_PARAM:", json.dumps(rows))
+        package = (process_directory / "rpt_cuenta_academica.sql").read_text(encoding="utf-8")
         self.assertEqual(package.count("IF p_mes IS NULL OR p_mes <> '12' THEN"), 2)
         self.assertLess(package.index("l_rows.remove(1)"), package.index("l_rows.remove(0)"))
         self.assertIn("p_layout  => l_layout.to_clob,", package)
@@ -1365,7 +1350,7 @@ class LayoutProjectTests(unittest.TestCase):
     def test_pdf_is_downloaded_by_default_and_can_open_inline(self) -> None:
         from corporate_report_compiler.apex_guide import process_code
 
-        self.assertIn("Content-Disposition: attachment; filename=\"estado_cuenta.pdf\"",
+        self.assertIn("Content-Disposition: attachment; filename=\"cuenta_academica.pdf\"",
                       process_code(validate_project(self.project)))
         raw = json.loads(self.project.read_text(encoding="utf-8"))
         raw["disposition"] = "inline"

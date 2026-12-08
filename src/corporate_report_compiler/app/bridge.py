@@ -108,6 +108,13 @@ class Api:
 
     def _files_changed(self, paths: list[Path]) -> None:
         project = self._workbench.current
+        watcher = self._watcher
+        if project is not None and project.docx in paths and watcher is not None:
+            try:
+                saved = self._workbench.highlight_saved_word(project)
+                watcher.accept_saved(project.docx, saved)
+            except Exception:  # Word ocupado o cerrado durante el resaltado. Se vuelve a intentar al guardar.
+                log.debug("No se pudo resaltar el Word al guardar", exc_info=True)
         registered: list[dict[str, str]] = []
         filters: list[dict[str, str]] = []
         if any(path.suffix.casefold() == ".sql" for path in paths):
@@ -288,6 +295,18 @@ class Api:
         return {"text": self._workbench.ai_prompt(kind)}
 
     @_guard
+    def open_documentation(self, kind: str) -> dict[str, Any]:
+        files = {"manual": "deliverables/Manual_de_uso.docx", "ia": "docs/Guia_IA.md"}
+        relative = files.get(kind)
+        if relative is None:
+            raise ServiceError("Documento de ayuda desconocido.")
+        path = Path(__file__).resolve().parents[3] / relative
+        if not path.is_file():
+            raise ServiceError(f"No se encontró {relative} en la instalación.")
+        os.startfile(str(path))
+        return {}
+
+    @_guard
     def apex_steps(self) -> dict[str, Any]:
         return self._workbench.apex_steps()
 
@@ -382,8 +401,8 @@ class Api:
         return self._workbench.group_end_options()
 
     @_guard
-    def group_end_text(self, name: str, mode: str = "no_break", level: int = 1) -> dict[str, Any]:
-        return {"text": self._workbench.group_end_text(name, mode, level)}
+    def group_end_text(self, name: str, mode: str = "no_break") -> dict[str, Any]:
+        return {"text": self._workbench.group_end_text(name, mode)}
 
     @_guard
     def generated_at_text(self, mask: str = "") -> dict[str, Any]:

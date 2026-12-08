@@ -14,7 +14,7 @@ from corporate_report_compiler.cli import EXIT_INVALID, EXIT_OK, EXIT_USAGE, mai
 from corporate_report_compiler.versions import list_versions
 
 ROOT = Path(__file__).resolve().parents[1]
-DEMO = ROOT / "proyectos" / "demo" / "estado_cuenta"
+DEMO = ROOT / "fixtures" / "academico" / "cuenta_academica"
 
 
 def run(*argv) -> tuple[int, str, str]:
@@ -31,15 +31,15 @@ class DemoProject(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory()
         self.projects = Path(self.temporary.name) / "proyectos"
-        self.folder = self.projects / "P71 - estado_cuenta"
+        self.folder = self.projects / "P71 - cuenta_academica"
         shutil.copytree(DEMO, self.folder, ignore=shutil.ignore_patterns(".versiones"))
-        self.report = self.folder / "generado" / "estado_cuenta.report.json"
+        self.report = self.folder / "generado" / "cuenta_academica.report.json"
 
     def tearDown(self) -> None:
         self.temporary.cleanup()
 
     def folder_now(self) -> Path:
-        return next(self.projects.glob("P*estado_cuenta*"))
+        return next(self.projects.glob("P*cuenta_academica*"))
 
 
 class NameTests(DemoProject):
@@ -71,7 +71,7 @@ class ProjectCommandTests(DemoProject):
 
     def test_create_from_a_word_is_the_same_as_new(self) -> None:
         docx = Path(self.temporary.name) / "ventas_demo.docx"
-        shutil.copy(self.folder / "estado_cuenta.docx", docx)
+        shutil.copy(self.folder / "cuenta_academica.docx", docx)
         code, out, _ = run("proyecto", "crear", "--word", docx, "--pagina", "12", "--carpeta-proyectos",
                            self.projects, "--json")
         self.assertEqual(code, EXIT_OK, out)
@@ -80,7 +80,7 @@ class ProjectCommandTests(DemoProject):
     def test_rename_takes_the_page_of_the_items(self) -> None:
         code, _, _ = run("proyecto", "renombrar", "--project", self.folder, "--descripcion", "Estado de cuenta")
         self.assertEqual(code, EXIT_OK)
-        self.assertEqual(self.folder_now().name, "P71 - estado_cuenta - Estado de cuenta")
+        self.assertEqual(self.folder_now().name, "P71 - cuenta_academica - Estado de cuenta")
 
 
 class ItemsTests(DemoProject):
@@ -96,7 +96,7 @@ class ItemsTests(DemoProject):
         self.assertEqual(data["renamed"], {"P71_COD_ALUMNO": "P72_COD_ALUMNO"})
         self.assertTrue(data["compiled"])
         folder = self.folder_now()
-        self.assertEqual(folder.name, "P72 - estado_cuenta")
+        self.assertEqual(folder.name, "P72 - cuenta_academica")
         self.assertIn("P72_COD_ALUMNO", (folder / "apex_process.sql").read_text(encoding="utf-8"))
         self.assertTrue(list_versions(folder))
 
@@ -160,10 +160,10 @@ class ReferenceCommandTests(DemoProject):
         code, out, _ = run("marcadores")
         self.assertEqual(code, EXIT_OK)
         self.assertIn("{{COLUMN:CONSULTA.COLUMNA}}", out)
-        self.assertNotIn("KEEP_BOTTOM", out)
+        self.assertIn("{{GROUP_BOTTOM:CONSULTA.COLUMNA}}", out)
         code, out, _ = run("marcadores", "--json")
         kinds = {spec["kind"] for spec in json.loads(out)["data"]["markers"]}
-        self.assertLessEqual({"COLUMN", "SUM", "GROUP", "KEEP_BOTTOM"}, kinds)
+        self.assertLessEqual({"COLUMN", "SUM", "GROUP", "GROUP_BOTTOM"}, kinds)
 
     def test_preview_writes_the_html(self) -> None:
         target = Path(self.temporary.name) / "vista.html"

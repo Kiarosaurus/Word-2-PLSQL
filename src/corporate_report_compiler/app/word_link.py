@@ -2,8 +2,8 @@
 marcadores o bloques prearmados donde está el cursor.
 
 Todo pasa por un único hilo con COM inicializado (los objetos COM no se comparten entre hilos).
-Se usa el Word que ya está abierto; si el documento no está abierto, se abre. Nunca se guarda el
-documento: lo guarda la persona con Ctrl+S y la ventana vuelve a validar sola.
+Se usa el Word que ya está abierto. El resaltado de grupos guarda el documento si cambia después
+de un guardado de la persona.
 
 Lo que depende del archivo (.docx) se calcula aparte, en ``search_target``: qué texto buscar y cuántas
 veces aparece antes, para encontrar el párrafo correcto aunque el texto se repita.
@@ -14,12 +14,17 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
+import re
 import threading
 from typing import Any, Callable
 from zipfile import ZipFile
 
 from docx.oxml.ns import qn
 from lxml import etree
+
+from ..markers import GROUP_CLOSERS, GROUP_OPENERS, IDENT, TOKEN_PATTERN
+from ..source_map import SourceLocator
+from .watcher import Signature, signature
 
 
 class WordError(Exception):
@@ -36,6 +41,11 @@ WD_AUTOFIT_WINDOW = 2
 WD_MINIMIZED = 2
 WD_NORMAL = 0
 SEARCH_LIMIT = 120
+# WdColorIndex. El rojo (6) indica errores de estructura.
+GROUP_COLORS = (7, 4, 3, 5, 11, 14, 15)
+GROUP_ERROR_COLOR = 6
+GROUP_MARKERS = GROUP_OPENERS | GROUP_CLOSERS | {"GROUP_BOTTOM"}
+GROUP_NAME = re.compile(rf"{IDENT}(?:\.{IDENT})?", re.IGNORECASE)
 # Lo que corta el texto buscable de un párrafo: en Word no es texto plano igual al del XML.
 _BREAKS = {qn("w:tab"), qn("w:br"), qn("w:cr"), qn("w:fldChar"), qn("w:instrText"), qn("w:sym"),
            qn("w:noBreakHyphen"), qn("w:softHyphen"), qn("w:drawing"), qn("w:pict"), qn("w:object")}
@@ -352,6 +362,61 @@ class WordLink:
         """Guarda el Word (solo cuando la persona lo pide en un aviso)."""
 
         return self._call(self._save, Path(path))
+
+    def highlight_groups(self, path: Path, levels: dict[tuple[int | None, int, str], int],
+                         saved: Signature) -> Signature:
+        """Resalta las marcas del documento guardado que coinciden con el Word abierto."""
+
+        from docx import Document
+
+        if saved is None or signature(path) != saved:
+            return None
+        body = Document(str(path)).element.body
+        locator = SourceLocator()
+        occurrences: dict[str, int] = {}
+        marks: list[tuple[str, int, int]] = []
+        for paragraph in body.iter(qn("w:p")):
+            text = "".join(node.text or "" for node in paragraph.iter(qn("w:t")))
+            for token in TOKEN_PATTERN.finditer(text):
+                head, _, name = token.group(1).partition(":")
+                kind = head.strip().upper()
+                raw = token.group(0)
+                if kind not in GROUP_MARKERS or len(raw) > 255:
+                    continue
+                origin = locator.locate(paragraph)
+                table = origin.get("table")
+                position = origin.get("row", origin["paragraph"])
+                if kind == "GROUP_BOTTOM":
+                    position = 0
+                level = levels.get((table, position, kind))
+                color = GROUP_ERROR_COLOR
+                if level is not None and GROUP_NAME.fullmatch(name):
+                    color = GROUP_COLORS[level % len(GROUP_COLORS)]
+                skip = occurrences.get(raw, 0)
+                marks.append((raw, skip, color))
+                occurrences[raw] = skip + 1
+        if marks:
+            return self._call(self._highlight_groups, path, marks, saved)
+        return None
+
+    def _highlight_groups(self, path: Path, marks: list[tuple[str, int, int]], saved: Signature) -> Signature:
+        document = self._open_document(path)
+        if document is None or document.ReadOnly or not document.Saved or signature(path) != saved:
+            return None
+        original_text = document.Content.Text
+        changes = []
+        for text, skip, color in marks:
+            target = self._find(document.Content, text, skip)
+            if target is not None and target.Text == text and target.HighlightColorIndex != color:
+                changes.append((target, color))
+        if not changes or not document.Saved or signature(path) != saved:
+            return None
+        for target, color in changes:
+            target.HighlightColorIndex = color
+        if document.Content.Text != original_text or signature(path) != saved:
+            return None
+        document.Save()
+        return signature(path)
 
     def _save(self, path: Path) -> dict[str, Any]:
         document = self._open_document(path)

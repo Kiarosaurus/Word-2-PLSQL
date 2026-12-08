@@ -1,13 +1,13 @@
 """Nombre de la carpeta de un proyecto: ``P<página> - <código> - <descripción>``.
 
-El código es el nombre del reporte (``PSR308Y``): el del Word (``PSR308Y.docx``) y el de los archivos
+El código es el nombre del reporte (``EJ_MATERIALES``): el del Word (``EJ_MATERIALES.docx``) y el de los archivos
 de ``generado/``, y no cambia. La página (la de los Page Items en APEX) y la descripción solo están en
 el nombre de la carpeta, para reconocer el reporte en la lista; los dos son opcionales::
 
-    P39 - PSR308Y - SITUACIÓN DE SALDOS DE PRÉSTAMOS GARANTIZADOS POR
-    P39 - PSR308Y
-    PSR308Y - SITUACIÓN DE SALDOS DE PRÉSTAMOS GARANTIZADOS POR
-    PSR308Y
+    P39 - EJ_MATERIALES - CONTROL DE MATERIALES
+    P39 - EJ_MATERIALES
+    EJ_MATERIALES - CONTROL DE MATERIALES
+    EJ_MATERIALES
 
 Compilar no usa el nombre de la carpeta: renombrarla no cambia nada de lo generado.
 """

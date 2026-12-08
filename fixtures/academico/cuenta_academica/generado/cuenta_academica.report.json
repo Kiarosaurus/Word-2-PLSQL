@@ -1,0 +1,23 @@
+{
+  "schema": "corporate-layout-project/1.0",
+  "report_id": "CUENTA_ACADEMICA",
+  "template": "../cuenta_academica.docx",
+  "title": "ESTADO DE CUENTA DEL ALUMNO",
+  "file_name": "cuenta_academica",
+  "parameters": [
+    {"name": "P_COD_ALUMNO", "item": "P71_COD_ALUMNO", "type": "VARCHAR2", "required": true}
+  ],
+  "queries": {
+    "ALUMNO": "q_alumno.sql",
+    "CAJA": "q_caja.sql",
+    "CUOTAS": "q_cuotas.sql",
+    "TRANSFERENCIAS": "q_transferencias.sql",
+    "ATRASOS": "q_atrasos.sql",
+    "RESUMEN": "q_resumen.sql"
+  },
+  "constants": {
+    "SISTEMA": "ACADEMIA DEMO",
+    "MODULO": "Tesorería",
+    "CODIGO": "EDU-CTA-01"
+  }
+}

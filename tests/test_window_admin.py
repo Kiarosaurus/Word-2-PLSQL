@@ -21,10 +21,10 @@ class AdminTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name) / "proyectos"
-        shutil.copytree(ROOT / "proyectos" / "demo" / "estado_cuenta", self.root / "P71 - estado_cuenta",
+        shutil.copytree(ROOT / "fixtures" / "academico" / "cuenta_academica", self.root / "P71 - cuenta_academica",
                         ignore=shutil.ignore_patterns(".versiones", "*.bak"))
         self.bench = Workbench(self.root)
-        self.bench.open("P71 - estado_cuenta")
+        self.bench.open("P71 - cuenta_academica")
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
@@ -41,8 +41,8 @@ class AdminTests(unittest.TestCase):
     def test_changing_the_page_renames_items_and_folder(self) -> None:
         result = self.bench.change_items("72")
         self.assertEqual(result["renamed"], {"P71_COD_ALUMNO": "P72_COD_ALUMNO"})
-        self.assertEqual(result["folder"], "P72 - estado_cuenta")
-        self.assertEqual(self.bench.current.name, "P72 - estado_cuenta")
+        self.assertEqual(result["folder"], "P72 - cuenta_academica")
+        self.assertEqual(self.bench.current.name, "P72 - cuenta_academica")
         self.assertTrue(result["version"])
         with self.assertRaises(ServiceError):
             self.bench.change_items("4O")

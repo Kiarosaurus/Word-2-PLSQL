@@ -21,7 +21,7 @@ from corporate_report_compiler.review import make_revision
 from corporate_report_compiler.workspace import find_project_file
 
 ROOT = Path(__file__).resolve().parents[1]
-DEMO = ROOT / "proyectos" / "demo" / "estado_cuenta"
+DEMO = ROOT / "fixtures" / "academico" / "cuenta_academica"
 RIGHT_QUOTE = chr(0x2019)       # ’, la comilla que Word pone al escribir '
 
 
@@ -35,10 +35,10 @@ def run(argv: list[str]) -> tuple[int, str, str]:
 class DemoCopy(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory()
-        self.folder = Path(self.temporary.name) / "estado_cuenta"
+        self.folder = Path(self.temporary.name) / "cuenta_academica"
         shutil.copytree(DEMO, self.folder, ignore=shutil.ignore_patterns(".versiones"))
-        self.report = self.folder / "generado" / "estado_cuenta.report.json"
-        self.docx = self.folder / "estado_cuenta.docx"
+        self.report = self.folder / "generado" / "cuenta_academica.report.json"
+        self.docx = self.folder / "cuenta_academica.docx"
 
     def tearDown(self) -> None:
         self.temporary.cleanup()
@@ -104,7 +104,7 @@ class RowIfQuotesTests(DemoCopy):
     def test_word_curly_quotes_inside_row_if_work_like_straight_quotes(self) -> None:
         document = Document(self.docx)
         table = document.add_table(rows=2, cols=2)
-        table.cell(0, 0).text = f"RESULTADO {{{{ROW_IF:MES={RIGHT_QUOTE}12{RIGHT_QUOTE}}}}}"
+        table.cell(0, 0).text = f"RESULTADO {{{{SHOW_IF_PARAM:MES={RIGHT_QUOTE}12{RIGHT_QUOTE}}}}}"
         table.cell(0, 1).text = "20.00"
         table.cell(1, 0).text = "UTILIDAD NETA"
         document.save(self.docx)

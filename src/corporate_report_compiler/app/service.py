@@ -21,7 +21,7 @@ from typing import Any, Callable
 from ..apex_guide import process_code
 from ..compiler import CompilationResult, compile_project, validate_project
 from ..diagnostics import Diagnostics
-from ..layout_compiler import is_layout_project
+from ..layout_compiler import is_layout_project, load_layout_project
 from ..project import project_template
 from ..preview import MODES as PREVIEW_MODES, render as render_preview
 from ..project_names import ProjectNameError, find_folder, page_part, parse_folder, rename_folder
@@ -40,6 +40,7 @@ from ..workspace import (
     format_import,
     import_docx, name_project_folder, project_folder_name, workspace_outputs, WorkspacePaths,
 )
+from .watcher import Signature, signature
 
 PROJECT_SUFFIX = ".report.json"
 PAGE_NUMBER = re.compile(r"0|[1-9][0-9]{0,5}")
@@ -67,7 +68,7 @@ class ProjectRef:
         return self.report.name[:-len(PROJECT_SUFFIX)]
 
     def naming(self) -> dict[str, Any]:
-        """Código, página y descripción según el nombre de la carpeta («P39 - PSR308Y - …»)."""
+        """Código, página y descripción según el nombre de la carpeta («P39 - EJ_MATERIALES - …»)."""
 
         parsed = parse_folder(self.name, self.code)
         return {"code": self.code, "page": parsed.page if parsed else None,
@@ -928,6 +929,20 @@ class Workbench:
     def word_save(self) -> dict[str, Any]:
         return self._in_word(lambda: self._word().save(self._docx()))
 
+    def highlight_saved_word(self, project: ProjectRef) -> Signature:
+        path = project.docx
+        if path is None or (saved := signature(path)) is None:
+            return None
+        word = self._word()
+        state = word.state(path)
+        if not state["open"] or state["unsaved"]:
+            return None
+        diagnostics = Diagnostics(strict=True)
+        load_layout_project(project.report, diagnostics)
+        if diagnostics.group_levels is None:
+            return None
+        return word.highlight_groups(path, diagnostics.group_levels, saved)
+
     def word_close(self, save: bool = False) -> dict[str, Any]:
         return self._in_word(lambda: self._word().close(self._docx(), save=save))
 
@@ -954,9 +969,8 @@ class Workbench:
         project = self._require()
         if self._definition is None:
             self.validate(project)
-        # Los sinónimos viejos (KEEP_BOTTOM) se aceptan pero no se ofrecen; AUTO solo sirve con el modelo de Reports.
+        # AUTO solo sirve con el modelo de Reports.
         model = _has_reports_model(project.report)
-        # Las variantes de GROUP_END se arman en su ventana («Ver más»), no se listan una por una.
         catalog = [spec for spec in marker_catalog()
                    if not spec.get("hidden") and (spec["kind"] != "AUTO" or model)
                    and spec["kind"] not in _FOLDED]
@@ -964,7 +978,7 @@ class Workbench:
             spec["insert_pair"] = _pairable(spec)
             if spec["kind"] in _POPUPS:
                 spec["popup"] = _POPUPS[spec["kind"]]
-        # Lo que abre va antes de lo que cierra (GROUP … GROUP_END, KEEP … KEEP_END).
+        # Lo que abre va antes de lo que cierra (GROUP … GROUP_END_BREAK, KEEP … KEEP_END).
         catalog.sort(key=lambda spec: _PALETTE_RANK.get(spec["kind"], len(_PALETTE_RANK)))
         return {"project": project.id, "catalog": catalog, "queries": self._query_columns()}
 
@@ -991,36 +1005,25 @@ class Workbench:
                 for match in _GROUP_MARKS.finditer(text):
                     kind, name = match.group(1).upper(), match.group(2).strip().upper()
                     entry = {"kind": kind, "name": name, "text": f"{{{{{kind}:{name}}}}}"}
-                    (ends if kind.startswith("GROUP_END") else opens).append(entry)
+                    (ends if kind in {"GROUP_END_BREAK", "GROUP_END_NO_BREAK"} else opens).append(entry)
             if not opens and not ends:
                 continue
             keys = list(dict.fromkeys(entry["name"] for entry in opens))
             closed = {entry["name"] for entry in ends}      # cada grupo lleva un solo cierre
-            if len(keys) == 1:
-                suggested = [f"{{{{GROUP_END_NO_BREAK:{keys[0]}}}}}", f"{{{{GROUP_END:{keys[0]}}}}}"]
-                suggested = [] if keys[0] in closed else suggested
-            else:                                  # de adentro (el último grupo) hacia afuera
-                suggested = [f"{{{{GROUP_END_N{level}:{key}}}}}" for level, key in enumerate(reversed(keys), start=1)
-                             if key not in closed]
+            suggested = [f"{{{{{kind}:{key}}}}}"
+                         for key in reversed(keys) if key not in closed
+                         for kind in ("GROUP_END_NO_BREAK", "GROUP_END_BREAK")]
             tables.append({"table": number, "title": " ".join(first.split())[:60], "groups": opens, "ends": ends,
                            "suggested": suggested})
         return {"tables": tables}
 
-    def group_end_text(self, name: str, mode: str = "no_break", level: int = 1) -> str:
-        """El cierre de grupo armado en su ventana: sin salto, con salto o por nivel (N1, N2…)."""
+    def group_end_text(self, name: str, mode: str = "no_break") -> str:
+        """Arma el cierre de grupo con la opción de salto elegida."""
 
         name = str(name or "").strip().upper()
         if not re.fullmatch(r"[A-Z][A-Z0-9_$#]{0,29}(?:\.[A-Z][A-Z0-9_$#]{0,29})?", name):
             raise ServiceError("Elija el grupo que se cierra: CONSULTA.COLUMNA o el nombre del campo de Reports.")
-        if mode == "level":
-            try:
-                level = int(level)
-            except (TypeError, ValueError):
-                level = 0
-            if not 1 <= level <= 9:
-                raise ServiceError("El nivel va de 1 (el grupo más interno) a 9.")
-            return f"{{{{GROUP_END_N{level}:{name}}}}}"
-        kinds = {"no_break": "GROUP_END_NO_BREAK", "break": "GROUP_END"}
+        kinds = {"no_break": "GROUP_END_NO_BREAK", "break": "GROUP_END_BREAK"}
         if mode not in kinds:
             raise ServiceError(f"Tipo de cierre desconocido: {mode}")
         return f"{{{{{kinds[mode]}:{name}}}}}"
@@ -1210,8 +1213,6 @@ class Workbench:
                 "name": f"{query}.{column}" if query else column}.get(argument, "")
         if name == "" or spec.grammar == "directive":
             return spec.example                          # se completa a mano (anchos, condiciones, tablas)
-        if spec.grammar != "marker":                     # variantes: GROUP_END_N1, GROUP_END_NO_BREAK
-            return spec.example.replace("CONSULTA.COLUMNA", name) if name else spec.example
         try:
             text = None if spec.mask == "no" else (mask or ("Rótulo:" if spec.mask == "required" else None))
             return format_marker(spec.kind, name, text)
@@ -1291,18 +1292,18 @@ _CURSOR_ZONES = {"page": {"page"}, "body": {"body"},
 _CURSOR_TEXT = {"page": "el encabezado o el pie de Word", "body": "un párrafo del cuerpo", "table": "una tabla"}
 
 # Paleta: variantes que se arman en la ventana de su marcador y marcadores que abren una ventana.
-_FOLDED = frozenset({"GROUP_END_NO_BREAK", "GROUP_END_N", "GROUP_END_BREAK"})
-_POPUPS = {"GROUP_END": "group_end", "GENERATED_AT": "generated_at"}
+_FOLDED = frozenset({"GROUP_END_NO_BREAK"})
+_POPUPS = {"GROUP_END_BREAK": "group_end", "GENERATED_AT": "generated_at"}
 # Orden dentro de cada categoría: lo que abre antes de lo que cierra, como se escribe en el Word.
 _PALETTE_RANK = {kind: rank for rank, kind in enumerate((
-    "TABLE_HEADER", "PAGE_HEADER", "TABLE_HEADER_REPEAT", "GROUP_HEADER",
-    "GROUP", "GROUP_REPEAT", "GROUP_END", "GROUP_BOTTOM",
+    "TABLE_HEADER_REPEAT", "TABLE_HEADER",
+    "GROUP", "GROUP_REPEAT", "GROUP_END_BREAK", "GROUP_BOTTOM",
     "KEEP", "KEEP_END", "REPORT_BOTTOM", "WRAP",
     "COLUMNS", "TABLE", "AFTER", "COLUMNS_END",
 ))}
-# {{GROUP…:NOMBRE}} y {{GROUP_END…:NOMBRE}} escritos en el Word (sin formato después de |).
+# Aperturas y cierres de grupo escritos en el Word.
 _GROUP_MARKS = re.compile(
-    r"\{\{\s*(GROUP(?:_REPEAT|_HEADER)?|GROUP_END(?:_N[1-9][0-9]*|_NO_BREAK|_BREAK)?)\s*:\s*([^{}|]+?)\s*\}\}",
+    r"\{\{\s*(GROUP(?:_REPEAT)?|GROUP_END_(?:NO_)?BREAK)\s*:\s*([^{}|]+?)\s*\}\}",
     re.IGNORECASE)
 _BRACES = re.compile(r"\{\{.*?\}\}", re.DOTALL)
 
@@ -1312,7 +1313,7 @@ def _zone_fits(zone: str, zones: frozenset[str]) -> bool:
 
 
 def _pairable(spec: dict[str, Any]) -> bool:
-    """Pares que se insertan como párrafos (KEEP, COLUMNS); GROUP/GROUP_END van en filas distintas de una tabla."""
+    """Pares que se insertan como párrafos (KEEP, COLUMNS); los grupos van en filas distintas de una tabla."""
 
     return bool(spec.get("pair")) and not spec.get("row_directive")
 

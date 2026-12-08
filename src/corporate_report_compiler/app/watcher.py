@@ -50,6 +50,13 @@ class FileWatcher:
             self._baseline = self.snapshot()
             self._pending, self._seen = None, 0
 
+    def accept_saved(self, path: Path, saved: Signature) -> None:
+        """Acepta el guardado propio de un archivo sin ocultar cambios en otros."""
+
+        with self._lock:
+            if path in self._baseline and saved is not None:
+                self._baseline[path] = saved
+
     def check(self) -> list[Path]:
         """Una revisión. Devuelve (y avisa) los archivos cambiados que ya están estables."""
 

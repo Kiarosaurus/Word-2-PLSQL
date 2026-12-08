@@ -539,11 +539,11 @@ def _reports_query_file(name: str, model, plan, template=None) -> str:
         positions = [(columns.index(key) + 1, False) for key in group_keys if key in columns]
         if len(positions) == len(group_keys):
             sql = with_break_order(sql, positions)
-            lines.append("-- GROUP_END: los comprobantes se ordenan antes del detalle para imprimir sus totales y firmas "
+            lines.append("-- GROUP_END_BREAK: los comprobantes se ordenan antes del detalle para imprimir sus totales y firmas "
                          "juntos (ORDER BY " + ", ".join(str(position) for position, _desc in positions)
                          + " = " + ", ".join(group_keys) + ").")
         else:
-            lines.append("-- PENDIENTE GROUP_END: ordene esta consulta por " + ", ".join(group_keys)
+            lines.append("-- PENDIENTE GROUP_END_BREAK: ordene esta consulta por " + ", ".join(group_keys)
                          + " antes del ORDER BY actual para que cada grupo salga junto.")
     return "\n".join(lines) + "\n" + sql + "\n"
 
@@ -610,7 +610,7 @@ def _reports_visibility(model, query_names: set[str]) -> dict[str, dict]:
 def _parent_frame_hides_zeros(model, query: str) -> bool:
     """Algún grupo padre (por Data Links) se oculta en Reports cuando sus totales valen 0.
 
-    FCR200_A: los marcos de Q0 y Q1 tienen «if :CS_suma1 = 0 and :CS_suma2 = 0 then return
+    Por ejemplo, los marcos de Q0 y Q1 tienen «if :CS_suma1 = 0 and :CS_suma2 = 0 then return
     (FALSE)». Si sus filas se imprimen como filas de grupo de la tabla de la consulta hija,
     un grupo sin filas visibles tampoco debe imprimirse (hide_empty_groups).
     """

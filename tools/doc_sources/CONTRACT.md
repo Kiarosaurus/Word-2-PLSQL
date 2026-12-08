@@ -63,7 +63,7 @@ El Word define el papel, los márgenes, el encabezado y el pie, y un cuerpo de p
 
 ### 3.2 Placeholders
 
-Los marcadores se escriben con dos llaves, en mayúsculas o minúsculas, sin espacios no ASCII. El catálogo completo, con dónde va cada uno y qué admite después de la barra, está en `docs/Marcadores_en_una_pagina.docx`. Los principales:
+Los marcadores se escriben con dos llaves, en mayúsculas o minúsculas, sin espacios no ASCII. Consulte el [catálogo de marcadores](MARCADORES.md) para ver dónde va cada uno y qué admite después de la barra.
 
 | Marcador | Significado |
 |---|---|
@@ -72,7 +72,7 @@ Los marcadores se escriben con dos llaves, en mayúsculas o minúsculas, sin esp
 | `{{FIELD:NOMBRE}}` | Parámetro o constante del proyecto |
 | `{{COLUMN:CONSULTA.COLUMNA}}` | Valor de la fila actual en una tabla de datos |
 | `{{SUM:…}}`, `{{AVG:…}}`, `{{COUNT:…}}` | Totales de la tabla o del grupo |
-| `{{GROUP:…}}`, `{{GROUP_END:…}}` | Apertura y cierre de grupo |
+| `{{GROUP:…}}`, `{{GROUP_END_BREAK:…}}` | Apertura y cierre de grupo |
 | `{{APP_USER}}`, `{{GENERATED_AT}}` | Usuario de APEX y fecha de generación |
 | `{{PAGE}}`, `{{PAGES}}` | Página y total de páginas (encabezado o pie) |
 
@@ -161,7 +161,7 @@ El cuerpo contiene las consultas, el layout y el código convertido de Oracle Re
 
 ## 8. Instalación
 
-Los motores comunes se instalan una vez por esquema con `sql/modo_layout/install.sql`, que detiene la ejecución ante un error, consulta `USER_ERRORS` y comprueba que los objetos queden `VALID`. Cada reporte se instala ejecutando su `rpt_<nombre>.sql` en el mismo parsing schema, después de cada compilación. `sql/README.docx` describe el detalle.
+Los motores comunes se instalan una vez por esquema con `sql/modo_layout/install.sql`, que detiene la ejecución ante un error, consulta `USER_ERRORS` y comprueba que los objetos queden `VALID`. Cada reporte se instala ejecutando su `rpt_<nombre>.sql` en el mismo parsing schema, después de cada compilación. `tools/doc_sources/SQL_README.md` describe el detalle.
 
 ## 9. Seguridad
 
@@ -212,13 +212,13 @@ Una **advertencia** permite continuar, pero queda en el diagnóstico. Ejemplos:
 - estilo de borde no admitido, dibujado continuo;
 - consulta o constante todavía provisional.
 
-El catálogo completo está en `docs/Catalogo_de_diagnosticos.docx`.
+Consulte el [catálogo de diagnósticos](DIAGNOSTICOS.md).
 
 ## 11. Criterios de aceptación
 
 ### 11.1 Compilador local
 
-1. Validación sin errores de la demo `proyectos/demo/estado_cuenta`.
+1. Validación sin errores de la demo `fixtures/academico/cuenta_academica`.
 2. Compilación determinista: dos compilaciones producen archivos idénticos byte a byte.
 3. Compilación transaccional: un error conserva intacta la última salida válida.
 4. Los archivos generados se regeneran **automáticamente** al cambiar el Word.
@@ -230,8 +230,8 @@ El catálogo completo está en `docs/Catalogo_de_diagnosticos.docx`.
 
 ### 11.3 Prueba manual APEX a cargo del integrador
 
-1. Publicar la demo en la página 71 (`proyectos/demo/README.docx`).
-2. Descargar el PDF y compararlo con `ejemplo_estado_cuenta.pdf`.
+1. Publicar la demo en la página 71 (`README.md`).
+2. Descargar el PDF y compararlo con `ejemplo_cuenta_academica.pdf`.
 3. Probar cero filas, muchas filas, filtros vacíos y requeridos, y un usuario no autorizado.
 
 ## 12. Limitaciones conocidas

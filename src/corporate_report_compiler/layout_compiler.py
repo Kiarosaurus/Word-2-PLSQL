@@ -5,10 +5,10 @@ Archivo de proyecto ``<nombre>.report.json`` con ``schema`` igual a
 
     {
       "schema": "corporate-layout-project/1.0",
-      "report_id": "ESTADO_CUENTA",
-      "template": "../estado_cuenta.docx",
+      "report_id": "CUENTA_ACADEMICA",
+      "template": "../cuenta_academica.docx",
       "title": "Estado de cuenta del alumno",
-      "file_name": "estado_cuenta",
+      "file_name": "cuenta_academica",
       "parameters": [{"name": "P_COD_ALUMNO", "item": "P71_COD_ALUMNO",
                       "type": "VARCHAR2", "required": true}],
       "queries": {"ALUMNO": "q_alumno.sql", "CUOTAS": "q_cuotas.sql"},
@@ -291,6 +291,7 @@ def load_layout_project(path: Path, diagnostics: Diagnostics) -> tuple[LayoutPro
             (diagnostics.error if item.severity == "ERROR" else diagnostics.warning)(
                 item.code, item.message, location=item.location, suggestion=item.suggestion, origin=item.origin)
         diagnostics.marker_issues.extend(template_diagnostics.marker_issues)
+        diagnostics.group_levels = template_diagnostics.group_levels
     visibility: dict[str, dict[str, Any]] = {}
     raw_visibility = raw.get("visibility") or {}
     if not isinstance(raw_visibility, dict):
@@ -377,7 +378,7 @@ def load_layout_project(path: Path, diagnostics: Diagnostics) -> tuple[LayoutPro
                 elif body[matches[0]].get("group_only"):
                     diagnostics.error(
                         "LAYOUT-PROJECT-061",
-                        f"bottom_anchor {anchor!r} está en el cierre de un grupo (después de una tabla con GROUP_END).",
+                        f"bottom_anchor {anchor!r} está en el cierre de un grupo (después de una tabla con cierre de grupo).",
                         suggestion="Use {{REPORT_BOTTOM}} en el Word: ahí termina el contenido que se repite con el grupo.")
                 else:
                     start = matches[0]
@@ -431,7 +432,7 @@ def load_layout_project(path: Path, diagnostics: Diagnostics) -> tuple[LayoutPro
         for _section, _index, conditions in _conditional_rows(template.layout):
             for _row, (name, _value) in conditions:
                 if name not in text_parameters:
-                    diagnostics.error("LAYOUT-ROW-IF-003", f"ROW_IF requiere un parámetro VARCHAR2 declarado en el proyecto: {name}.")
+                    diagnostics.error("LAYOUT-ROW-IF-003", f"SHOW_IF_PARAM requiere un parámetro VARCHAR2 declarado en el proyecto: {name}.")
     if diagnostics.has_errors or report_id is None or template_path is None or package is None:
         return None, template
     return LayoutProject(path, report_id, template_path, title, file_name, package, parameters, queries, constants,
@@ -484,7 +485,7 @@ def _report_triggers(model: Any, template: Any, used_queries: set[str], diagnost
 
     Un disparador que nunca devuelve FALSE (por ejemplo, solo cambia colores) no oculta nada
     y no se informa. Los pendientes son avisos LAYOUT-REPORTS-020 con su código PL/SQL, para
-    declararlos en el Word ({{SHOW_IF}}, {{HIDE_EMPTY}}) o en el SQL. Cada aviso lleva su detalle
+    declararlos en el Word ({{SHOW_IF_NONZERO}}, {{HIDE_EMPTY}}) o en el SQL. Cada aviso lleva su detalle
     (trigger_detail): código, referencias resueltas, reglas que ya aplica la tabla y opciones por
     alcance. Los que figuran en ``reviewed`` con la misma huella quedan «revisado», sin aviso.
     """
@@ -536,7 +537,7 @@ def _report_triggers(model: Any, template: Any, used_queries: set[str], diagnost
             sums = [rule["ss"] for child in children for rule in by_query.get(child, {}).get("gt", []) if "ss" in rule]
             if names and sums:
                 rule = ("oculta el grupo si las sumas de " + " / ".join(sorted({c for cols in sums for c in cols}))
-                        + " son 0 ({{SHOW_IF}} en la fila de grupo)")
+                        + " son 0 ({{SHOW_IF_NONZERO}} en la fila de grupo)")
             elif names and any(by_query.get(child, {}).get("vg") or any(row.get("hx") for row in
                                                                          by_query.get(child, {}).get("hd", []))
                              for child in children):
@@ -902,7 +903,7 @@ def build_package(definition: dict[str, Any]) -> str:
         binds.append(f"rpt_layout.{function}('{p['name']}', {value})")
         bind_values[p["name"]] = value
     if conditional_rows:
-        lines += ["        -- ROW_IF: se retira la fila completa cuando su condición no se cumple.",
+        lines += ["        -- SHOW_IF_PARAM: se retira la fila completa cuando su condición no se cumple.",
                   "        l_layout := JSON_OBJECT_T.parse(layout);"]
         for section, index, conditions in conditional_rows:
             lines += [f"        l_blocks := l_layout.get_array('{section}');",

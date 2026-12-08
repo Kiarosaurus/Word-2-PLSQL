@@ -10,7 +10,7 @@ from corporate_report_compiler.preview import (MODES, PT_TO_MM, WIDTHS_BOLD, WID
                                                _levels, element_count, render, text_width_mm)
 
 ROOT = Path(__file__).resolve().parents[1]
-DEMO = ROOT / "proyectos" / "demo" / "estado_cuenta" / "generado" / "estado_cuenta.report.json"
+DEMO = ROOT / "fixtures" / "academico" / "cuenta_academica" / "generado" / "cuenta_academica.report.json"
 RPT_PDF = ROOT / "sql" / "modo_layout" / "rpt_pdf.pkb"
 
 
@@ -151,6 +151,22 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(joined.count('class="sheet"'), 1)
         self.assertEqual(texts(joined).count("Cuenta"), 1)
         self.assertEqual(texts(breaking).count("Cuenta"), 2)                # la cabecera se repite en la hoja nueva
+
+    def test_nested_closures_choose_page_breaks_independently(self) -> None:
+        definition = grouped_definition()
+        table = definition["layout"]["body"][0]
+        table["hd"].append(row("Grupo interno", "", g=["CTA", "MES"]))
+        outer = table.pop("gf")
+        inner = {"g": ["CTA", "MES"], "rs": [row("Cierre interno", "")]}
+        table["gfs"] = [inner, outer]
+
+        self.assertEqual(render(definition).count('class="sheet"'), 1)
+        outer["br"] = True
+        self.assertEqual(render(definition).count('class="sheet"'), 2)
+        inner["br"] = True
+        pages = render(definition)
+        self.assertEqual(pages.count('class="sheet"'), 3)  # dos cierres simultáneos generan un solo salto
+        self.assertEqual(texts(pages).count("Grupo interno"), 3)
 
     def test_subtotals_and_total(self) -> None:
         page = render(grouped_definition(nb=True), "normal")

@@ -152,7 +152,7 @@ function renderLibrary() {
   }
 }
 
-// «P39 PSR308Y Situación de…»: la página en su columna, el código y la descripción tal como en la carpeta.
+// «P39 EJ_MATERIALES Control de…»: la página en su columna, el código y la descripción tal como en la carpeta.
 function projectTitle(item) {
   if (!item.standard) return [el("span", { class: "page-tag" }), el("span", { class: "report-code" }, item.name)];
   return [el("span", { class: "page-tag" }, item.page ? `P${item.page}` : ""),
@@ -346,7 +346,7 @@ async function dockWord(wait = 0, quiet = true) {
   }
 }
 
-// La corrección en palabras: «agregue {{PAGE_HEADER:Q}} justo antes de «A»» en lugar de «cambie A por {{PAGE_HEADER:Q}}A».
+// La corrección en palabras: «agregue {{TABLE_HEADER_REPEAT:Q}} justo antes de «A»» en lugar de «cambie A por {{TABLE_HEADER_REPEAT:Q}}A».
 function fixSentence(item) {
   const text = item.change || `cambie ${item.written} por ${item.fix}`;
   return text.charAt(0).toUpperCase() + text.slice(1);
@@ -909,10 +909,10 @@ async function openGroupEnd() {
   const keys = [...new Set(found.tables.flatMap((table) => table.groups.map((group) => group.name)))];
   const picked = $("mk-query").value && $("mk-column").value ? `${$("mk-query").value}.${$("mk-column").value}` : "";
   if (picked && !keys.includes(picked)) keys.push(picked);
-  await openPopup("Cierre de grupo (GROUP_END)", () => {
+  await openPopup("Cierres de grupo", () => {
     const body = [el("p", { class: "hint" },
-      "Va al inicio de la primera fila después del detalle (subtotales). Los cierres por nivel (N1, N2…) nunca " +
-      "saltan de hoja: ya funcionan como NO_BREAK, así que no existe un cierre por nivel con salto.")];
+      "Escriba los cierres debajo del detalle. En grupos anidados, empiece por el más interno y elija " +
+      "si el grupo siguiente empieza en otra hoja en cada nivel.")];
     body.push(el("div", { class: "mk-category" }, "En el Word guardado"));
     if (!found.tables.length) {
       body.push(el("p", { class: "hint" }, "Ninguna tabla tiene filas GROUP todavía. Arme el cierre abajo."));
@@ -925,10 +925,8 @@ async function openGroupEnd() {
           "Cópielo para el párrafo que cierra lo que sigue a la tabla (debe ser el mismo marcador)."));
       }
       for (const suggestion of table.suggested) {
-        const level = /_N(\d+):/.exec(suggestion);
-        const summary = level ? `Sugerido: nivel ${level[1]}${level[1] === "1" ? " (el grupo más interno)" : ""}.`
-          : suggestion.includes("NO_BREAK") ? "Sugerido: subtotales, el grupo siguiente sigue en la misma hoja."
-          : "Sugerido: el grupo siguiente empieza en una hoja nueva.";
+        const summary = suggestion.includes("NO_BREAK") ? "El grupo siguiente sigue en la misma hoja."
+          : "El grupo siguiente empieza en una hoja nueva.";
         body.push(popupLine(suggestion, summary));
       }
     }
@@ -936,18 +934,15 @@ async function openGroupEnd() {
     const name = el("select", {}, ...keys.map((key) => el("option", { value: key }, key)));
     const typeOf = el("select", {},
       el("option", { value: "no_break" }, "Sin salto de hoja (NO_BREAK)"),
-      el("option", { value: "break" }, "Cada grupo en hoja nueva"),
-      el("option", { value: "level" }, "Por nivel (N1, N2…)"));
-    const level = el("input", { type: "number", min: "1", max: "9", value: "1", disabled: true });
+      el("option", { value: "break" }, "Cada grupo en hoja nueva"));
     const line = popupLine("", "");
     const update = () => {
-      level.disabled = typeOf.value !== "level";
       line.hidden = !name.value;
-      if (name.value) liveText(line, () => call("group_end_text", name.value, typeOf.value, level.value));
+      if (name.value) liveText(line, () => call("group_end_text", name.value, typeOf.value));
     };
-    for (const input of [name, typeOf, level]) input.addEventListener("change", update);
+    for (const input of [name, typeOf]) input.addEventListener("change", update);
     body.push(el("div", { class: "mk-build" },
-      el("label", {}, "Grupo que se cierra", name), el("label", {}, "Tipo", typeOf), el("label", {}, "Nivel", level)));
+      el("label", {}, "Grupo que se cierra", name), el("label", {}, "Tipo", typeOf)));
     if (!keys.length) body.push(el("p", { class: "hint" }, "Elija una consulta y una columna arriba de la lista."));
     body.push(line);
     update();
@@ -984,8 +979,8 @@ async function openGeneratedAt() {
 }
 
 const POPUPS = {
-  group_end: { label: "{{GROUP_END…:CONSULTA.COLUMNA}}", open: openGroupEnd,
-               notes: "Con salto de hoja, sin salto (NO_BREAK) o por nivel (N1, N2…). Muestra los grupos que ya están en el Word." },
+  group_end: { label: "Cierres de grupo", open: openGroupEnd,
+               notes: "Muestra los grupos del Word y permite elegir si cada cierre salta de hoja." },
   generated_at: { label: "{{GENERATED_AT|formato}}", open: openGeneratedAt,
                   notes: "Elija si muestra fecha, hora o ambas, y en qué formato." },
 };
@@ -1002,35 +997,31 @@ function groupRowsHelp() {
   return helpTable("¿Qué fila de grupo uso?", ["Marcador", "Cuándo se imprime", "Para qué"], [
     ["GROUP", "Una vez, cada vez que cambia el valor.", "El título de cada grupo (fecha, cuenta…)."],
     ["GROUP_REPEAT", "Como GROUP, y además arriba de cada hoja donde sigue el grupo.", "Un título que no debe perderse al cortar la hoja."],
-    ["GROUP_HEADER", "Solo al comenzar el grupo; nunca se repite (ni se deduce del RDF).", "Separadores y subtítulos que no deben repetirse."],
   ]);
 }
 
-// GROUP_END: la duda de siempre es si hace falta y si salta de hoja.
 function groupEndHelp() {
   return helpTable("¿Qué cierre de grupo uso?", ["Marcador", "Qué pasa al terminar cada grupo", "Úselo para"], [
     ["(ninguno)", "Nada: las filas debajo del detalle salen una sola vez, al final de la tabla.", "El total general de la tabla."],
     ["GROUP_END_NO_BREAK", "Imprime sus filas (subtotales) y el grupo siguiente sigue en la misma hoja.", "Subtotales por cuenta, mes o tipo, todo seguido."],
-    ["GROUP_END", "Imprime sus filas y el grupo siguiente empieza en una hoja nueva.", "Una hoja por grupo: comprobantes, una por cliente."],
-    ["GROUP_END_N1, N2…", "Una fila de cierre por nivel: N1 el grupo más interno, N2 el que lo contiene. Nunca salta de hoja.", "Subtotales anidados (mes dentro de año)."],
-    ["GROUP_BOTTOM", "En la tabla que sigue, además de GROUP_END: esa tabla va al pie de la hoja de cada grupo.", "Firmas al pie de cada comprobante."],
+    ["GROUP_END_BREAK", "Imprime sus filas y el grupo siguiente empieza en una hoja nueva.", "Una hoja por grupo: comprobantes, una por cliente."],
+    ["GROUP_BOTTOM", "En la tabla que sigue, con el cierre de grupo: esa tabla va al pie de la hoja de cada grupo.", "Firmas al pie de cada comprobante."],
   ], "La marca va en la primera fila después del detalle, junto al texto de esa fila (por ejemplo " +
      "«{{GROUP_END_NO_BREAK:Q.CTA}}Subtotal»). Los SUM de esas filas suman solo el grupo que termina. " +
-     "La vista previa muestra el salto de hoja tal como lo hará APEX.");
+     "En grupos anidados, cierre del más interno al más externo.");
 }
 
 function headerRowsHelp() {
   return helpTable("¿Qué fila de títulos uso?", ["Marcador", "Cuándo se imprime", "Para qué"], [
-    ["PAGE_HEADER", "Al inicio de la tabla y arriba de cada hoja donde la tabla sigue.", "Los títulos de las columnas."],
+    ["TABLE_HEADER_REPEAT", "Al inicio de la tabla y arriba de cada hoja donde la tabla sigue.", "Los títulos de las columnas."],
     ["TABLE_HEADER", "Una sola vez, al inicio de la tabla.", "Un título que no debe repetirse."],
-    ["GROUP_HEADER", "Al comenzar cada grupo, sin repetirse al cortar la hoja.", "Subtítulos de cada grupo."],
-  ], "Sin marca, las filas antes del detalle se repiten en cada hoja como PAGE_HEADER (aviso LAYOUT-INFER-002).");
+  ], "Sin marca, las filas antes del detalle se repiten en cada hoja como TABLE_HEADER_REPEAT (aviso LAYOUT-INFER-002).");
 }
 
 function totalsHelp() {
   return helpTable("¿Qué suma un SUM?", ["Dónde está", "Qué suma"], [
     ["Fila de grupo (GROUP)", "Las filas del grupo que empieza."],
-    ["Fila de cierre (GROUP_END…)", "Las filas del grupo que termina."],
+    ["Fila de cierre de grupo", "Las filas del grupo que termina."],
     ["Fila debajo del detalle, sin cierre", "Toda la tabla."],
     ["Fila de detalle", "Nada: ahí va COLUMN (aviso LAYOUT-TOKEN-005)."],
   ]);
@@ -1641,13 +1632,13 @@ function pageInput(value) {
 
 function descriptionInput(value) {
   return el("input", { type: "text", id: "description", value: value || "", maxlength: "80", autocomplete: "off",
-                       placeholder: "Por ejemplo: Situación de saldos de préstamos" });
+                       placeholder: "Por ejemplo: Control de materiales de préstamos" });
 }
 
 function descriptionFields(value) {
   return [el("label", { for: "description" }, "Descripción (opcional)"), descriptionInput(value),
     el("p", { class: "hint" }, "Va en el nombre de la carpeta, después de la página y el código: " +
-      "«P39 - PSR308Y - Situación de saldos». Sin descripción queda «P39 - PSR308Y».")];
+      "«P39 - EJ_MATERIALES - Control de materiales». Sin descripción queda «P39 - EJ_MATERIALES».")];
 }
 
 // Reporte original opcional: con él, los marcadores se resuelven con el Modelo de Datos de Reports
@@ -1722,8 +1713,8 @@ const HELP_PATHS = {
         text: "Al final del mensaje escriba lo que quiera, por ejemplo: “una hoja por cliente”, “los títulos solo " +
           "al inicio”, “ocultar filas en cero”, “firmas al pie de la última hoja”." },
       { phase: "En Word", title: "Revise los marcadores de color",
-        text: "Descargue el .docx y ábralo. Verde: la IA está segura. Amarillo: revisar. Rojo: probablemente mal. " +
-          "Corrija los amarillos y rojos mirando el Layout Model.",
+        text: "Descargue el .docx y ábralo. Verde indica confianza alta, amarillo media y violeta baja. " +
+          "Revise los nombres en el Layout Model. El resaltado rojo del compilador señala errores de grupos.",
         warn: "Al terminar, ponga todos los marcadores en negro: el dato se imprime con el color de su marcador." },
       { phase: "En esta ventana", title: "Cree el proyecto con el Word y el .rdf",
         text: "«Nuevo desde Word…», elija el .docx y, en «Reporte original», el .rdf. Escriba la página de APEX.",
@@ -1832,6 +1823,9 @@ async function showWordHelp(start = "rdf") {
       el("span", { class: "choice-title" }, path.tab), el("span", { class: "choice-sub" }, path.sub))));
   select(start);
   await openPopup("¿Cómo hago el Word del reporte?", () => [
+    el("div", { class: "buttons" },
+      el("button", { onclick: () => run(() => call("open_documentation", "manual")) }, "Abrir el manual ilustrado"),
+      el("button", { onclick: () => run(() => call("open_documentation", "ia")) }, "Abrir la guía para IA")),
     el("p", { class: "lead" }, "Elija su caso y siga los pasos en orden."), tabs, body]);
 }
 

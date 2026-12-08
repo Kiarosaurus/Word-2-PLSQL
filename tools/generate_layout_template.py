@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Genera la plantilla de demostración del modo layout: proyectos/demo/estado_cuenta/estado_cuenta.docx.
+"""Genera la plantilla de demostración del modo layout: fixtures/academico/cuenta_academica/cuenta_academica.docx.
 
 Estado de cuenta ficticio de un alumno, con la apariencia típica de un
 reporte de Oracle Reports y todo lo que el modo layout admite: tablas de
@@ -30,7 +30,7 @@ from docx.shared import Cm, Mm, Pt, RGBColor
 
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "proyectos" / "demo" / "estado_cuenta" / "estado_cuenta.docx"
+OUTPUT = ROOT / "fixtures" / "academico" / "cuenta_academica" / "cuenta_academica.docx"
 FONT = "Arial"
 MONEY = "FM999G999G990D00"
 BLACK, WHITE, GREY, BAND, LIGHT = "000000", "FFFFFF", "D9D9D9", "BFBFBF", "D9D9D9"
@@ -443,7 +443,7 @@ def main() -> int:
         build().save(raw)
         _normalize_docx_archive(raw, clean)       # quita customXml de python-docx
         shutil.copyfile(clean, OUTPUT)
-        shutil.copyfile(clean, ROOT / "templates" / "estado_cuenta_layout.docx")   # referencia del modo layout
+        shutil.copyfile(clean, ROOT / "templates" / "cuenta_academica_layout.docx")   # referencia del modo layout
     print(OUTPUT)
     return 0
 

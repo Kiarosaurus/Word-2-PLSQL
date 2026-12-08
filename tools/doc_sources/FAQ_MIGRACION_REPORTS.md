@@ -10,7 +10,7 @@ Un total de la tabla se escribe en el Word como `{{SUM:CONSULTA.COLUMNA}}` en la
 
 ## 3. ¿Cómo se traduce un Format Trigger que oculta un marco?
 
-Los disparadores simples que ocultan datos (por ejemplo `:CS_TOTAL > 0`) se convierten solos. Los de marcos que no, aparecen como `LAYOUT-REPORTS-020`; los de campos y textos fijos que el Word no declara, como `LAYOUT-REPORTS-021`. «Ver detalle» muestra el código, sus referencias y las opciones; trasládelos con `{{SHOW_IF:…}}` (también en un párrafo o una celda fija), `{{LABEL:…}}`, `{{HIDE_EMPTY}}` o el `WHERE` de la consulta (Manual, sección 13.5.5). Los disparadores que solo cambian el aspecto no se convierten: el aspecto lo define el Word.
+Los disparadores simples que ocultan datos (por ejemplo `:CS_TOTAL > 0`) se convierten solos. Los de marcos que no, aparecen como `LAYOUT-REPORTS-020`; los de campos y textos fijos que el Word no declara, como `LAYOUT-REPORTS-021`. «Ver detalle» muestra el código, sus referencias y las opciones; trasládelos con `{{SHOW_IF_NONZERO:…}}` (también en un párrafo o una celda fija), `{{LABEL_IF:…}}`, `{{HIDE_EMPTY}}` o el `WHERE` de la consulta (Manual, sección 13.5.5). Los disparadores que solo cambian el aspecto no se convierten: el aspecto lo define el Word.
 
 ## 4. ¿Por qué el SQL tiene un ORDER BY que no puse?
 
@@ -26,7 +26,7 @@ Porque en APEX el package corre en otro esquema. Si una tabla usa `@DL_11G` y ot
 
 ## 7. ¿Por qué cada grupo empieza en una hoja nueva?
 
-`{{GROUP_END:…}}` cierra el grupo **y salta de hoja**, como el «Page Break After» de Reports. Para seguir en la misma hoja use `{{GROUP_END_NO_BREAK:…}}`. `{{GROUP_END_BREAK:…}}` es un sinónimo de `GROUP_END` que dice en el nombre que salta.
+`{{GROUP_END_BREAK:…}}` cierra el grupo **y salta de hoja**, como el «Page Break After» de Reports. Para seguir en la misma hoja use `{{GROUP_END_NO_BREAK:…}}`.
 
 ## 8. ¿Cómo pongo las firmas al pie de la última hoja?
 

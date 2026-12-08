@@ -70,6 +70,8 @@ class Diagnostics:
         self._seen: set[Diagnostic] = set()
         # Problemas de marcadores del Word con su párrafo exacto (copia de revisión).
         self.marker_issues: list[dict] = []
+        # Nivel de un marcador estructural del cuerpo, por tabla/fila o párrafo.
+        self.group_levels: dict[tuple[int | None, int, str], int] | None = None
         # Lugar del Word que se está leyendo: lo recibe cada diagnóstico que no indique el suyo.
         self.origin: dict[str, Any] | None = None
 

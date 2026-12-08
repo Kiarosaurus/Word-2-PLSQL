@@ -5,7 +5,7 @@
 -- o bloque a la vez. No necesita permisos de DBA: usa DBMS_LOB, UTL_RAW y DBMS_SCHEDULER.
 --
 -- Orden:
---   1. Con el motor actual instalado: secciones 1 a 4 (objetos y PDF de referencia "antes").
+--   1. Con el motor actual instalado: secciones 1 a 4 (objetos, carga sintética y PDF de referencia "antes").
 --   2. Instalar la versión nueva (rpt_pdf.pkb si cambió, luego rpt_layout.pkb).
 --   3. Sección 5 (PDF "despues") y sección 6 (comparación).
 --
@@ -29,7 +29,7 @@ CREATE TABLE rpt_ref (
 );
 
 -- ---------------------------------------------------------------- 2. ejecución medida
--- p_llamada: expresión PL/SQL que devuelve el BLOB, por ejemplo rpt_fcr106.build(p_mes => '01').
+-- p_llamada: expresión PL/SQL que devuelve el BLOB, por ejemplo rpt_ref_sample().
 CREATE OR REPLACE PROCEDURE rpt_ref_run(
     p_reporte  IN VARCHAR2,
     p_etiqueta IN VARCHAR2,
@@ -99,61 +99,43 @@ BEGIN
     RETURN SUBSTR(NVL(l_out, 'Idénticos'), 1, 3900);
 END rpt_pdf_diff;
 
--- ---------------------------------------------------------------- 4. PDF "antes"
--- FCR208_ANUAL ya se generó con el motor actual (rpt_perf, fila 1): se copia sin repetirlo.
-INSERT INTO rpt_ref (reporte, etiqueta, llamada, inicio, fin, segundos, bytes, pdf)
-SELECT 'FCR208_ANUAL', 'antes', q'[rpt_fcr208_anual.build(p_ano => '2024')]',
-       inicio, fin, segundos, bytes, pdf
-FROM   rpt_perf
-WHERE  id = 1;
-
-COMMIT;
-
--- Reportes que cubren el resto del diseño (grupos con varios cierres, GROUP_BOTTOM, celdas
--- combinadas en vertical, sangrías, disparadores de grupo, columnas laterales, KEEP).
--- Se ejecutan uno tras otro en segundo plano. FCR207_A_ANUAL y FCR107_A no tienen valores por
--- omisión para todos sus parámetros: ajústelos o quítelos. Use los mismos en la sección 5.
--- FCR108_B: la versión instalada no tiene valores por omisión; se pasan los iniciales de Reports.
+-- Carga sintética reproducible. Solo necesita el motor común instalado.
+CREATE OR REPLACE FUNCTION rpt_ref_sample(p_rows IN PLS_INTEGER DEFAULT 120) RETURN BLOB
+    AUTHID CURRENT_USER
+IS
+    l_layout CONSTANT VARCHAR2(32767) := q'~{
+      "page":{"w":210,"h":297,"mt":20,"mb":20,"ml":20,"mr":20,"hd":8,"fd":8},
+      "header":[],"footer":[],"body":[{
+        "k":"D","q":"Q","x":0,"w":[170],"pd":[1,0,1,0],"hd":[],"ft":[],"sm":[],
+        "bd":{"h":0,"hr":"auto","cs":[{"c":0,"sp":1,"ps":[
+          {"k":"P","al":"L","es":9,"bf":0,"af":0,"ln":[[{"t":"{{COLUMN:Q.ITEM}}","f":1,"s":9,"c":"000000"}]]}]}]}
+      }]
+    }~';
+    l_query JSON_OBJECT_T := JSON_OBJECT_T();
+    l_queries JSON_OBJECT_T := JSON_OBJECT_T();
 BEGIN
-    DBMS_SCHEDULER.CREATE_JOB(
-        job_name   => 'RPT_REF_ANTES',
-        job_type   => 'PLSQL_BLOCK',
-        job_action => q'[BEGIN
-            rpt_ref_run('FCR200_A', 'antes', 'rpt_fcr200_a.build');
-            rpt_ref_run('FCR106',   'antes', 'rpt_fcr106.build');
-            rpt_ref_run('FCR108_B', 'antes',
-                        q'~rpt_fcr108_b.build(p_ano => '2025', p_compro1 => '25558089', p_compro2 => '25570156', p_fondo => '5', p_mes => '05', p_tip_comp1 => 'B')~');
-            rpt_ref_run('FCR119_A', 'antes', 'rpt_fcr119_a.build');
-            rpt_ref_run('FCR107_A', 'antes', 'rpt_fcr107_a.build(p_numero1 => 1, p_numero2 => 2, p_numero3 => 3)');
-            rpt_ref_run('FCR207_A_ANUAL', 'antes',
-                        q'~rpt_fcr207_a_anual.build(p_ano => '2024', p_tipo1 => 3, p_tipo2 => 7, p_tipo3 => 1)~');
-        END;]',
-        enabled    => TRUE);
-END;
+    l_query.put('sql', 'SELECT ''Fila '' || TO_CHAR(LEVEL) AS ITEM FROM dual CONNECT BY LEVEL <= :P_FILAS');
+    l_query.put('binds', JSON_ARRAY_T.parse('["P_FILAS"]'));
+    l_queries.put('Q', l_query);
+    RETURN rpt_layout.render(l_layout, l_queries.to_clob, '{}',
+                             rpt_layout.t_binds(rpt_layout.bind_number('P_FILAS', p_rows)));
+END rpt_ref_sample;
+/
 
--- Avance (repetir hasta que todas las filas tengan "fin"):
-SELECT id, reporte, etiqueta, segundos, bytes, error FROM rpt_ref ORDER BY id;
+-- ---------------------------------------------------------------- 4. PDF "antes"
+BEGIN
+    rpt_ref_run('SINTETICO', 'antes', 'rpt_ref_sample()');
+END;
+/
 
 -- ---------------------------------------------------------------- 5. PDF "despues"
--- Solo después de instalar la versión nueva del motor y comprobar que compiló:
---   SELECT name, type, line, text FROM user_errors WHERE name IN ('RPT_PDF', 'RPT_LAYOUT');
+-- Ejecute este bloque después de instalar la nueva versión del motor.
 BEGIN
-    DBMS_SCHEDULER.CREATE_JOB(
-        job_name   => 'RPT_REF_DESPUES',
-        job_type   => 'PLSQL_BLOCK',
-        job_action => q'[BEGIN
-            rpt_ref_run('FCR200_A', 'despues', 'rpt_fcr200_a.build');
-            rpt_ref_run('FCR106',   'despues', 'rpt_fcr106.build');
-            rpt_ref_run('FCR108_B', 'despues',
-                        q'~rpt_fcr108_b.build(p_ano => '2025', p_compro1 => '25558089', p_compro2 => '25570156', p_fondo => '5', p_mes => '05', p_tip_comp1 => 'B')~');
-            rpt_ref_run('FCR119_A', 'despues', 'rpt_fcr119_a.build');
-            rpt_ref_run('FCR107_A', 'despues', 'rpt_fcr107_a.build(p_numero1 => 1, p_numero2 => 2, p_numero3 => 3)');
-            rpt_ref_run('FCR207_A_ANUAL', 'despues',
-                        q'~rpt_fcr207_a_anual.build(p_ano => '2024', p_tipo1 => 3, p_tipo2 => 7, p_tipo3 => 1)~');
-            rpt_ref_run('FCR208_ANUAL', 'despues', q'~rpt_fcr208_anual.build(p_ano => '2024')~');
-        END;]',
-        enabled    => TRUE);
+    rpt_ref_run('SINTETICO', 'despues', 'rpt_ref_sample()');
 END;
+/
+
+SELECT id, reporte, etiqueta, segundos, bytes, error FROM rpt_ref ORDER BY id;
 
 -- ---------------------------------------------------------------- 6. comparación
 -- Última ejecución de cada reporte con las dos etiquetas de "e". Para comparar otras

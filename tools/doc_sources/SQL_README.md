@@ -21,7 +21,7 @@ Lo que pertenece a **un solo reporte** vive en su carpeta `proyectos\<nombre>\`:
 |---|---|---|
 | apex_process.sql | Código del proceso de descarga de la página | Se pega en APEX al publicar o recompilar el reporte |
 | rpt_<nombre>.sql | Package del reporte: sus consultas y su layout | En SQL Workshop cada vez que se recompila |
-| datos_prueba.sql | Tablas PRUEBAP_ del ejemplo (solo estado_cuenta) | Una vez, solo en el ambiente de pruebas |
+| datos_prueba.sql | Tablas PRUEBAP_ del ejemplo (solo cuenta_academica) | Una vez, solo en el ambiente de pruebas |
 
 Los archivos `.pks` y `.pkb` son las dos mitades de un package de Oracle: la especificación (lo que ofrece) y el cuerpo (el código). Se instala primero el `.pks` y después su `.pkb`.
 
@@ -123,9 +123,9 @@ RPT_LAYOUT admite bordes JSON de dos elementos, `[grosor_pt,color_RGB]`, y de tr
 
 Con la misma conexión Oracle de pruebas ejecute `python -m pytest tests/test_border_styles_oracle.py -q`. Estas pruebas verifican patrones PDF, puntos redondos, líneas dobles/triples en ambas orientaciones y que un patrón no contamine una línea continua posterior. No instalan objetos. Sin conexión se omiten.
 
-### Fórmulas de fila en FIELD y LABEL
+### Fórmulas de fila en FIELD y LABEL_IF
 
-RPT_LAYOUT carga primero la consulta de una fórmula de fila usada con FIELD o LABEL y la calcula con sus columnas; después restaura el contexto anterior. Así evita descripciones vacías entre la medición y el dibujo o valores tomados de otro detalle. Actualice `rpt_layout.pkb`; no requiere modificar el proceso APEX. La regresión `tests/test_scalar_formulas_oracle.py` usa datos ficticios y crea/elimina un paquete temporal en el esquema de pruebas (requiere CREATE PROCEDURE).
+RPT_LAYOUT carga primero la consulta de una fórmula de fila usada con FIELD o LABEL_IF y la calcula con sus columnas; después restaura el contexto anterior. Así evita descripciones vacías entre la medición y el dibujo o valores tomados de otro detalle. Actualice `rpt_layout.pkb`; no requiere modificar el proceso APEX. La regresión `tests/test_scalar_formulas_oracle.py` usa datos ficticios y crea/elimina un paquete temporal en el esquema de pruebas (requiere CREATE PROCEDURE).
 
 Las fórmulas de detalle que utilizan resúmenes acumulativos leen el acumulado hasta su fila, antes de medir o dibujar esa fila. El motor prepara el contexto, actualiza los acumulados y después calcula las fórmulas, conservando los resultados para evitar evaluaciones duplicadas. Si el filtro del grupo rechaza la fila, restaura los acumulados anteriores. La corrección es general, requiere actualizar solo `rpt_layout.pkb` y conserva los reinicios por grupo y por fila. La regresión Oracle del mismo archivo cubre datos ficticios con importes calculados por fórmula, reinicios de grupo, filas rechazadas y procesamiento directo o con filas almacenadas antes del dibujo.
 

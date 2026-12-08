@@ -41,8 +41,8 @@ class NewReportPromptTests(unittest.TestCase):
         plantilla, nuevo = _prompt(build_prompts.PLANTILLA), _prompt(build_prompts.NUEVO)
         for start, end in build_prompts.CHUNKS.values():
             self.assertIn(build_prompts.chunk(plantilla, start, end), nuevo)
-        for marker in ("TABLE_HEADER", "GROUP_REPEAT", "GROUP_HEADER", "GROUP_END_NO_BREAK", "GROUP_END_N1",
-                       "GROUP_BOTTOM", "SHOW_IF", "HIDE_EMPTY", "SHOW_EMPTY", "ROW_IF", "LABEL", "KEEP_END",
+        for marker in ("TABLE_HEADER", "GROUP_REPEAT", "TABLE_HEADER_REPEAT", "GROUP_END_NO_BREAK", "GROUP_END_BREAK",
+                       "GROUP_BOTTOM", "SHOW_IF_NONZERO", "HIDE_EMPTY", "SHOW_EMPTY", "SHOW_IF_PARAM", "LABEL_IF", "KEEP_END",
                        "REPORT_BOTTOM", "WRAP", "COLUMNS_END", "AFTER", "GENERATED_AT", "APP_USER", "PAGES"):
             self.assertIn(marker, nuevo)
 
