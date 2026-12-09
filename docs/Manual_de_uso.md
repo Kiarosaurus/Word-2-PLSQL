@@ -168,7 +168,7 @@ Los datos, las fórmulas, las condiciones y los permisos reales se verifican al 
 
 **Versiones.** Guarde un punto de retorno antes de cambiar el Word o los filtros. Desde el historial puede comparar o restaurar una versión. El compilador también guarda versiones en operaciones que reemplazan archivos y al compilar sin errores. Los proyectos migrados pueden tener una base de migración para comparar SQL.
 
-![Figura 10. Proyecto concentra el nombre, los Page Items y los archivos para APEX.](capturas_manual/configuracion.png)
+![Figura 10. En Proyecto puede cambiar la descripción y revisar los Page Items del reporte.](capturas_manual/configuracion.png)
 
 *Figura 10. Proyecto concentra el nombre, los Page Items y los archivos para APEX.*
 
