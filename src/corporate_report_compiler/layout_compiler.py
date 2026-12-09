@@ -35,7 +35,7 @@ from typing import Any
 
 from . import __version__
 from .diagnostics import Diagnostics
-from .messages import explain_oserror
+from .messages import explain_error, explain_oserror
 from .emitter import COMPILER_NAME, canonical_json, oracle_expression, write_text
 from .layout_reader import LayoutTemplate, read_layout_template
 from .reports_convert import ReportsPlan, can_hide, plan_conversion, with_break_order, without_comments
@@ -132,12 +132,29 @@ def load_layout_project(path: Path, diagnostics: Diagnostics) -> tuple[LayoutPro
     if model is not None and raw.get("reports_code"):
         # Funciones de Reports corregidas a mano: reemplazan a las del .rdf.
         code_dir = (path.parent / str(raw["reports_code"])).resolve()
-        if code_dir.is_dir():
+        try:
+            code_dir.relative_to(root.resolve())
+        except ValueError:
+            diagnostics.error("PROJECT-005", "El código de Reports debe estar dentro de la carpeta del proyecto.",
+                              location=str(raw["reports_code"]))
+            code_dir = None
+        if code_dir is not None and code_dir.is_dir():
             from .sources import function_spans
 
             for unit in sorted(code_dir.glob("*.sql")):
+                try:
+                    unit.resolve().relative_to(root.resolve())
+                except ValueError:
+                    diagnostics.error("PROJECT-005", "El código de Reports debe estar dentro de la carpeta del proyecto.",
+                                      location=str(unit))
+                    continue
                 name = unit.stem.lower()
-                override = unit.read_text(encoding="utf-8-sig")
+                try:
+                    override = unit.read_text(encoding="utf-8-sig")
+                except (OSError, UnicodeError) as exc:
+                    diagnostics.error("FILE-020", f"No se pudo leer el código de Reports. {explain_error(exc, unit)}",
+                                      location=str(unit))
+                    continue
                 original = model.program_units.get(name, "")
                 qualified_before = {span.function for span in function_spans(original) if "." in span.text}
                 bare_after = {span.function for span in function_spans(override) if "." not in span.text}
@@ -684,7 +701,7 @@ def _check_reports_plan(plan: ReportsPlan, template: LayoutTemplate, queries: di
                               f"La función de Reports {unit.name} choca con un nombre del package generado.")
 
 
-# ------------------------------------------------------------------ emisión
+# ------------------------ EMISIÓN ------------------------
 def build_layout_definition(project: LayoutProject, template: LayoutTemplate) -> dict[str, Any]:
     return {
         "schema_version": "layout/1.0",
@@ -1064,7 +1081,7 @@ def _viewer_process(definition: dict[str, Any], arguments: list[str]) -> str:
     ])
 
 
-# ------------------------------------------------------------------ compilación
+# ------------------------ COMPILACIÓN ------------------------
 def validate_layout_project(project_path: Path, *, strict: bool = True, check_sql: bool = True,
                             accept_sql: bool = False):
     """``check_sql``: revisa además la coherencia del SQL con el Word (SQL-REV-010/011 bloquean,
@@ -1112,9 +1129,10 @@ def compile_layout_project(project_path: Path, output_directory: Path, *, strict
                                      location=str(destination))
     if result.diagnostics.has_errors:
         return replace(result, definition=None)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(prefix=f".{output.name or 'compiled'}-", dir=output.parent))
+    staging = None
     try:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix=f".{output.name or 'compiled'}-", dir=output.parent))
         write_text(staging / "layout.json", canonical_json(definition))
         write_text(staging / package_file, build_package(definition))
         write_text(staging / "apex_process.sql", build_layout_process(definition))
@@ -1126,7 +1144,8 @@ def compile_layout_project(project_path: Path, output_directory: Path, *, strict
         result.diagnostics.error("IO-002", f"No se pudieron escribir los artefactos. {explain_oserror(exc)}", location=str(output))
         return replace(result, definition=None, artifacts=())
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        if staging is not None:
+            shutil.rmtree(staging, ignore_errors=True)
 
 
 def build_layout_guide(result: Any) -> str:

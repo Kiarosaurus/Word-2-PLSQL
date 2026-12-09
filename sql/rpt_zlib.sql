@@ -25,12 +25,39 @@ public class RptZlib {
     /* Comprime src en formato zlib (encabezado, deflate y Adler-32), el de /FlateDecode. */
     public static BLOB deflate(BLOB src, int level) throws Exception {
         BLOB dst = newBlob();
-        Deflater deflater = new Deflater(level);
         try {
-            InputStream in = new BufferedInputStream(src.getBinaryStream(), BUFFER);
+            Deflater deflater = new Deflater(level);
             try {
-                OutputStream out = new DeflaterOutputStream(
-                    new BufferedOutputStream(dst.setBinaryStream(1L), BUFFER), deflater, BUFFER);
+                InputStream in = new BufferedInputStream(src.getBinaryStream(), BUFFER);
+                try {
+                    OutputStream out = new DeflaterOutputStream(
+                        new BufferedOutputStream(dst.setBinaryStream(1L), BUFFER), deflater, BUFFER);
+                    try {
+                        copy(in, out);
+                    } finally {
+                        out.close();
+                    }
+                } finally {
+                    in.close();
+                }
+            } finally {
+                deflater.end();
+            }
+            return dst;
+        } catch (Exception error) {
+            /* El destino es de sesión: si falla la copia, Java debe liberarlo. */
+            try { dst.freeTemporary(); } catch (Exception ignored) { }
+            throw error;
+        }
+    }
+
+    /* Descomprime un stream zlib: solo para verificar los PDF. */
+    public static BLOB inflate(BLOB src) throws Exception {
+        BLOB dst = newBlob();
+        try {
+            InputStream in = new InflaterInputStream(new BufferedInputStream(src.getBinaryStream(), BUFFER));
+            try {
+                OutputStream out = new BufferedOutputStream(dst.setBinaryStream(1L), BUFFER);
                 try {
                     copy(in, out);
                 } finally {
@@ -39,27 +66,11 @@ public class RptZlib {
             } finally {
                 in.close();
             }
-        } finally {
-            deflater.end();
+            return dst;
+        } catch (Exception error) {
+            try { dst.freeTemporary(); } catch (Exception ignored) { }
+            throw error;
         }
-        return dst;
-    }
-
-    /* Descomprime un stream zlib: solo para verificar los PDF. */
-    public static BLOB inflate(BLOB src) throws Exception {
-        BLOB dst = newBlob();
-        InputStream in = new InflaterInputStream(new BufferedInputStream(src.getBinaryStream(), BUFFER));
-        try {
-            OutputStream out = new BufferedOutputStream(dst.setBinaryStream(1L), BUFFER);
-            try {
-                copy(in, out);
-            } finally {
-                out.close();
-            }
-        } finally {
-            in.close();
-        }
-        return dst;
     }
 
     private static BLOB newBlob() throws Exception {

@@ -1,4 +1,6 @@
 CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
+    -- El estado de páginas, fuentes, imágenes y buffers pertenece a este package.
+    -- NEW_DOCUMENT libera los recursos del documento anterior antes de crear el siguiente.
 
     c_pt_per_mm CONSTANT NUMBER := 72 / 25.4;
     c_nls       CONSTANT VARCHAR2(40) := 'NLS_NUMERIC_CHARACTERS=''.,''';
@@ -70,11 +72,11 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
     TYPE t_images IS TABLE OF r_image INDEX BY PLS_INTEGER;
     c_images_max  CONSTANT PLS_INTEGER := 500;   -- archivos distintos por documento
     g_images      t_images;
-    -- Capa de fondo de cada hoja (imágenes «Detrás del texto»): se escribe antes que el resto de
+    -- Capa de fondo de cada hoja (imágenes "Detrás del texto"): se escribe antes que el resto de
     -- la hoja, así queda debajo aunque el encabezado se dibuje al final.
     g_under       t_blobs;
 
-    -- ------------------------------------------------------------ utilidades
+    -- ------------------------ Medidas, codificación y buffers ------------------------
     PROCEDURE load_widths(p_list IN VARCHAR2, p_target IN OUT NOCOPY t_widths) IS
         l_code PLS_INTEGER := 32;
         l_pos  PLS_INTEGER := 1;
@@ -178,7 +180,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
         RETURN REPLACE(REPLACE(REPLACE(p_text, '\', '\\'), '(', '\('), ')', '\)');
     END escape_text;
 
-    -- ------------------------------------------------------------ documento
+    -- ------------------------ Estado del documento y páginas ------------------------
     PROCEDURE new_document(
         p_landscape IN BOOLEAN DEFAULT FALSE,
         p_width_mm  IN NUMBER DEFAULT NULL,
@@ -255,7 +257,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
         g_current := p_page;
     END set_page;
 
-    -- ------------------------------------------------------------ dibujo
+    -- ------------------------ Composición de página ------------------------
     PROCEDURE set_font(p_style IN PLS_INTEGER, p_size_pt IN NUMBER) IS
     BEGIN
         g_font := p_style;
@@ -400,7 +402,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
             || pt(p_x) || ' ' || y_pt(p_y + p_h) || ' ' || pt(p_w) || ' ' || pt(p_h) || ' re ' || l_op || ' Q');
     END rect;
 
-    -- ------------------------------------------------------------ imágenes
+    -- ------------------------ Imágenes JPEG y capas ------------------------
     -- Lee del JPEG lo que el PDF necesita (tamaño en píxeles y espacio de color) recorriendo
     -- sus segmentos hasta el encabezado de cuadro (SOF). El archivo no se decodifica.
     FUNCTION jpeg_info(p_data IN BLOB) RETURN r_image IS
@@ -417,7 +419,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
             RAISE_APPLICATION_ERROR(-20710, 'RPT_PDF: la imagen ' || p_reason || '.');
         END fail;
 
-        -- Entero sin signo de p_bytes bytes en p_at; p_little: orden Intel (EXIF «II»).
+        -- Entero sin signo de p_bytes bytes en p_at; p_little: orden Intel (EXIF "II").
         FUNCTION uint(p_at IN NUMBER, p_bytes IN PLS_INTEGER, p_little IN BOOLEAN DEFAULT FALSE)
             RETURN NUMBER IS
             l_raw RAW(4);
@@ -432,7 +434,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
             RETURN TO_NUMBER(RAWTOHEX(l_raw), 'XXXXXXXX');
         END uint;
 
-        -- Orientación EXIF (APP1): el PDF no la aplica, así que una foto «girada» por la cámara
+        -- Orientación EXIF (APP1): el PDF no la aplica, así que una foto "girada" por la cámara
         -- saldría de costado. Se rechaza para que el archivo se guarde ya derecho.
         PROCEDURE check_orientation(p_start IN PLS_INTEGER, p_end IN PLS_INTEGER) IS
             l_tiff   PLS_INTEGER := p_start + 6;     -- después de 'Exif' 00 00
@@ -603,7 +605,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
         END IF;
     END image;
 
-    -- ------------------------------------------------------------ salida
+    -- ------------------------ Compresión y ensamblaje del PDF ------------------------
     FUNCTION get_pdf RETURN BLOB IS
         TYPE t_offsets IS TABLE OF PLS_INTEGER INDEX BY PLS_INTEGER;
         l_pdf     BLOB;
@@ -648,6 +650,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
                     || CHR(10) || 'stream' || CHR(10));
                 DBMS_LOB.APPEND(l_pdf, l_zip);
                 DBMS_LOB.FREETEMPORARY(l_zip);
+                l_zip := NULL;
             ELSE
                 append(l_pdf, '<< /Length ' || l_len || ' >>' || CHR(10) || 'stream' || CHR(10));
                 IF l_len > 0 THEN
@@ -656,6 +659,15 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
             END IF;
             append(l_pdf, CHR(10) || 'endstream' || CHR(10) || 'endobj' || CHR(10));
         END page_stream;
+
+        PROCEDURE free_local(p_lob IN OUT NOCOPY BLOB) IS
+        BEGIN
+            IF p_lob IS NOT NULL AND DBMS_LOB.ISTEMPORARY(p_lob) = 1 THEN
+                DBMS_LOB.FREETEMPORARY(p_lob);
+            END IF;
+        EXCEPTION
+            WHEN OTHERS THEN NULL; -- no sustituye el error que originó la limpieza
+        END free_local;
     BEGIN
         flush_buffer;                                       -- lo último dibujado aún está en el buffer
         g_compress_err := NULL;
@@ -702,6 +714,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
                 END IF;
                 page_stream(l_content);
                 DBMS_LOB.FREETEMPORARY(l_content);
+                l_content := NULL;
             ELSE
                 page_stream(g_pages(i));
             END IF;
@@ -728,7 +741,17 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
         END LOOP;
         append(l_pdf, 'trailer' || CHR(10) || '<< /Size ' || (l_objects + 1) || ' /Root 1 0 R >>'
             || CHR(10) || 'startxref' || CHR(10) || l_xref || CHR(10) || '%%EOF' || CHR(10));
+        -- El llamador recibe este LOB y asume su ciclo de vida. Las páginas e imágenes
+        -- siguen en el package hasta NEW_DOCUMENT, para permitir otra salida del mismo diseño.
         RETURN l_pdf;
+    EXCEPTION
+        WHEN OTHERS THEN
+            -- Estos LOB son locales a GET_PDF. Conservar el error de ensamblaje y dejar
+            -- las páginas del documento disponibles para diagnóstico o reintento.
+            free_local(l_zip);
+            free_local(l_content);
+            free_local(l_pdf);
+            RAISE;
     END get_pdf;
 
     PROCEDURE set_compression(p_on IN BOOLEAN) IS

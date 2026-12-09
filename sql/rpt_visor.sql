@@ -3,16 +3,18 @@
 --
 -- El proceso APEX genera el PDF y lo guarda en RPT_VISOR_PDF con un código aleatorio. La pestaña
 -- abre /ords/<alias>/rpt_visor/ver/<código>: una página con el PDF, servido desde una dirección
--- que termina en <archivo>.pdf, así el navegador propone ese nombre al guardarlo. Al cerrar esa
--- pestaña el PDF se borra; si el navegador no avisa, no se entrega pasados c_vida_minutos y el
--- job RPT_VISOR_PURGA lo borra (corre cada 10 minutos).
+-- que termina en <archivo>.pdf, así el navegador propone ese nombre al guardarlo. Al salir de
+-- la pestaña, pagehide intenta borrarlo mediante sendBeacon; el navegador puede no enviar ese
+-- aviso. Pasados c_vida_minutos ya no se entrega y RPT_VISOR_PURGA lo borra cada 10 minutos.
+-- Los servicios ORDS usan la posesión del token como control de acceso; la columna USUARIO
+-- conserva el dato recibido, pero no interviene en la entrega.
 --
 -- Una sola vez por parsing schema, después de los paquetes RPT_PDF y RPT_LAYOUT.
 -- Requiere ORDS habilitado en el esquema (ORDS.ENABLE_SCHEMA): las direcciones usan su alias.
 -- SQLcl o SQL*Plus desde esta carpeta: @rpt_visor.sql. SQL Workshop > SQL Scripts: súbalo y
 -- ejecútelo. Comprobación al final del archivo.
 
--- ---------------------------------------------------------------- tabla
+-- ------------------------ Almacenamiento temporal ------------------------
 DECLARE
     l_n PLS_INTEGER;
 BEGIN
@@ -29,7 +31,7 @@ BEGIN
 END;
 /
 
--- ---------------------------------------------------------------- paquete
+-- ------------------------ Contrato público del visor ------------------------
 CREATE OR REPLACE PACKAGE rpt_visor AS
     -- Minutos que un PDF guardado se puede ver; después ya no se entrega y el job lo borra.
     c_vida_minutos CONSTANT PLS_INTEGER := 10;
@@ -42,7 +44,7 @@ CREATE OR REPLACE PACKAGE rpt_visor AS
     -- Servicios ORDS del módulo rpt_visor (públicos: los protege el código aleatorio).
     PROCEDURE pagina(p_token IN VARCHAR2);       -- GET ver/:token
     PROCEDURE pdf(p_token IN VARCHAR2);          -- GET pdf/:token/:archivo
-    PROCEDURE borrar(p_token IN VARCHAR2);       -- POST borrar/:token (al cerrar la pestaña)
+    PROCEDURE borrar(p_token IN VARCHAR2);       -- POST borrar/:token (intento al salir de la pestaña)
 
     -- Job RPT_VISOR_PURGA: borra los PDF vencidos.
     PROCEDURE purgar;
@@ -50,6 +52,8 @@ END rpt_visor;
 /
 
 CREATE OR REPLACE PACKAGE BODY rpt_visor AS
+
+    -- ------------------------ Direcciones y vigencia ------------------------
 
     -- Dirección del módulo desde la raíz del servidor, por ejemplo '/ords/fondo/rpt_visor/'.
     -- NULL: se deduce de la petición (SCRIPT_NAME) y del alias ORDS del esquema (USER_ORDS_SCHEMAS).
@@ -107,6 +111,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_visor AS
         RETURN l_script || '/' || l_alias || '/rpt_visor/';
     END base_url;
 
+    -- ------------------------ Publicación y limpieza del visor ------------------------
     FUNCTION guardar(p_pdf IN BLOB, p_archivo IN VARCHAR2, p_usuario IN VARCHAR2 DEFAULT NULL)
         RETURN VARCHAR2
     IS
@@ -206,7 +211,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_visor AS
 END rpt_visor;
 /
 
--- ---------------------------------------------------------------- servicios ORDS
+-- ------------------------ Servicios ORDS ------------------------
 -- Módulo rpt_visor del alias ORDS del esquema. DEFINE_MODULE lo reemplaza si ya existe.
 BEGIN
     ORDS.DEFINE_MODULE(
@@ -239,7 +244,7 @@ BEGIN
 END;
 /
 
--- ---------------------------------------------------------------- limpieza
+-- ------------------------ Job de purga ------------------------
 BEGIN
     BEGIN
         DBMS_SCHEDULER.DROP_JOB('RPT_VISOR_PURGA', force => TRUE);

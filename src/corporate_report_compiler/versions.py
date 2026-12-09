@@ -98,7 +98,7 @@ class FileChange:
     generated: bool
 
 
-# ------------------------------------------------------------------ archivos del proyecto
+# ------------------------ ARCHIVOS DEL PROYECTO ------------------------
 def project_folder(path: Path) -> Path | None:
     """Carpeta ``proyectos/<nombre>`` de un proyecto, a partir de la carpeta, el .report.json o su Word."""
 
@@ -187,7 +187,7 @@ def fingerprint(folder: Path, files: Iterable[Path] | None = None) -> str:
     return digest.hexdigest()
 
 
-# ------------------------------------------------------------------ versiones
+# ------------------------ VERSIONES ------------------------
 def _versions_dir(folder: Path) -> Path:
     return Path(folder) / VERSIONS_DIRNAME
 
@@ -364,7 +364,7 @@ def find_version(project: Path, version_id: str) -> Version | None:
     return next((version for version in list_versions(project) if version.id == version_id), None)
 
 
-# ------------------------------------------------------------------ versión base del SQL migrado
+# ------------------------ VERSIÓN BASE DEL SQL MIGRADO ------------------------
 def base_version(project: Path) -> Version | None:
     """La versión base del SQL (la migración), o None si el proyecto no la tiene."""
 
@@ -436,6 +436,10 @@ def restore_from_base(project: Path, files: Iterable[str] | None = None) -> Rest
     if outside:
         result.error = "La versión base no tiene " + ", ".join(outside) + "."
         return result
+    missing = [relative for relative in wanted if relative in base.files and not base.file(relative).is_file()]
+    if missing:
+        result.error = "La versión base está incompleta (faltan " + ", ".join(missing) + "); no se restauró."
+        return result
     removals = [relative for relative in wanted if relative in adjustments]
     changing = [relative for relative in wanted if relative in base.files and (
         not (folder / Path(relative)).is_file() or _digest(folder / Path(relative)) != _digest(base.file(relative)))]
@@ -453,6 +457,7 @@ def restore_from_base(project: Path, files: Iterable[str] | None = None) -> Rest
         _apply(folder, replace(base, files=tuple(changing)), removals, result)
     except (OSError, VersionError) as exc:
         result.error = f"No se pudo volver a la versión base: {exc}."
+        _rollback_restore(folder, result)
     return result
 
 
@@ -476,7 +481,7 @@ def update_note(project: Path, version_id: str, note: str) -> Version | None:
     return updated
 
 
-# ------------------------------------------------------------------ restaurar
+# ------------------------ RESTAURACIÓN ------------------------
 def locked_files(paths: Iterable[Path]) -> list[Path]:
     """Archivos que otro programa tiene abiertos para escribir (por ejemplo, el Word abierto)."""
 
@@ -539,14 +544,7 @@ def restore_version(project: Path, version_id: str) -> RestoreResult:
         _apply(folder, version, removals, result)
     except OSError as exc:
         result.error = f"No se pudo restaurar la versión: {exc}."
-        if result.saved is not None:
-            try:
-                rollback = RestoreResult()
-                _apply(folder, result.saved, [relative for relative in result.written
-                                              if relative not in result.saved.files], rollback)
-                result.error += " El proyecto quedó como estaba antes de restaurar."
-            except OSError:
-                result.error += f" Recupere el estado anterior con la versión del {result.saved.label}."
+        _rollback_restore(folder, result)
     return result
 
 
@@ -570,7 +568,21 @@ def _apply(folder: Path, version: Version, removals: list[str], result: RestoreR
             result.removed.append(relative)
 
 
-# ------------------------------------------------------------------ comparar
+def _rollback_restore(folder: Path, result: RestoreResult) -> None:
+    """Revierte los archivos aplicados y conserva la versión anterior si falla la reversión."""
+
+    if result.saved is None:
+        return
+    try:
+        rollback = RestoreResult()
+        _apply(folder, result.saved, [relative for relative in result.written
+                                      if relative not in result.saved.files], rollback)
+        result.error += " El proyecto quedó como estaba antes de restaurar."
+    except OSError:
+        result.error += f" Recupere el estado anterior con la versión del {result.saved.label}."
+
+
+# ------------------------ COMPARACIÓN DE VERSIONES ------------------------
 def compare_version(project: Path, version_id: str) -> list[FileChange]:
     """Qué cambió entre una versión y el proyecto actual (solo archivos distintos)."""
 

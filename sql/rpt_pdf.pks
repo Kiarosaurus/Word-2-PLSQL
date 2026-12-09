@@ -12,7 +12,7 @@ CREATE OR REPLACE PACKAGE rpt_pdf AUTHID CURRENT_USER AS
     c_italic      CONSTANT PLS_INTEGER := 3;
     c_bold_italic CONSTANT PLS_INTEGER := 4;
 
-    -- ---------------------------------------------------------- documento
+    -- ------------------------ Documento y páginas ------------------------
     PROCEDURE new_document(
         p_landscape IN BOOLEAN DEFAULT FALSE,
         p_width_mm  IN NUMBER DEFAULT NULL,
@@ -26,7 +26,7 @@ CREATE OR REPLACE PACKAGE rpt_pdf AUTHID CURRENT_USER AS
     FUNCTION  page_height_mm RETURN NUMBER;
     FUNCTION  get_pdf RETURN BLOB;
 
-    -- ---------------------------------------------------------- dibujo
+    -- ------------------------ Dibujo y medidas ------------------------
     PROCEDURE set_font(p_style IN PLS_INTEGER, p_size_pt IN NUMBER);
     PROCEDURE set_text_color(p_rgb IN VARCHAR2);  -- 'RRGGBB'
     FUNCTION  text_width_mm(p_text IN VARCHAR2) RETURN NUMBER;
@@ -50,7 +50,7 @@ CREATE OR REPLACE PACKAGE rpt_pdf AUTHID CURRENT_USER AS
         p_width_pt IN NUMBER   DEFAULT 0.5
     );
 
-    -- ---------------------------------------------------------- imágenes
+    -- ------------------------ Imágenes y capas ------------------------
     -- JPEG (DCTDecode): el archivo se copia tal cual al PDF, una sola vez por documento, y cada
     -- hoja que lo dibuja lo reutiliza. Se registran después de NEW_DOCUMENT; devuelve el número
     -- de la imagen (1, 2...). Error -20710 si el archivo no es un JPEG que el PDF pueda mostrar.
@@ -61,9 +61,9 @@ CREATE OR REPLACE PACKAGE rpt_pdf AUTHID CURRENT_USER AS
     -- p_mode:
     --   N  normal, en el orden de dibujo (logos, firmas en línea con el texto);
     --   M  encima, en modo Multiplicar: el blanco del archivo no tapa lo de abajo (sellos y firmas
-    --      escaneadas sobre fondo blanco, «Delante del texto»);
+    --      escaneadas sobre fondo blanco, "Delante del texto");
     --   B  debajo de todo lo de la hoja aunque se dibuje al final, como el encabezado (fondos y
-    --      membretes, «Detrás del texto»).
+    --      membretes, "Detrás del texto").
     PROCEDURE image(
         p_image IN PLS_INTEGER,
         p_x     IN NUMBER,
@@ -73,7 +73,7 @@ CREATE OR REPLACE PACKAGE rpt_pdf AUTHID CURRENT_USER AS
         p_mode  IN VARCHAR2 DEFAULT 'N'
     );
 
-    -- ---------------------------------------------------------- compresión
+    -- ------------------------ Compresión ------------------------
     -- Activa por omisión. Se puede apagar para comparar el contenido de las páginas.
     PROCEDURE set_compression(p_on IN BOOLEAN);
     -- Motivo por el que el último get_pdf dejó páginas sin comprimir (NULL si no hubo).

@@ -59,7 +59,7 @@ class Api:
         self._preview_window: Any = None                  # vista previa en grande (segunda ventana)
         self._preview_mode = "normal"
 
-    # ------------------------------------------------------------ avisos a la página
+    # ------------------------ AVISOS A LA PÁGINA ------------------------
     def _attach(self, window) -> None:
         self._window = window
 
@@ -151,7 +151,7 @@ class Api:
         if self._watcher is not None:
             self._watcher.rebase()
 
-    # ------------------------------------------------------------ cerrar la ventana
+    # ------------------------ CIERRE DE LA VENTANA ------------------------
     def _closing(self) -> bool:
         """Al cerrar con un SQL sin guardar, o con el Word del proyecto abierto y sin guardar, se cancela
         el cierre y la página pregunta qué hacer."""
@@ -190,7 +190,7 @@ class Api:
         threading.Thread(target=self._window.destroy, daemon=True).start()
         return {}
 
-    # ------------------------------------------------------------ biblioteca y proyecto
+    # ------------------------ BIBLIOTECA Y PROYECTO ------------------------
     @_guard
     def library(self) -> dict[str, Any]:
         return self._workbench.library()
@@ -223,7 +223,7 @@ class Api:
         self._validation.request()
         return result
 
-    # ------------------------------------------------------------ administrar
+    # ------------------------ ADMINISTRACIÓN ------------------------
     @_guard
     def page_items(self) -> dict[str, Any]:
         return self._workbench.page_items()
@@ -337,8 +337,7 @@ class Api:
         with self._busy:
             return {"text": self._workbench.process_text()}
 
-    # ------------------------------------------------------------ SQL
-    # ------------------------------------------------------------ Word
+    # ------------------------ SQL Y WORD ------------------------
     @_guard
     def word_go(self, origin: dict[str, Any]) -> dict[str, Any]:
         return self._workbench.word_go(origin)
@@ -423,7 +422,7 @@ class Api:
     def word_block(self, query: str, group: str = "", totals: bool = False) -> dict[str, Any]:
         return self._workbench.word_insert_block(query, group, totals)
 
-    # ------------------------------------------------------------ vista previa
+    # ------------------------ VISTA PREVIA ------------------------
     @_guard
     def preview(self, mode: str = "normal") -> dict[str, Any]:
         return self._workbench.preview(mode)
@@ -487,7 +486,7 @@ class Api:
             self._validation.request()
         return saved
 
-    # ------------------------------------------------------------ versiones
+    # ------------------------ VERSIONES ------------------------
     @_guard
     def versions(self) -> dict[str, Any]:
         return self._workbench.versions()
@@ -533,7 +532,7 @@ class Api:
         self._validation.request()
         return restored
 
-    # ------------------------------------------------------------ crear proyectos
+    # ------------------------ CREACIÓN DE PROYECTOS ------------------------
     def _pick(self, types: tuple[str, ...], directory: str | None) -> str | None:
         import webview
 
@@ -573,14 +572,17 @@ class Api:
     def new_from_docx(self, path: str, page: str = "", replace: bool = False,
                       description: str | None = None, reports: str | None = None) -> dict[str, Any]:
         self._unwatch()                                     # la carpeta puede cambiar de nombre
-        with self._busy:
-            created = self._workbench.new_from_docx(path, page, replace=replace, description=description,
-                                                    reports=reports or None)
-        if created.get("created") or self._workbench.current is not None:
-            self._watch()
+        try:
+            with self._busy:
+                created = self._workbench.new_from_docx(path, page, replace=replace, description=description,
+                                                        reports=reports or None)
+        finally:
+            # Si la importación falla, el proyecto anterior sigue necesitando vigilancia.
+            if self._workbench.current is not None:
+                self._watch()
         return created
 
-    # ------------------------------------------------------------ Windows
+    # ------------------------ WINDOWS ------------------------
     @_guard
     def open_word(self) -> dict[str, Any]:
         self._workbench.open_word()

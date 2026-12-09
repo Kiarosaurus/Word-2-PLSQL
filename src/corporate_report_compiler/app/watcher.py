@@ -7,11 +7,13 @@ puede leer. Nada de esto conoce el compilador: recibe qué vigilar y a quién av
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 import threading
 from typing import Callable
 
 Signature = tuple[int, int] | None          # (mtime_ns, tamaño); None si no existe o no se puede leer
+log = logging.getLogger(__name__)
 
 
 def signature(path: Path) -> Signature:
@@ -92,7 +94,7 @@ class FileWatcher:
             try:
                 self.check()
             except Exception:  # pragma: no cover - la vigilancia nunca debe detener la ventana
-                pass
+                log.exception("Falló la vigilancia de archivos")
 
     def stop(self) -> None:
         self._stop.set()

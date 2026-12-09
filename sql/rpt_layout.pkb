@@ -1,4 +1,6 @@
 CREATE OR REPLACE PACKAGE BODY rpt_layout AS
+    -- El estado de este package se comparte durante un render. Las rutinas privadas de
+    -- consultas, fórmulas y dibujo conservan aquí la fila actual y el diseño cargado.
 
     c_nls      CONSTANT VARCHAR2(40) := 'NLS_NUMERIC_CHARACTERS=''.,''';
     c_pt_to_mm CONSTANT NUMBER := 25.4 / 72;
@@ -217,7 +219,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     g_record     BOOLEAN := FALSE;
     g_replay     BOOLEAN := FALSE;
 
-    -- ------------------------------------------------------------ binds
+    -- ------------------------ Binds tipados y ejecución de consultas ------------------------
     FUNCTION bind_text(p_name IN VARCHAR2, p_value IN VARCHAR2) RETURN t_bind IS
         l t_bind;
     BEGIN
@@ -239,7 +241,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         RETURN l;
     END bind_date;
 
-    -- ------------------------------------------------------------ valores
+    -- ------------------------ Valores de filas y parámetros ------------------------
     FUNCTION fmt(p_value IN t_value, p_mask IN VARCHAR2) RETURN VARCHAR2 IS
     BEGIN
         IF p_value.kind = 'N' THEN
@@ -312,13 +314,26 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                 END LOOP;
             END IF;
             IF NOT l_found THEN
-                DBMS_SQL.CLOSE_CURSOR(l_cursor);
                 RAISE_APPLICATION_ERROR(-20731, 'RPT_LAYOUT: falta el parámetro ' || l_names.get_string(i)
                     || ' de la consulta ' || p_name || '.');
             END IF;
         END LOOP;
         l_ignore := DBMS_SQL.EXECUTE(l_cursor);
         RETURN l_cursor;
+    EXCEPTION
+        WHEN OTHERS THEN
+            -- Hasta RETURN, el cursor pertenece a esta función. El llamador solo puede
+            -- cerrarlo si recibió su identificador; conservar el error de PARSE o BIND.
+            IF l_cursor IS NOT NULL THEN
+                BEGIN
+                    IF DBMS_SQL.IS_OPEN(l_cursor) THEN
+                        DBMS_SQL.CLOSE_CURSOR(l_cursor);
+                    END IF;
+                EXCEPTION
+                    WHEN OTHERS THEN NULL; -- la limpieza no sustituye el error original
+                END;
+            END IF;
+            RAISE;
     END open_query;
 
     -- Describe y define las columnas. Si la consulta trae "columns" (nombres del Modelo
@@ -354,8 +369,8 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     END define_columns;
 
     -- Lee la fila actual en p_target con claves p_prefix || COLUMNA.
-    -- Como Reports: un valor NULL con «Valor si es nulo» se reemplaza por ese valor
-    -- (en el tipo del dato: «0.00» en una columna numérica es el número 0).
+    -- Como Reports: un valor NULL con "Valor si es nulo" se reemplaza por ese valor
+    -- (en el tipo del dato: "0.00" en una columna numérica es el número 0).
     FUNCTION null_default(p_name IN VARCHAR2, p_value IN t_value) RETURN t_value IS
         l t_value := p_value;
         l_text VARCHAR2(4000);
@@ -409,7 +424,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         DBMS_APPLICATION_INFO.SET_CLIENT_INFO(SUBSTR('RPT_LAYOUT ' || p_text, 1, 64));
     END progress;
 
-    -- ------------------------------------------------------------ modelo de Oracle Reports
+    -- ------------------------ Modelo y fórmulas de Oracle Reports ------------------------
 
     FUNCTION has_key(p_object IN JSON_OBJECT_T, p_key IN VARCHAR2) RETURN BOOLEAN IS
     BEGIN
@@ -1550,7 +1565,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         RETURN FALSE;
     END para_shown;
 
-    -- ------------------------------------------------------------ carga del diseño
+    -- ------------------------ Carga del diseño JSON ------------------------
     -- El layout JSON se convierte una vez por render en los registros g_runs .. g_blists.
     -- Cada campo se lee con el mismo método JSON que antes se usaba al medir o dibujar
     -- (get_number, get_string o has): los valores, NULL incluido, son los mismos y el PDF
@@ -1883,7 +1898,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         g_replay := FALSE;
     END clear_layout;
 
-    -- ------------------------------------------------------------ medidas y dibujo
+    -- ------------------------ Medidas y dibujo ------------------------
     FUNCTION line_height(p_line IN PLS_INTEGER, p_empty_size IN NUMBER) RETURN NUMBER IS
         l_max NUMBER := 0;
     BEGIN
@@ -2310,7 +2325,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             RAISE;
     END table_row;
 
-    -- ------------------------------------------------------------ flujo del cuerpo
+    -- ------------------------ Flujo, grupos y paginación ------------------------
     -- Una columna puede paginar sobre hojas que otra columna ya creó.
     -- Nunca anexar una hoja nueva si la siguiente ya existe.
     PROCEDURE next_flow_page IS
@@ -3451,7 +3466,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         RETURN l_total;
     END blocks_height;
 
-    -- ------------------------------------------------------------ entrada
+    -- ------------------------ Ejecución de RENDER ------------------------
     FUNCTION render(
         p_layout  IN CLOB,
         p_queries IN CLOB,

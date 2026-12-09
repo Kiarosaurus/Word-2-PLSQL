@@ -26,6 +26,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import tempfile
 from typing import Any
 
 from .diagnostics import Diagnostics
@@ -52,6 +53,49 @@ def _io_message(exc: BaseException) -> str:
     if isinstance(exc, (OSError, ValueError)):
         return explain_oserror(exc)
     return str(exc)
+
+
+def _snapshot_files(paths: set[Path]) -> tuple[Path, dict[Path, Path | None]]:
+    """Guarda los destinos antes de una actualización de varios archivos."""
+
+    backup = Path(tempfile.mkdtemp(prefix="report-workspace-backup-"))
+    saved: dict[Path, Path | None] = {}
+    try:
+        for index, path in enumerate(sorted(paths)):
+            copy = backup / str(index) if path.exists() else None
+            if copy is not None:
+                shutil.copy2(path, copy)
+            saved[path] = copy
+    except OSError:
+        shutil.rmtree(backup, ignore_errors=True)
+        raise
+    return backup, saved
+
+
+def _restore_files(backup: Path, saved: dict[Path, Path | None]) -> None:
+    """Revierte una actualización fallida; conserva el respaldo si falla la reversión."""
+
+    try:
+        for path, copy in reversed(list(saved.items())):
+            if copy is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(copy, path)
+    except OSError as exc:
+        raise OSError(f"No se pudo restaurar el proyecto; respaldo conservado en {backup}: {exc}") from exc
+    shutil.rmtree(backup, ignore_errors=True)
+
+
+def _reports_code_directory(generated: Path, value: str) -> Path:
+    """Resuelve la carpeta persistida sin permitir escrituras fuera del proyecto."""
+
+    relative = Path(value)
+    root = generated.parent.resolve()
+    directory = (generated / relative).resolve()
+    if relative.is_absolute() or directory == root or root not in directory.parents:
+        raise ValueError("'reports_code' debe quedar dentro de la carpeta del proyecto.")
+    return directory
 
 
 def row_if_parameters(layout: Any) -> set[str]:
@@ -772,8 +816,21 @@ def _import_layout_docx(source: Path, root: Path, *, replace: bool, page: str = 
     written: list[Path] = []
     xml_copy_source = xml_path
     try:
+        code_dir = _reports_code_directory(paths.generated_dir, str(project.get("reports_code") or REPORTS_CODE_DIR))
+    except ValueError as exc:
+        diagnostics.error("IO-010", str(exc), location=str(paths.project))
+        return ImportResult(diagnostics, paths=paths)
+    backup: Path | None = None
+    saved: dict[Path, Path | None] = {}
+    try:
         if existing:
             version = save_version(paths.project_dir, f"antes de volver a cargar el Word {source.name}")
+        targets = {paths.docx, paths.project, *existing}
+        targets.update(paths.generated_dir / f"q_{name.lower()}.sql" for name in files)
+        targets.update(code_dir / f"{name}.sql" for name in code_files)
+        if xml_copy_source is not None:
+            targets.add(paths.generated_dir / f"{paths.docx.stem}.reports.xml")
+        backup, saved = _snapshot_files(targets)
         paths.generated_dir.mkdir(parents=True, exist_ok=True)
         for path in existing:
             if version is not None and xml_copy_source is not None and path.resolve() == xml_copy_source.resolve():
@@ -793,7 +850,7 @@ def _import_layout_docx(source: Path, root: Path, *, replace: bool, page: str = 
             written.append(query_path)
         for name, content in code_files.items():
             # Las correcciones del usuario se conservan al volver a cargar el Word.
-            code_path = paths.generated_dir / REPORTS_CODE_DIR / f"{name}.sql"
+            code_path = code_dir / f"{name}.sql"
             if not code_path.exists():
                 code_path.parent.mkdir(parents=True, exist_ok=True)
                 code_path.write_text(content, encoding="utf-8", newline="\n")
@@ -802,9 +859,17 @@ def _import_layout_docx(source: Path, root: Path, *, replace: bool, page: str = 
                                  encoding="utf-8", newline="\n")
         written.append(paths.project)
     except (OSError, VersionError) as exc:
+        if backup is not None:
+            try:
+                _restore_files(backup, saved)
+            except OSError as restore_exc:
+                exc = restore_exc
         diagnostics.error("IO-010", f"No se pudo preparar la carpeta del proyecto. {_io_message(exc)}",
                           location=str(paths.project_dir))
         return ImportResult(diagnostics, paths=paths, version=version)
+    else:
+        if backup is not None:
+            shutil.rmtree(backup, ignore_errors=True)
     base = None
     if model is not None and base_version(paths.project_dir) is None:
         # Lo que deja la migración de Oracle Reports queda intacto como versión base (una sola vez).
@@ -948,7 +1013,7 @@ def format_import(result: ImportResult, page: str) -> str:
     return "\n".join(lines)
 
 
-# ------------------------------------------------------------------ temporales
+# ------------------------ ARCHIVOS TEMPORALES ------------------------
 STAGING_DIR = re.compile(r"^\..+-[a-z0-9_]{8}$")     # tempfile.mkdtemp(prefix=".<nombre>-") del compilador
 
 
@@ -1035,7 +1100,7 @@ def format_size(size: int) -> str:
     return f"{size} bytes"
 
 
-# ------------------------------------------------------------------ actualizar solo el Word
+# ------------------------ ACTUALIZACIÓN DEL WORD ------------------------
 @dataclass(slots=True)
 class DocxUpdate:
     diagnostics: Diagnostics
@@ -1084,13 +1149,22 @@ def update_docx(project_path: Path, docx_path: Path) -> DocxUpdate:
                           location=str(project), suggestion="Vuelva a cargar el Word: se crea como proyecto layout.")
         return result
     model = None
+    try:
+        code_dir = _reports_code_directory(project.parent, str(raw.get("reports_code") or REPORTS_CODE_DIR))
+    except ValueError as exc:
+        diagnostics.error("IO-011", str(exc), location=str(project))
+        return result
     if raw.get("reports_model"):
         model = load_reports_model(project.parent / str(raw["reports_model"]), diagnostics)
         if model is None:
             return result
-        code_dir = project.parent / str(raw.get("reports_code") or REPORTS_CODE_DIR)
-        for unit in sorted(code_dir.glob("*.sql")) if code_dir.is_dir() else []:
-            model.program_units[unit.stem.lower()] = unit.read_text(encoding="utf-8-sig")
+        try:
+            for unit in sorted(code_dir.glob("*.sql")) if code_dir.is_dir() else []:
+                model.program_units[unit.stem.lower()] = unit.read_text(encoding="utf-8-sig")
+        except OSError as exc:
+            diagnostics.error("IO-011", f"No se pudo leer el código de Reports. {_io_message(exc)}",
+                              location=str(code_dir))
+            return result
     template = read_layout_template(source, diagnostics, model)
     if template is None or diagnostics.has_errors:
         return result                      # el Word nuevo tiene errores: no se toca nada
@@ -1112,7 +1186,7 @@ def update_docx(project_path: Path, docx_path: Path) -> DocxUpdate:
     result.unused_queries = sorted(set(queries) - needed)
     if plan is not None:
         for unit in plan.units:
-            if unit.stub and not (project.parent / REPORTS_CODE_DIR / f"{unit.name}.sql").exists():
+            if unit.stub and not (code_dir / f"{unit.name}.sql").exists():
                 code_files[unit.name] = _reports_code_file(unit, model)
         result.notes += plan.pending
     constants = dict(raw.get("constants") or {})
@@ -1149,9 +1223,16 @@ def update_docx(project_path: Path, docx_path: Path) -> DocxUpdate:
 
     replaces_word = target.exists() and not _same_file(target, source)
     changes_project = bool(files or code_files or result.added_parameters or result.added_constants)
+    backup: Path | None = None
+    saved: dict[Path, Path | None] = {}
+    temporary: Path | None = None
     try:
         if replaces_word or changes_project:
             result.version = save_version(project, f"antes de actualizar el Word con {source.name}")
+        targets = {target, project}
+        targets.update(project.parent / f"q_{name.lower()}.sql" for name in files)
+        targets.update(code_dir / f"{name}.sql" for name in code_files)
+        backup, saved = _snapshot_files(targets)
         if replaces_word:
             temporary = target.with_name(f".{target.name}.nuevo")
             shutil.copyfile(source, temporary)
@@ -1164,15 +1245,32 @@ def update_docx(project_path: Path, docx_path: Path) -> DocxUpdate:
                 path.write_text(content, encoding="utf-8", newline="\n")
             result.added_queries.append(path.name)
         for name, content in code_files.items():
-            path = project.parent / REPORTS_CODE_DIR / f"{name}.sql"
+            path = code_dir / f"{name}.sql"
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8", newline="\n")
             result.code_files.append(path)
         if files or result.added_parameters or result.added_constants or code_files:
             project.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
     except (OSError, VersionError) as exc:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+        if backup is not None:
+            try:
+                _restore_files(backup, saved)
+            except OSError as restore_exc:
+                exc = restore_exc
+        result.added_queries.clear()
+        result.added_parameters.clear()
+        result.added_constants.clear()
+        result.code_files.clear()
         diagnostics.error("IO-010", f"No se pudo actualizar el proyecto. {_io_message(exc)}", location=str(project.parent))
         return result
+    else:
+        if backup is not None:
+            shutil.rmtree(backup, ignore_errors=True)
     result.docx = target
 
     # Tablas de las consultas nuevas: el mismo origen que ya tienen en el resto del proyecto, si es uno solo.
