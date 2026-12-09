@@ -284,7 +284,7 @@ def create_from_rdf(source: Path, projects_dir: Path, *, page: str = "1") -> dic
     if source.suffix.lower() not in {".rdf", ".xml"} or not source.is_file():
         raise ValueError("Seleccione un archivo .rdf existente (o .xml para pruebas de regresión).")
     stem = source.stem.removesuffix(".reports")
-    target = find_folder(projects_dir, stem)        # también «P39 - <nombre> - <descripción>»
+    target = find_folder(projects_dir, stem)        # también «P31 - <nombre> - <descripción>»
     if target.exists():
         raise FileExistsError(f"El proyecto ya existe: {target}")
     diagnostics = Diagnostics(strict=True)

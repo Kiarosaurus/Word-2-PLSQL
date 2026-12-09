@@ -69,7 +69,7 @@ class ProjectRef:
         return self.report.name[:-len(PROJECT_SUFFIX)]
 
     def naming(self) -> dict[str, Any]:
-        """Código, página y descripción según el nombre de la carpeta («P39 - EJ_MATERIALES - …»)."""
+        """Código, página y descripción según el nombre de la carpeta («P31 - EJ_MATERIALES - …»)."""
 
         parsed = parse_folder(self.name, self.code)
         return {"code": self.code, "page": parsed.page if parsed else None,
@@ -661,7 +661,7 @@ class Workbench:
         details = self.open(folder.relative_to(self.root).as_posix())
         return {"renamed": True, "reopen": reopen, "details": details}
 
-    # ------------------------------------------------------------ administrar (lo que antes era de la ventana clásica)
+    # ------------------------------------------------------------ administrar (Page Items, orígenes y objetos locales)
     def page_items(self) -> dict[str, Any]:
         from ..workspace import page_items
 
@@ -842,7 +842,7 @@ class Workbench:
         return {"disposition": value, "version": version.id if version else None}
 
     def apex_guide(self) -> str:
-        """Las instrucciones detalladas para llevar el reporte a APEX (las de la ventana clásica)."""
+        """Las instrucciones detalladas para llevar el reporte a APEX."""
 
         from ..apex_guide import build_apex_guide
 

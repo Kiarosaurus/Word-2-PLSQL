@@ -1801,8 +1801,8 @@ class _Reader:
                               target_query: str) -> list[str] | None:
         """Traduce una ruptura de un grupo padre a las columnas de la consulta detalle.
 
-        Oracle Reports expresa, por ejemplo, la cuenta en Q01 (CTA2, CTA_CON),
-        mientras que la tabla que se imprime recorre Q1 (CTA3, CTA_CON2). Los
+        Oracle Reports expresa, por ejemplo, la cuenta en Q01 (CTA2, COD_NIV),
+        mientras que la tabla que se imprime recorre Q1 (CTA3, COD_NIV2). Los
         Data Links son la correspondencia inequívoca entre ambos niveles.
         """
 

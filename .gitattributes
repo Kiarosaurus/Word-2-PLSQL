@@ -4,3 +4,6 @@
 *.png binary
 *.jpg binary
 *.rdf binary
+
+# Los .bat de Windows necesitan CRLF para que cmd.exe lea bien etiquetas y goto.
+*.bat text eol=crlf

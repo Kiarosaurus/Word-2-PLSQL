@@ -53,6 +53,9 @@ def straight_quotes(text: str) -> str:
 _DATA_STATIC = frozenset({"data-header", "data-group", "data-footer"})
 
 
+# Orden de las categorías al listar los marcadores (comando «marcadores»).
+MARKER_ORDER = ("valor", "total", "fila", "grupo", "página", "sistema", "región", "visibilidad", "columnas")
+
 @dataclass(frozen=True, slots=True)
 class MarkerSpec:
     kind: str

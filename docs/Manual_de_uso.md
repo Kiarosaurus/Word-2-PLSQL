@@ -16,6 +16,8 @@ Convierta un diseño en Word en un reporte PDF que se pueda ejecutar desde Oracl
 9. [Use Versiones y Proyecto](#09--use-versiones-y-proyecto)
 10. [Compile y prepare la instalación](#10--compile-y-prepare-la-instalación)
 11. [Ejecute el reporte en APEX](#11--ejecute-el-reporte-en-apex)
+12. [Instale el compilador en otro equipo](#12--instale-el-compilador-en-otro-equipo)
+13. [Use la línea de comandos (opcional)](#13--use-la-línea-de-comandos-opcional)
 
 <!-- /word:indice -->
 
@@ -200,3 +202,41 @@ Los datos, las fórmulas, las condiciones y los permisos reales se verifican al 
 4. Ejecute la página, pruebe una combinación de filtros que devuelva datos y otra sin filas. Abra el PDF y compruebe los totales, encabezados y firmas. Pruebe además el acceso con un usuario sin permiso.
 
 Si el botón falla, vuelva al asistente y abra **Si algo falla**. Un objeto **INVALID**, un *Page Item* mal nombrado y un Ajax Callback cuyo nombre difiere del JavaScript se corrigen en lugares distintos. La guía del proyecto muestra el nombre y el código esperados.
+
+<!-- word:pagina -->
+## 12 · Instale el compilador en otro equipo
+
+Necesita Windows 10 u 11 con Microsoft Word y Python 3.12 o superior de 64 bits (al instalarlo, marque «Add python.exe to PATH»). Copie la carpeta completa del compilador y abra `Abrir compilador.bat`. La primera vez crea la carpeta `.venv` e instala lo que necesita; las siguientes abre la ventana directamente.
+
+**Sin Internet.** En un equipo con conexión y con la **misma versión de Python**, ejecute `Preparar dependencias.bat`: deja las dependencias en `vendor\wheels` y anota en `vendor\wheels\PYTHON_VERSION.txt` la versión usada. Copie la carpeta completa, con `vendor\wheels`, al equipo sin conexión; `Abrir compilador.bat` instala desde ahí sin usar la red.
+
+**Si la ventana no se abre.** La ventana usa Microsoft Edge WebView2, que viene con Windows actualizado. Si falta, un aviso lo dice; mientras tanto puede usar la línea de comandos (sección 13).
+
+<!-- word:pagina -->
+## 13 · Use la línea de comandos (opcional)
+
+Todo lo de la ventana también se puede hacer desde la terminal, por ejemplo para automatizar. Desde la carpeta del compilador:
+
+```
+.venv\Scripts\python.exe launch_compiler.py validar --project "proyectos\P42 - ventas"
+.venv\Scripts\python.exe launch_compiler.py compilar --help
+```
+
+`--project` acepta la carpeta del proyecto, su `.report.json` o su Word. Cada comando explica sus opciones con `--help`.
+
+| Comando | Para qué |
+|---|---|
+| `validar` | Revisa el Word, el SQL y el proyecto sin escribir nada. `--compatible` acepta aproximaciones como avisos; `--corregir` crea `<plantilla>.revision.docx` con las correcciones inequívocas y la usa como plantilla (antes guarda una versión) |
+| `compilar` | Genera el package y `apex_process.sql`. `--salida CARPETA` los deja en otra carpeta; `--aceptar-sql` compila aunque la revisión del SQL marque columnas que no encuentra |
+| `proyecto crear` | Crea un proyecto desde un Word (`--word`), un `.rdf` (`--reports`) o archivos SQL |
+| `proyecto sincronizar` | Agrega al proyecto lo que pide el Word y falta |
+| `items` | Lista los Page Items; `--pagina 40` cambia la página de todos |
+| `origenes tablas` / `origenes funciones` | Esquema y DB link de cada tabla o función |
+| `versiones` | Lista, guarda, compara o restaura versiones |
+| `revisar-sql` | Revisa el SQL contra las columnas que usa el Word |
+| `vista-previa` | Escribe la vista previa en HTML (`--abrir`) |
+| `marcadores` | Lista los marcadores con su uso |
+| `diagnostico` | Explica un código (`diagnostico LAYOUT-TOKEN-007`) o busca por texto (`--buscar`) |
+| `temporales` | Lista los archivos temporales; `--borrar` los elimina |
+
+Con `--json`, la salida es un único objeto JSON con `ok`, `exit`, `diagnostics` y `data`. El código de salida es 0 si todo salió bien, 1 si hay errores en la plantilla, el proyecto o el SQL, 2 si el comando está mal escrito, 3 si no se pudo leer o escribir un archivo (por ejemplo, el Word abierto) y 4 ante un error interno (repita con `--debug`).

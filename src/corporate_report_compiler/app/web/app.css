@@ -445,7 +445,7 @@ code, .code { font-family: var(--mono); font-size: 12px; }
 .mk-help th, .mk-help td { text-align: left; vertical-align: top; padding: 3px 6px; border-bottom: 1px solid var(--rule); }
 
 /* --------------------------------------------------------------- nombre: página, código y descripción */
-/* La página va en su propia columna (P39, P140) para que los códigos queden alineados en la lista. */
+/* La página va en su propia columna (P31, P140) para que los códigos queden alineados en la lista. */
 .page-tag {
   display: inline-block; min-width: 3.4em; color: var(--muted);
   font: 500 13px/1 var(--display); font-variant-numeric: tabular-nums;

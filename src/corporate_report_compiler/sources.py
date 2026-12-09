@@ -1,8 +1,8 @@
 """Tablas de las consultas y fórmulas de un proyecto (modo layout) y su origen.
 
 El SQL copiado de Oracle Reports nombra las tablas como las veía el usuario
-de Reports (``PGPAGO``). En APEX el parsing schema puede necesitarlas con su
-esquema y su DB link (``BDATOS.PGPAGO@DL_11G``). Este módulo encuentra cada
+de Reports (``PAGOS``). En APEX el parsing schema puede necesitarlas con su
+esquema y su DB link (``ORIGEN.PAGOS@DL_ORIGEN``). Este módulo encuentra cada
 tabla de los FROM/JOIN de:
 
 - ``generado/q_*.sql`` (consultas del reporte), y
@@ -43,7 +43,7 @@ LINK = re.compile(r"^[A-Za-z][A-Za-z0-9_$#.]{0,127}$")
 class TableSpan:
     start: int
     end: int
-    text: str          # tal como está escrito: PGPAGO, bdatos.pgpago@DL_11G...
+    text: str          # tal como está escrito: PAGOS, origen.pagos@DL_ORIGEN...
     table: str         # solo el nombre de la tabla, en mayúsculas
 
 

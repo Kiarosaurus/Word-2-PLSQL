@@ -12,7 +12,6 @@ import json
 import logging
 import os
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 import threading
@@ -594,19 +593,6 @@ class Api:
         self._workbench.open_folder()
         return {}
 
-    @_guard
-    def classic(self) -> dict[str, Any]:
-        """Abre la ventana anterior (Tkinter) para las herramientas que aún no están aquí."""
-
-        source = Path(__file__).resolve().parents[2]
-        executable = Path(sys.executable)
-        windowless = executable.with_name("pythonw.exe")
-        environment = dict(os.environ, PYTHONPATH=str(source) + os.pathsep + os.environ.get("PYTHONPATH", ""))
-        subprocess.Popen([str(windowless if windowless.exists() else executable), "-c",
-                          "from corporate_report_compiler.gui import main; raise SystemExit(main())"],
-                         env=environment, cwd=str(source.parent))
-        return {}
-
 
 def _panel_hwnd() -> int | None:
     """La ventana principal del compilador (de este proceso, con su título)."""
@@ -702,7 +688,7 @@ def main(argv: list[str] | None = None) -> int:
         # Con pythonw no hay consola: sin este aviso la ventana simplemente no aparece.
         log.exception("No se pudo abrir la ventana")
         _show_error(f"No se pudo abrir la ventana ({exc}).\n\n¿Está instalado Microsoft Edge WebView2 Runtime? "
-                    f"Mientras tanto puede usar la ventana clásica.\n\nDetalle en {LOG_PATH}.")
+                    f"Mientras tanto puede usar la línea de comandos (apex-report-compiler).\n\nDetalle en {LOG_PATH}.")
         return 1
     return 0
 

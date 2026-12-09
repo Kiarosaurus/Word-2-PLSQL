@@ -4,8 +4,8 @@ El código es el nombre del reporte (``EJ_MATERIALES``): el del Word (``EJ_MATER
 de ``generado/``, y no cambia. La página (la de los Page Items en APEX) y la descripción solo están en
 el nombre de la carpeta, para reconocer el reporte en la lista; los dos son opcionales::
 
-    P39 - EJ_MATERIALES - CONTROL DE MATERIALES
-    P39 - EJ_MATERIALES
+    P31 - EJ_MATERIALES - CONTROL DE MATERIALES
+    P31 - EJ_MATERIALES
     EJ_MATERIALES - CONTROL DE MATERIALES
     EJ_MATERIALES
 
@@ -33,7 +33,7 @@ class ProjectNameError(ValueError):
 @dataclass(frozen=True, slots=True)
 class FolderName:
     code: str
-    page: str | None = None                  # "39"; None si la carpeta no la dice
+    page: str | None = None                  # "31"; None si la carpeta no la dice
     description: str = ""
 
     @property
@@ -51,7 +51,7 @@ def clean_description(text: str | None) -> str:
 
 
 def page_part(page: str | None) -> str | None:
-    """La página para el nombre ("39"), o None si no es un número de página de APEX."""
+    """La página para el nombre ("31"), o None si no es un número de página de APEX."""
 
     page = str(page or "").strip().upper().removeprefix("P")
     return page if re.fullmatch(r"[1-9][0-9]{0,5}", page) else None

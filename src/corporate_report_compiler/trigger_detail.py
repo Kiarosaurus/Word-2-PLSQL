@@ -273,7 +273,7 @@ def describe_trigger(model: Any, tables: dict[str, dict[str, Any]], *, kind: str
 
 
 def detail_lines(detail: dict[str, Any], indent: str = "  ") -> list[str]:
-    """El detalle en texto, para la terminal y la ventana clásica."""
+    """El detalle en texto, para la terminal."""
 
     lines = [f"{detail['object']} · grupo {detail['group']} · consulta {detail['query']} · "
              f"alcance: {detail['scope_text']}"]

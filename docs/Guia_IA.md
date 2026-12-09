@@ -64,6 +64,58 @@ SELECT m.articulo AS articulo,
  ORDER BY m.categoria, m.articulo
 ```
 
+## Archivos del proyecto
+
+Cada reporte vive en `proyectos\P<página> - <código> - <descripción>\`. Allí están el Word, `rpt_<código>.sql` (el package) y `apex_process.sql` (el código de la página). En `generado\` están el proyecto `<código>.report.json`, un `q_<consulta>.sql` por consulta, lo que escribe la compilación (`layout.json`, `validation.json`) y, en reportes migrados, `codigo_reports\` con las fórmulas de Reports convertidas. `.versiones\` guarda las 3 versiones más recientes del proyecto completo.
+
+El `.report.json` se crea solo al cargar el Word y es JSON estricto: sin comentarios ni coma final. Sus claves:
+
+| Clave | Contenido |
+|---|---|
+| `title` | Título del reporte (`{{REPORT_TITLE}}`), hasta 255 bytes |
+| `file_name` | Nombre del PDF: letras, números, `_` o `-` |
+| `queries` | Cada consulta y su archivo: `{"MATERIALES": "q_materiales.sql"}` |
+| `parameters` | Un filtro por cada `:BIND` que no es columna de otra consulta: `name`, `item` (Page Item `P<página>_NOMBRE`), `type` (`VARCHAR2`, `NUMBER` o `DATE`), `required`, `format_mask` (obligatoria en `DATE`) y `default` |
+| `constants` | Textos fijos de `{{FIELD:NOMBRE}}` que no son parámetro ni columna: `{"SISTEMA": "Inventario"}`. No declare `APP_USER` ni `GENERATED_AT` |
+| `disposition` | Cómo entrega APEX el PDF: `attachment` (descarga), `inline` (misma pestaña) o `viewer` (pestaña nueva con `RPT_VISOR`) |
+| `local_objects` | Tablas o funciones que están en el esquema de APEX a propósito: no se les exige el DB link del resto |
+| `explicit` | Con `true`, una fila de tabla que el compilador tendría que deducir sin marca es un error en vez de un aviso |
+
+No hay límite de filas: el volumen se controla con los filtros. Pruebe el reporte con los filtros vacíos antes de publicarlo. Un LOV no se lee de la página: la consulta debe devolver el texto que se imprime (`s.descripcion AS sede`), y el ID solo sirve para filtrar.
+
+## Migración desde Oracle Reports
+
+Con el `.rdf` (o su `.xml`), el compilador lee el Modelo de Datos: consultas, grupos, fórmulas, resúmenes, parámetros y máscaras. Se usa al crear el proyecto (**Nuevo desde Oracle Reports…**, o **Nuevo desde Word…** con el `.rdf` en «Reporte original»).
+
+- `{{AUTO:F_CAMPO}}` usa el nombre del campo del Paper Layout (o su origen) y el compilador elige el marcador según el modelo y la posición: fuera del detalle, `FIELD`; en la fila que se repite, `COLUMN`; bajo el detalle, un resumen pasa a `SUM`. Si hay más de una lectura posible, avisa con `LAYOUT-TOKEN-010` y no adivina: escriba el marcador explícito, que siempre tiene prioridad.
+- Las fórmulas PL/SQL se convierten y quedan en `generado\codigo_reports\`. Lo que no se pudo convertir solo (por ejemplo, llamadas `SRW` que no tienen equivalente) aparece en **Problemas** (`LAYOUT-REPORTS-…`) con el archivo que hay que revisar.
+- Los filtros de grupo simples (`TRUNC(:FORMULA) > 0`) y los marcos condicionados a un total de grupo (`:CS_TOTAL > 0`) se trasladan al PDF. La vista previa no los aplica, porque no ejecuta fórmulas: compruébelos en APEX.
+- Los disparadores de campos y textos del RDF se comparan con el Word; la tarjeta de **Problemas** muestra el código original, lo que el compilador aplica y las opciones.
+- Un `initialValue` literal del `.rdf` vuelve opcional el argumento del package; `apex_process.sql` marca esa línea con `-- comentable. Valor default: …`.
+- Los nombres con tildes o eñes (`DEMOSTRACIÓN`) pasan a nombres internos sin ellas (`DEMOSTRACION`). En el Word sirven las dos formas.
+- **DB links.** Si una tabla o función del reporte usa un DB link, todas las demás externas deben usarlo también (`LAYOUT-DBLINK-…`), salvo las declaradas en `local_objects`. En **Proyecto → Tablas y funciones** se asignan o quitan esquema y DB link a las marcadas o a todas, y **Restaurar desde el RDF** devuelve una función a como estaba en el original. Quitar el DB link conserva el prefijo: `PAQUETE.FUNCION@DL` pasa a `PAQUETE.FUNCION`.
+
+## Casos especiales
+
+**Tablas lado a lado.** En párrafos propios, fuera de tablas: `{{COLUMNS:80,80|6}}` abre dos columnas de 80 mm separadas por 6 mm; `{{TABLE:A|1}}` dice que la siguiente tabla se llama A y va en la columna 1; `{{TABLE:C|2}}{{AFTER:A}}` pone C en la columna 2 y la hace esperar además al final de A (solo una tabla ya declarada de una columna vecina); `{{COLUMNS_END}}` cierra el grupo y lo que sigue espera a todas sus tablas. Las medidas van en milímetros, deben caber entre los márgenes y cada tabla debe caber en su columna: el motor no la achica. También sirven las columnas nativas de Word con saltos de columna. No use tablas flotantes ni anidadas.
+
+**Imágenes.** Logos, firmas, sellos y fondos se guardan en APEX, en **Shared Components → Static Application Files**. En el Word se inserta cualquier imagen del tamaño deseado y en su texto alternativo se escribe `static:` y el nombre exacto del archivo (`static:SELLO CARTA.jpg`). «En línea con el texto» ocupa su lugar en la celda; «Delante del texto» flota con su tamaño exacto; «Detrás del texto» queda de fondo. La imagen obedece las mismas marcas que el párrafo donde está (encabezado, `REPORT_BOTTOM`, `KEEP`, `GROUP_BOTTOM`, filas condicionales). Solo JPEG. Para cambiar un logo basta con reemplazar el archivo en APEX, sin recompilar. **Estado:** RPT_PDF ya dibuja imágenes, pero falta la versión de RPT_LAYOUT que las coloca; hasta instalarla, no publique reportes con imágenes.
+
+**Bordes.** Se conservan tipo, grosor y color de cada lado de cada celda (Diseño de tabla → Bordes y sombreado): continuo, puntos, guiones, punto y raya, doble y triple. Los estilos decorativos (ondas, relieves) se aproximan a continuo con `LAYOUT-BORDER-001`, y un color inválido pasa a negro con `LAYOUT-BORDER-002`. Para dobles y triples use al menos 1,5 y 2,5 pt. La vista previa aproxima algunos patrones: revíselos en el PDF de Oracle.
+
+## Diagnósticos
+
+Cada mensaje tiene un código `FAMILIA-NNN`. Los **errores** detienen la compilación; los **avisos** (por ejemplo `LAYOUT-INFER-…`, una fila que el compilador interpretó sin marca) no. La tarjeta de **Problemas** dice qué pasa, dónde y qué hacer; si la corrección es inequívoca, la propone. En la terminal, `diagnostico CODIGO` explica un código y `diagnostico --buscar "db link"` busca por texto.
+
+| Familia | Tema | Dónde se explica |
+|---|---|---|
+| `LAYOUT-TOKEN`, `LAYOUT-TABLE`, `LAYOUT-INFER`, `LAYOUT-KEEP`, `LAYOUT-SHOWIF`, `LAYOUT-ROW-IF`, `LAYOUT-STYLE`, `LAYOUT-STRUCT`, `DOCX-…`, `OOXML`, `ZIP` | Marcadores, tablas, formato y estructura del Word | Contrato práctico de la plantilla Word |
+| `LAYOUT-SIDE`, `LAYOUT-IMAGE`, `LAYOUT-BORDER` | Tablas laterales, imágenes y bordes | Casos especiales |
+| `SQL`, `SQL-REV` | Consultas y su revisión | SQL que acompaña al Word |
+| `PROJECT`, `LAYOUT-PROJECT` | El `.report.json` | Archivos del proyecto |
+| `REPORTS`, `LAYOUT-REPORTS`, `LAYOUT-DBLINK` | Modelo de Oracle Reports y DB links | Migración desde Oracle Reports |
+| `FILE`, `IO`, `GUIDE` | Archivos abiertos, permisos y carga del Word | Manual de uso, sección 04 |
+
 ## Dónde actuar en el programa
 
 - **Problemas** reúne diagnósticos del Word y observaciones de SQL. Usa **Ir al lugar en Word** cuando la tarjeta tenga origen. Revisa una propuesta antes de aplicarla.

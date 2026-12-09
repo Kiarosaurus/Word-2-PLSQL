@@ -392,7 +392,7 @@ class WorkspacePaths:
 
     @classmethod
     def for_name(cls, root: Path, name: str) -> "WorkspacePaths":
-        project_dir = find_folder(root, name)          # «P39 - <nombre> - <descripción>» si ya existe así
+        project_dir = find_folder(root, name)          # «P31 - <nombre> - <descripción>» si ya existe así
         generated = project_dir / GENERATED_DIRNAME
         return cls(
             project_dir=project_dir,
@@ -550,8 +550,8 @@ def _reports_query_file(name: str, model, plan, template=None) -> str:
     group_keys = next((block["gf"]["g"] for block in (template.layout.get("body", []) if template else [])
                        if block.get("k") == "D" and block.get("q") == name and "gf" in block), None)
     if group_keys:
-        # Las claves son nombres de columna de Reports (CTA_CON23), que pueden no existir en el
-        # SQL (alias cta_con2): Reports nombra las columnas por posición. Se ordena por posición.
+        # Las claves son nombres de columna de Reports (COD_NIV23), que pueden no existir en el
+        # SQL (alias cod_niv2): Reports nombra las columnas por posición. Se ordena por posición.
         columns = [str(column or "").upper() for column in query.get("columns", [])]
         positions = [(columns.index(key) + 1, False) for key in group_keys if key in columns]
         if len(positions) == len(group_keys):

@@ -12,7 +12,6 @@ sql\
     rpt_visor.sql                      RPT_VISOR: ver el PDF en una pestaña (disposition viewer)
     rpt_pdf.pks / rpt_pdf.pkb          RPT_PDF: dibuja el PDF
     rpt_layout.pks / rpt_layout.pkb    RPT_LAYOUT: interpreta el layout del Word
-    verificacion\                      scripts de prueba después de instalar
 ```
 
 Lo que pertenece a **un solo reporte** vive en su carpeta `proyectos\<nombre>\`:
@@ -70,67 +69,16 @@ Desde SQL Workshop > SQL Scripts, suba y ejecute en este orden: `rpt_zlib.sql`, 
 
 `rpt_visor.sql` solo hace falta si algún reporte usa `"disposition": "viewer"`. Crea la tabla `RPT_VISOR_PDF`, el paquete `RPT_VISOR`, el módulo ORDS `rpt_visor` y el job `RPT_VISOR_PURGA`, que corre cada 10 minutos. Requiere ORDS habilitado en el esquema y se ejecuta una sola vez, después de los paquetes. Los PDF se ven durante 10 minutos como máximo y se borran al cerrar su pestaña.
 
-Después, por cada reporte, ejecute su `proyectos\<nombre>\rpt_<nombre>.sql` y pegue su `apex_process.sql` en la página (Manual de uso, sección 13.3).
+Después, por cada reporte, ejecute su `proyectos\<nombre>\rpt_<nombre>.sql` y pegue su `apex_process.sql` en la página (Manual de uso, sección 11).
 
-### Actualización para columnas laterales
+## Actualizar los motores
 
-Las etiquetas COLUMNS, TABLE, AFTER y COLUMNS_END requieren RPT_LAYOUT actualizado. La entrega actual amplía también RPT_PDF para estilos de borde: ejecute el instalador del modo layout o actualice `rpt_pdf.pks`, `rpt_pdf.pkb` y `rpt_layout.pkb`, en ese orden. Compruebe que los paquetes estén VALID y sin entradas en USER_ERRORS. Después recompile e instale cada reporte cuyo Word use esas etiquetas. Un body antiguo apilaría las tablas e ignoraría la disposición lateral.
+Cuando llegue una versión nueva de los motores, ejecute de nuevo `install.sql` (o, desde SQL Scripts, los archivos en el orden de arriba) y compruebe que RPT_PDF y RPT_LAYOUT queden `VALID`. Los reportes ya instalados no necesitan reinstalarse, salvo que la entrega lo indique; si cambió el compilador, recompile cada reporte y ejecute su `rpt_<nombre>.sql` nuevo.
 
-El motor calcula cada final como página y altura, conserva las posiciones horizontales y reutiliza las páginas ya creadas al continuar otra columna. C con AFTER:A espera tanto a A como a su predecesora en su propia columna; el contenido posterior al grupo espera a todas las tablas. Las plantillas sin etiquetas laterales conservan su flujo. Consulte el Manual de uso, sección 13.6, para sintaxis y restricciones.
+Mientras se genera un PDF, `CLIENT_INFO` de `V$SESSION` muestra `RPT_LAYOUT`, la fase y la fórmula que se está calculando. Para seguir un reporte lento desde otra sesión (requiere acceso a `V$SESSION`):
 
-El lector también puede tomar anchos y separaciones de las columnas nativas de Word, con saltos de columna explícitos, secciones continuas y TABLE/AFTER. Se traducen al mismo JSON lateral, sin otra modificación de RPT_PDF ni de RPT_LAYOUT. El número de columna de TABLE puede omitirse en esas secciones; si se indica, debe coincidir con los saltos. La sección 13.7 del Manual describe los pasos y las validaciones. El PDF se pagina con los datos reales, independientemente del desbordamiento automático de Word.
-
-Los párrafos vacíos conservan altura de línea y espaciado en su columna, incluidos los espacios al final de ella. En columnas nativas se usa la columna de Word; con COLUMNS se usa la última columna indicada por TABLE, o la primera al inicio. Para separar una tabla de otra columna, coloque el párrafo vacío después de su etiqueta TABLE. TABLE, AFTER y los saltos estructurales de columna/sección no ocupan altura. El espacio anterior se aplica después de esperar las dependencias AFTER. Esta corrección requiere recompilar e instalar el reporte para incluir los valores `side.before` y `side.tail`, además de actualizar `rpt_layout.pkb`; el proceso APEX conserva su firma.
-
-Para la aceptación del PDF real, instale los paquetes en un esquema de pruebas y ejecute `python -m pytest tests/test_side_layout_oracle.py -q` con oracledb y las variables de entorno PRINT_ORACLE_DSN, PRINT_ORACLE_USER y PRINT_ORACLE_PASSWORD. Las pruebas solo ejecutan consultas a DUAL y llaman a RPT_LAYOUT; no instalan objetos. Sin conexión configurada se omiten. Verifique también la distribución y los saltos con datos representativos desde APEX.
-
-### Imágenes de Static Application Files
-
-RPT_PDF dibuja imágenes JPEG. RPT_LAYOUT las tomará de Static Application Files de la aplicación de la sesión APEX (Manual de uso, sección 13.9):
-
-| Llamada | Qué hace |
-|---|---|
-| `rpt_pdf.add_image(p_data)` | Registra un JPEG después de `new_document` y devuelve su número (1, 2...). Lee del archivo el tamaño en píxeles y el espacio de color, sin decodificarlo |
-| `rpt_pdf.image_width_px(n)`, `rpt_pdf.image_height_px(n)` | Tamaño en píxeles, para respetar las proporciones |
-| `rpt_pdf.image(n, x, y, ancho, alto, modo)` | Dibuja la imagen en el rectángulo (mm, esquina superior izquierda) |
-
-Modos de `image`:
-
-- `N`: normal, en el orden de dibujo.
-- `M`: modo Multiplicar (`/BM /Multiply`, PDF 1.4). El blanco del archivo no tapa lo de abajo; es el modo de las imágenes «Delante del texto».
-- `B`: capa de fondo de la hoja. Se escribe antes que el resto del contenido, así queda debajo aunque se dibuje al final, como el encabezado de Word; es el modo de las imágenes «Detrás del texto».
-
-Cada archivo es un objeto `/XObject /Image /DCTDecode` que se escribe una vez en el PDF y que todas las hojas reutilizan. Los objetos de imagen van después de las hojas, y los recursos `/XObject` y `/ExtGState` solo se agregan si el documento tiene imágenes. Un PDF sin imágenes sale idéntico byte a byte al de la versión anterior.
-
-Se admiten JPEG de base, extendidos y progresivos, de 8 bits, en grises, RGB o CMYK; el CMYK de Adobe se invierte con `/Decode`. Errores:
-
-- `-20710`: el archivo no es un JPEG admitido (PNG u otro formato, compresión sin pérdida o aritmética, otra profundidad de color, archivo dañado, o rotación EXIF, que el PDF no aplica).
-- `-20711`: número de imagen o modo inexistente.
-- `-20712`: más de 500 archivos distintos en un documento.
-
-Para actualizar, ejecute `rpt_pdf.pks` y `rpt_pdf.pkb`, y después `ALTER PACKAGE rpt_layout COMPILE;`. Compruebe que no queden objetos inválidos. No hace falta recompilar ni reinstalar los reportes. La verificación está en `verificacion/probar_imagenes.sql`:
-
-1. Los mismos 7 reportes antes y después de instalar deben salir idénticos.
-2. Lectura de JPEG de prueba incluidos en el script.
-3. Lectura de los JPEG reales de la aplicación.
-4. Un PDF de prueba con logo, sellos (modos `M` y `N`) y fondo (modo `B`), que se abre en el navegador con RPT_VISOR.
-
-### Estilos de borde
-
-RPT_PDF.LINE recibe p_style opcional, con valor predeterminado single. Admite dotted, dashed, dashSmallGap, dotDash, dotDotDash, double y triple; thick utiliza el grosor indicado. Cada trazo conserva y restaura el estado gráfico PDF para no trasladar los puntos o guiones a las líneas posteriores. Double y triple dibujan trazos paralelos horizontales o verticales dentro del grosor total solicitado.
-
-RPT_LAYOUT admite bordes JSON de dos elementos, `[grosor_pt,color_RGB]`, y de tres, `[grosor_pt,color_RGB,estilo]`. Las llamadas antiguas a LINE y los bordes continuos de proyectos anteriores siguen siendo válidos. Para activar la ampliación se debe instalar también la nueva especificación de RPT_PDF; no basta con cambiar solo el body de RPT_LAYOUT. El Manual, sección 13.8, describe los estilos y las aproximaciones de la vista previa.
-
-Con la misma conexión Oracle de pruebas ejecute `python -m pytest tests/test_border_styles_oracle.py -q`. Estas pruebas verifican patrones PDF, puntos redondos, líneas dobles/triples en ambas orientaciones y que un patrón no contamine una línea continua posterior. No instalan objetos. Sin conexión se omiten.
-
-### Fórmulas de fila en FIELD y LABEL_IF
-
-RPT_LAYOUT carga primero la consulta de una fórmula de fila usada con FIELD o LABEL_IF y la calcula con sus columnas; después restaura el contexto anterior. Así evita descripciones vacías entre la medición y el dibujo o valores tomados de otro detalle. Actualice `rpt_layout.pkb`; no requiere modificar el proceso APEX. La regresión `tests/test_scalar_formulas_oracle.py` usa datos ficticios y crea/elimina un paquete temporal en el esquema de pruebas (requiere CREATE PROCEDURE).
-
-Las fórmulas de detalle que utilizan resúmenes acumulativos leen el acumulado hasta su fila, antes de medir o dibujar esa fila. El motor prepara el contexto, actualiza los acumulados y después calcula las fórmulas, conservando los resultados para evitar evaluaciones duplicadas. Si el filtro del grupo rechaza la fila, restaura los acumulados anteriores. La corrección es general, requiere actualizar solo `rpt_layout.pkb` y conserva los reinicios por grupo y por fila. La regresión Oracle del mismo archivo cubre datos ficticios con importes calculados por fórmula, reinicios de grupo, filas rechazadas y procesamiento directo o con filas almacenadas antes del dibujo.
-
-### Fórmulas de grupos y seguimiento de ejecución
-
-El compilador conserva las claves de los grupos anteriores al detalle en `formulas.<nombre>.g`, incluidas las de sus grupos padre. RPT_LAYOUT reutiliza el valor de cada fórmula y los marcadores que asignó mientras esas claves no cambien; las fórmulas de detalle siguen calculándose por fila. La caché se reinicia en cada generación y su contexto se restaura al terminar los recorridos auxiliares de totales. Esto evita repetir consultas de saldos y firmas mensuales por cada movimiento. Para activarlo, actualice `rpt_layout.pkb`, recompile el reporte con el compilador actual e instale su `rpt_*.sql`; no cambia la especificación `.pks` ni la firma del proceso APEX.
-
-Durante la generación, CLIENT_INFO de V$SESSION muestra `RPT_LAYOUT`, la fase y, al ejecutar fórmulas, su nombre y un contador de evaluaciones. Consulte desde otra sesión (requiere acceso a V$SESSION): `select sid, client_info, event, state, sql_id from v$session where client_info like 'RPT_LAYOUT %' and status='ACTIVE'`. Compare los tiempos con los mismos filtros y verifique el PDF; reducir consultas repetidas no elimina el coste de las fórmulas de detalle ni de la consulta principal. Las pruebas Oracle con datos ficticios comprueban el número de evaluaciones, claves nulas, cambios de grupo padre y marcadores de posición; requieren la conexión de pruebas documentada arriba.
+```
+select sid, client_info, event, state, sql_id
+  from v$session
+ where client_info like 'RPT_LAYOUT %' and status = 'ACTIVE';
+```

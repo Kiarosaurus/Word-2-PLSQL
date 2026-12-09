@@ -167,7 +167,7 @@ function renderLibrary() {
   }
 }
 
-// «P39 EJ_MATERIALES Control de…»: la página en su columna, el código y la descripción tal como en la carpeta.
+// «P31 EJ_MATERIALES Control de…»: la página en su columna, el código y la descripción tal como en la carpeta.
 function projectTitle(item) {
   if (!item.standard) return [el("span", { class: "page-tag" }), el("span", { class: "report-code" }, item.name)];
   return [el("span", { class: "page-tag" }, item.page ? `P${item.page}` : ""),
@@ -1706,7 +1706,7 @@ function descriptionInput(value) {
 function descriptionFields(value) {
   return [el("label", { for: "description" }, "Descripción (opcional)"), descriptionInput(value),
     el("p", { class: "hint" }, "Va en el nombre de la carpeta, después de la página y el código: " +
-      "«P39 - EJ_MATERIALES - Control de materiales». Sin descripción queda «P39 - EJ_MATERIALES».")];
+      "«P31 - EJ_MATERIALES - Control de materiales». Sin descripción queda «P31 - EJ_MATERIALES».")];
 }
 
 // Reporte original opcional: con él, los marcadores se resuelven con el Modelo de Datos de Reports
@@ -1958,7 +1958,7 @@ async function afterCreation(created, extra) {
     buttons: [{ label: "Aceptar", value: true, primary: true }] });
 }
 
-// ------------------------------------------------------------------ administrar (antes, solo en la ventana clásica)
+// ------------------------------------------------------------------ administrar (Page Items, orígenes y objetos locales)
 // Page Items, esquema y DB link de tablas y funciones, objetos locales e instrucciones para APEX.
 async function loadAdmin() {
   if (!state.project) return;
@@ -2024,8 +2024,8 @@ async function changeItems(page, renames) {
 }
 
 function sourcesSection(data) {
-  const schema = el("input", { type: "text", value: data.schema || "", placeholder: "BDATOS", autocomplete: "off" });
-  const link = el("input", { type: "text", value: data.link || "", placeholder: "DL_11G", autocomplete: "off" });
+  const schema = el("input", { type: "text", value: data.schema || "", placeholder: "ORIGEN", autocomplete: "off" });
+  const link = el("input", { type: "text", value: data.link || "", placeholder: "DL_ORIGEN", autocomplete: "off" });
   const prefix = el("select", {}, el("option", { value: "auto" }, "automático"),
     el("option", { value: "schema" }, "esquema"), el("option", { value: "package" }, "paquete"));
   const list = (kind, entries) => el("div", { class: "src-list" }, entries.length
@@ -2104,7 +2104,7 @@ async function setSources(kind, action, schema, link, prefix, chosen = null) {
 }
 
 function localSection(local) {
-  const input = el("input", { type: "text", placeholder: "SACA_NOMBRE", autocomplete: "off", spellcheck: "false" });
+  const input = el("input", { type: "text", placeholder: "OBTENER_NOMBRE", autocomplete: "off", spellcheck: "false" });
   return el("section", { class: "card admin" },
     el("h2", {}, "Objetos locales"),
     el("p", { class: "lead" }, "Tablas o funciones que están en el esquema de APEX a propósito."),
@@ -2362,8 +2362,6 @@ function bind() {
   $("new-docx").addEventListener("click", () => run(newFromDocx));
   $("new-help").addEventListener("click", () => run(() => showWordHelp()));
   $("new-rdf").addEventListener("click", () => run(newFromRdf));
-  $("classic").addEventListener("click", () => run(() => call("classic")));
-  $("classic-2").addEventListener("click", () => run(() => call("classic")));
   $("back").addEventListener("click", () => run(showLibrary));
   $("open-word").addEventListener("click", () => run(async () => {
     await call("open_word");
