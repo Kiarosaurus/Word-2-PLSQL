@@ -534,26 +534,32 @@ class Api:
         return restored
 
     # ------------------------------------------------------------ crear proyectos
-    def _pick(self, types: tuple[str, ...]) -> str | None:
+    def _pick(self, types: tuple[str, ...], directory: str | None) -> str | None:
         import webview
 
-        chosen = self._window.create_file_dialog(webview.FileDialog.OPEN, directory=str(self._workbench.root),
+        initial = directory if directory and os.path.isdir(directory) else str(self._workbench.root)
+        chosen = self._window.create_file_dialog(webview.FileDialog.OPEN, directory=initial,
                                                  file_types=types)
         return str(chosen[0]) if chosen else None
 
     @_guard
-    def pick_docx(self) -> dict[str, Any]:
-        path = self._pick(("Documento de Word (*.docx)", "Todos los archivos (*.*)"))
+    def pick_docx(self, directory: str | None = None) -> dict[str, Any]:
+        path = self._pick(("Documento de Word (*.docx)", "Todos los archivos (*.*)"), directory)
         if path is None:
             return {"path": None}
-        return {"path": path, "name": Path(path).name, "page": self._workbench.suggested_page(path),
+        source = Path(path)
+        return {"path": path, "name": source.name, "directory": str(source.parent),
+                "page": self._workbench.suggested_page(path),
                 "description": self._workbench.suggested_description(path),
                 "replaces": self._workbench.replaced_by(path)}
 
     @_guard
-    def pick_rdf(self) -> dict[str, Any]:
-        path = self._pick(("Oracle Reports (*.rdf;*.RDF;*.xml)", "Todos los archivos (*.*)"))
-        return {"path": path, "name": Path(path).name if path else None}
+    def pick_rdf(self, directory: str | None = None) -> dict[str, Any]:
+        path = self._pick(("Oracle Reports (*.rdf;*.RDF;*.xml)", "Todos los archivos (*.*)"), directory)
+        if path is None:
+            return {"path": None, "name": None}
+        source = Path(path)
+        return {"path": path, "name": source.name, "directory": str(source.parent)}
 
     @_guard
     def target_word_state(self, path: str) -> dict[str, Any]:
@@ -571,14 +577,6 @@ class Api:
             created = self._workbench.new_from_docx(path, page, replace=replace, description=description,
                                                     reports=reports or None)
         if created.get("created") or self._workbench.current is not None:
-            self._watch()
-        return created
-
-    @_guard
-    def new_from_rdf(self, path: str, page: str = "", description: str | None = None) -> dict[str, Any]:
-        with self._busy:
-            created = self._workbench.new_from_rdf(path, page, description)
-        if created.get("created"):
             self._watch()
         return created
 

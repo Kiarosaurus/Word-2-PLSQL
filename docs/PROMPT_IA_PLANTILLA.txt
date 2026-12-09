@@ -7,8 +7,8 @@ con nombres detectados o propuestos y colorea su texto según la confianza:
 verde (alta), amarillo (media) y violeta (baja o nula). Revise especialmente los
 amarillos y violetas antes de cargar el Word. El nombre puede ser el del campo del diseño
 (F_96, F_115) o su Origen en la paleta de propiedades (INTERES2). Luego use
-«Nuevo proyecto desde DOCX» indicando el .rdf original: la herramienta averigua
-la consulta de cada dato y copia la máscara de formato (Manual, sección 13.4).
+«Nuevo desde Word…» indicando el .rdf original: la herramienta averigua
+la consulta de cada dato y copia la máscara de formato (paso 03 del Manual de uso).
 Sin .rdf, revise y complete los nombres con CONSULTA.COLUMNA. El color expresa
 una estimación visual; no valida que el nombre exista en el modelo de Reports.
 El compilador resalta la estructura de grupos al guardar el Word y reserva el rojo para sus errores. Si al pegar el prompt agrega indicaciones

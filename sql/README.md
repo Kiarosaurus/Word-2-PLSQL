@@ -6,12 +6,11 @@ La carpeta `sql` contiene solo los **motores comunes**: se instalan **una vez po
 
 ```
 sql\
-  modo_layout\                 motor de los reportes (PDF en PL/SQL)
-    install.sql                instalador para SQLcl o SQL*Plus
-    rpt_zlib.sql                       RptZlib (Java): comprime las hojas del PDF
-    rpt_visor.sql                      RPT_VISOR: ver el PDF en una pestaña (disposition viewer)
-    rpt_pdf.pks / rpt_pdf.pkb          RPT_PDF: dibuja el PDF
-    rpt_layout.pks / rpt_layout.pkb    RPT_LAYOUT: interpreta el layout del Word
+  install.sql                      instalador para SQLcl o SQL*Plus
+  rpt_zlib.sql                     RptZlib (Java): comprime las hojas del PDF
+  rpt_visor.sql                    RPT_VISOR: ver el PDF en una pestaña (disposition viewer)
+  rpt_pdf.pks / rpt_pdf.pkb        RPT_PDF: dibuja el PDF
+  rpt_layout.pks / rpt_layout.pkb  RPT_LAYOUT: interpreta el layout del Word
 ```
 
 Lo que pertenece a **un solo reporte** vive en su carpeta `proyectos\<nombre>\`:
@@ -26,7 +25,7 @@ Los archivos `.pks` y `.pkb` son las dos mitades de un package de Oracle: la esp
 
 ```flujo
 # Figura 1. Qué se instala una vez y qué por reporte
-Una vez por esquema | sql\modo_layout\ | RPT_PDF y RPT_LAYOUT: los usan todos los reportes
+Una vez por esquema | sql\ | RPT_PDF y RPT_LAYOUT: los usan todos los reportes
 Por reporte | proyectos\<nombre>\rpt_<nombre>.sql | package con las consultas y el layout de ese reporte
 Por reporte | proyectos\<nombre>\apex_process.sql | se pega en el proceso de descarga de su página
 ```
@@ -56,11 +55,10 @@ La revisión local no puede compilar contra la base ni generar un PDF real. Ante
 
 Requisitos: Oracle Database 18c o superior (usa `JSON_OBJECT_T`) y el mismo parsing schema que los reportes. No necesita Java, servidores de impresión ni licencias.
 
-Con SQLcl o SQL*Plus:
+Con SQLcl o SQL*Plus desde la raíz del repositorio:
 
 ```
-cd sql/modo_layout
-@install.sql                 -- RPT_PDF y RPT_LAYOUT, y muestra su estado
+@sql/install.sql
 ```
 
 Desde SQL Workshop > SQL Scripts, suba y ejecute en este orden: `rpt_zlib.sql`, `rpt_pdf.pks`, `rpt_pdf.pkb`, `rpt_layout.pks` y `rpt_layout.pkb`. Compruebe en Object Browser que los dos packages están VALID y que la clase Java `RptZlib` también lo está.
@@ -69,7 +67,7 @@ Desde SQL Workshop > SQL Scripts, suba y ejecute en este orden: `rpt_zlib.sql`, 
 
 `rpt_visor.sql` solo hace falta si algún reporte usa `"disposition": "viewer"`. Crea la tabla `RPT_VISOR_PDF`, el paquete `RPT_VISOR`, el módulo ORDS `rpt_visor` y el job `RPT_VISOR_PURGA`, que corre cada 10 minutos. Requiere ORDS habilitado en el esquema y se ejecuta una sola vez, después de los paquetes. Los PDF se ven durante 10 minutos como máximo y se borran al cerrar su pestaña.
 
-Después, por cada reporte, ejecute su `proyectos\<nombre>\rpt_<nombre>.sql` y pegue su `apex_process.sql` en la página (Manual de uso, sección 11).
+Después, por cada reporte, ejecute su `proyectos\<nombre>\rpt_<nombre>.sql` y pegue su `apex_process.sql` en la página. [Paso 10 del Manual de uso](../docs/Manual_de_uso.md#10--ejecute-el-reporte-en-apex)
 
 ## Actualizar los motores
 

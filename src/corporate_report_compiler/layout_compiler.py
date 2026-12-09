@@ -807,7 +807,7 @@ def build_package(definition: dict[str, Any]) -> str:
     lines = [
         f"-- Generado por {COMPILER_NAME} {__version__} desde {definition['source']['file_name']}.",
         "-- No lo edite a mano: cambie la plantilla Word, las consultas o el proyecto y recompile.",
-        *(["-- Disposición COLUMNS/AFTER: instale sql/modo_layout/rpt_layout.pkb actualizado antes de ejecutar."]
+        *(["-- Disposición COLUMNS/AFTER: instale sql/rpt_layout.pkb actualizado antes de ejecutar."]
           if any("side" in block for block in definition.get("layout", {}).get("body", [])) else []),
         f"CREATE OR REPLACE PACKAGE {package} AUTHID CURRENT_USER AS",
         "    FUNCTION build(",
@@ -1035,7 +1035,7 @@ def _viewer_process(definition: dict[str, Any], arguments: list[str]) -> str:
     return "\n".join([
         f"-- Proceso APEX generado por {COMPILER_NAME} {__version__} para {report['id']}: ver el PDF en una pestaña.",
         f"-- Va en Processing > Ajax Callback, con el nombre {name} (el JavaScript de abajo lo llama así).",
-        "-- Requiere RPT_PDF, RPT_LAYOUT, RPT_VISOR (sql/modo_layout/rpt_visor.sql) y el package del reporte.",
+        "-- Requiere RPT_PDF, RPT_LAYOUT, RPT_VISOR (sql/rpt_visor.sql) y el package del reporte.",
         "/*",
         "JavaScript del botón: Dynamic Action > Event: Click > Action: Execute JavaScript Code.",
         "Copie desde la línea siguiente hasta antes del cierre del comentario.",
@@ -1143,7 +1143,7 @@ def build_layout_guide(result: Any) -> str:
         "=" * 38,
         "",
         "1. Una sola vez por parsing schema: el motor PDF",
-        "   sql/modo_layout/install.sql (o, en SQL Workshop, rpt_zlib.sql, rpt_pdf.pks,",
+        "   sql/install.sql (o, en SQL Workshop, rpt_zlib.sql, rpt_pdf.pks,",
         "   rpt_pdf.pkb, rpt_layout.pks y rpt_layout.pkb en ese orden). Deben quedar VALID.",
         "   rpt_zlib.sql (Java) comprime el PDF; sin Java en la base, omítalo.",
         "",
@@ -1166,7 +1166,7 @@ def build_layout_guide(result: Any) -> str:
             f"   {process_path or 'apex_process.sql'} (lo que está entre /* y */, sin esas marcas).",
             f"5. Proceso en Processing > Ajax Callback, con el nombre {name} (Execute Code, PL/SQL):",
             f"   pegue {process_path or 'apex_process.sql'} completo.",
-            "   Una sola vez por parsing schema: sql/modo_layout/rpt_visor.sql (tabla, RPT_VISOR,",
+            "   Una sola vez por parsing schema: sql/rpt_visor.sql (tabla, RPT_VISOR,",
             "   servicio ORDS y job que borra los PDF a los 10 minutos). Requiere ORDS en el esquema.",
             "",
         ]

@@ -14,7 +14,7 @@ En la biblioteca del compilador, el botón **?** da acceso al manual, a la guía
 - [Migrar un reporte con capturas de Oracle Reports](docs/PROMPT_IA_PLANTILLA.txt)
 - [Crear un reporte desde una idea](docs/PROMPT_IA_NUEVO_REPORTE.txt)
 
-Para instalar en un equipo sin Internet, vea el Manual de uso, sección 12.
+Para instalar en un equipo sin conexión, consulte [Instale sin Internet](docs/Manual_de_uso.md#11b--instale-sin-internet).
 
 ## Estructura del repositorio
 

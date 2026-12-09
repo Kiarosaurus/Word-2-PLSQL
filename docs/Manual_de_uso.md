@@ -5,23 +5,31 @@ Convierta un diseño en Word en un reporte PDF que se pueda ejecutar desde Oracl
 <!-- word:indice -->
 ## Índice
 
-1. [Elija por dónde empezar](#01--elija-por-dónde-empezar)
-2. [Migre un reporte de Oracle Reports](#02--migre-un-reporte-de-oracle-reports)
-3. [Cree un reporte desde una idea](#03--cree-un-reporte-desde-una-idea)
-4. [Cargue el Word y abra el proyecto](#04--cargue-el-word-y-abra-el-proyecto)
-5. [Escriba o ajuste las consultas SQL](#05--escriba-o-ajuste-las-consultas-sql)
-6. [Ajuste el Word en la misma conversación](#06--ajuste-el-word-en-la-misma-conversación)
-7. [Revise Problemas y Vista previa](#07--revise-problemas-y-vista-previa)
-8. [Use Insertar para colocar marcadores](#08--use-insertar-para-colocar-marcadores)
-9. [Use Versiones y Proyecto](#09--use-versiones-y-proyecto)
-10. [Compile y prepare la instalación](#10--compile-y-prepare-la-instalación)
-11. [Ejecute el reporte en APEX](#11--ejecute-el-reporte-en-apex)
-12. [Instale el compilador en otro equipo](#12--instale-el-compilador-en-otro-equipo)
-13. [Use la línea de comandos (opcional)](#13--use-la-línea-de-comandos-opcional)
+- [01 · Elija por dónde empezar](#01--elija-por-dónde-empezar)
+- [02 · Prepare la plantilla Word](#02--prepare-la-plantilla-word)
+  - [02.A · Migre un reporte de Oracle Reports](#02a--migre-un-reporte-de-oracle-reports)
+  - [02.B · Cree un reporte desde una idea](#02b--cree-un-reporte-desde-una-idea)
+- [03 · Cargue el Word y abra el proyecto](#03--cargue-el-word-y-abra-el-proyecto)
+- [04 · Escriba o ajuste las consultas SQL](#04--escriba-o-ajuste-las-consultas-sql)
+  - [04.A · Ajuste las consultas importadas](#04a--ajuste-las-consultas-importadas)
+  - [04.B · Agregue las consultas nuevas](#04b--agregue-las-consultas-nuevas)
+- [05 · Ajuste el Word en la misma conversación](#05--ajuste-el-word-en-la-misma-conversación)
+- [06 · Revise Problemas y Vista previa](#06--revise-problemas-y-vista-previa)
+- [07 · Use Insertar para colocar marcadores](#07--use-insertar-para-colocar-marcadores)
+- [08 · Use Versiones y Proyecto](#08--use-versiones-y-proyecto)
+- [09 · Compile y prepare la instalación](#09--compile-y-prepare-la-instalación)
+- [10 · Ejecute el reporte en APEX](#10--ejecute-el-reporte-en-apex)
+  - [10.A · Vea el PDF en una pestaña nueva](#10a--vea-el-pdf-en-una-pestaña-nueva)
+  - [10.B · Descargue el PDF como archivo](#10b--descargue-el-pdf-como-archivo)
+  - [10.C · Abra el PDF en la misma pestaña](#10c--abra-el-pdf-en-la-misma-pestaña)
+- [11 · Instale el compilador en otro equipo](#11--instale-el-compilador-en-otro-equipo)
+  - [11.A · Instale con Internet](#11a--instale-con-internet)
+  - [11.B · Instale sin Internet](#11b--instale-sin-internet)
+- [12 · Use la línea de comandos (opcional)](#12--use-la-línea-de-comandos-opcional)
 
 <!-- /word:indice -->
 
-Las capturas se tomaron con datos ficticios de un inventario. Los nombres y colores que aparezcan en su pantalla dependen de su plantilla y de la validación.
+Las capturas de la biblioteca y del proyecto se tomaron con la demo ficticia de una cuenta académica. Los nombres y colores que aparezcan en su pantalla dependen de su plantilla y de la validación.
 
 ¿Quiere consultar a una IA sobre el compilador? Adjunte `docs/Guia_IA.md`. Para pedirle que genere un Word, use además el prompt de su ruta.
 
@@ -32,9 +40,9 @@ Abra `Abrir compilador.bat` desde la carpeta de la herramienta. En la biblioteca
 
 ```mermaid
 flowchart TD
-    A["A · Migrar Oracle Reports<br/>Capturas del diseño y del PDF<br/>Prompt de plantilla"] --> A2["Word + RDF o XML<br/>si está disponible"]
-    B["B · Crear desde una idea<br/>Objetivo, filtros y esquema<br/>Prompt de reporte nuevo"] --> B2["Word + consultas<br/>q_&lt;consulta&gt;.sql"]
-    A2 --> C["Nuevo desde Word<br/>Crear el proyecto"]
+    A["02.A · Migrar Oracle Reports<br/>Capturas del diseño y del PDF<br/>Prompt de plantilla"] --> A2["Word + RDF o XML<br/>si está disponible"]
+    B["02.B · Crear desde una idea<br/>Objetivo, filtros y esquema<br/>Prompt de reporte nuevo"] --> B2["Word + consultas<br/>q_&lt;consulta&gt;.sql"]
+    A2 --> C["03 · Nuevo desde Word<br/>Crear el proyecto"]
     B2 --> C
     C --> D["Completar o revisar SQL<br/>Corregir problemas<br/>Revisar vista previa"]
     D --> E["Compilar<br/>Paso a paso para APEX<br/>Ejecutar la página"]
@@ -46,10 +54,12 @@ flowchart TD
 
 *Figura 2. El botón ? abre los dos caminos. Nuevo desde Word crea el proyecto cuando ya tiene el .docx.*
 
-**Si ya tiene su Word**, vaya a **04 · Cargue el Word**. Si va a retocar un proyecto, empiece en **06 · Ajuste el diseño con la IA**.
+**Si ya tiene su Word**, vaya a [03 · Cargue el Word](#03--cargue-el-word-y-abra-el-proyecto). Si va a retocar un proyecto, empiece en [05 · Ajuste el Word en la misma conversación](#05--ajuste-el-word-en-la-misma-conversación).
 
 <!-- word:pagina -->
-## 02 · Migre un reporte de Oracle Reports
+## 02 · Prepare la plantilla Word
+
+### 02.A · Migre un reporte de Oracle Reports
 
 ![Figura 3. En la ayuda, elija Tengo el reporte en Oracle Reports.](capturas_manual/ayuda.png)
 
@@ -60,10 +70,10 @@ flowchart TD
 3. En el compilador, pulse **Copiar el prompt** en esa ruta. Péguelo en una conversación que pueda leer imágenes y generar archivos. Adjunte las capturas e indique los detalles de impresión que importan, como una página por grupo, títulos repetidos o dónde van las firmas.
 4. Descargue y abra el `.docx`. Contraste los nombres con el diseño de Reports. El color de fuente indica la confianza de la IA en el nombre. Verde es alta, amarillo media y violeta baja. Cuando termine la revisión, ponga en negro los marcadores que deban imprimirse en negro.
 
-**Siguiente paso.** Importe ese Word junto con el `.rdf` o el XML exportado para reutilizar consultas, parámetros, fórmulas y máscaras. Conserve el Word diseñado con IA si la prioridad es reproducir la apariencia. **Nuevo desde Oracle Reports…** puede generar un Word inicial para empezar por la estructura.
+**Siguiente paso.** Pulse **Nuevo desde Word…** e importe el `.docx`. En **Reporte original**, elija el `.rdf` o el XML exportado para reutilizar consultas, parámetros, fórmulas y máscaras.
 
 <!-- word:pagina -->
-## 03 · Cree un reporte desde una idea
+### 02.B · Cree un reporte desde una idea
 
 ![Figura 4. Es un reporte nuevo incluye un prompt que le pide a la IA aclarar el objetivo antes de generar archivos.](capturas_manual/ruta-nueva.png)
 
@@ -77,12 +87,14 @@ flowchart TD
 **Siguiente paso.** Cargue el Word y complete las consultas en el proyecto.
 
 <!-- word:pagina -->
-## 04 · Cargue el Word y abra el proyecto
+## 03 · Cargue el Word y abra el proyecto
 
 1. En **Proyectos**, pulse **Nuevo desde Word…** y seleccione el `.docx`.
 2. En la ficha de creación, indique el número de página de APEX si ya lo conoce y, si quiere, una descripción. La página ayuda a nombrar los filtros, por ejemplo `P42_CATEGORIA`.
 3. En **Reporte original**, elija el `.rdf` o `.xml` si está migrando. Déjelo vacío para un reporte nuevo. Pulse **Crear**.
 4. Pulse **Abrir Word** para editar la plantilla del proyecto. Guarde con **Ctrl+S** y revise **Problemas**. Para encontrar un marcador de una tarjeta, use **Ir al lugar en Word**, cuando esté disponible.
+
+El compilador recuerda por separado la última carpeta donde seleccionó un Word y la última donde eligió un archivo RDF o XML en **Reporte original**.
 
 ![Figura 5. La parte superior muestra el estado, las pestañas y los botones para abrir Word y compilar.](capturas_manual/proyecto.png)
 
@@ -91,12 +103,21 @@ flowchart TD
 La carpeta del proyecto contiene el Word y, después de compilar, el package del reporte y `apex_process.sql`. En `generado/` están el `.report.json` y los `q_*.sql` editables, además de los archivos que genera el compilador.
 
 <!-- word:pagina -->
-## 05 · Escriba o ajuste las consultas SQL
+## 04 · Escriba o ajuste las consultas SQL
 
-1. Abra **SQL**, elija el `q_*.sql` de la lista y edite su `SELECT`. Pulse **Guardar** o **Ctrl+S** dentro del editor.
-2. Si el proyecto viene de Reports, parta de las consultas importadas. Compruebe joins, filtros, parámetros y orden. Use la comparación con la base de migración cuando esté disponible.
-3. Si viene de la IA o lo escribió aparte, pegue cada consulta en el archivo correspondiente. También puede copiar los `q_*.sql` a `generado/` desde **Proyecto → Abrir la carpeta**. Reemplace el esqueleto provisional de cada consulta.
-4. Revise las observaciones del editor y **Problemas**. Pruebe la consulta en Oracle con filtros de ejemplo y revise cuántas filas devuelve y a qué nivel corresponde cada fila.
+Abra **SQL**, elija el `q_*.sql` de la lista y edite su `SELECT`. Pulse **Guardar** o **Ctrl+S** dentro del editor.
+
+### 04.A · Ajuste las consultas importadas
+
+Parta de las consultas de Oracle Reports. Compruebe joins, filtros, parámetros y orden. Use la comparación con la base de migración cuando esté disponible.
+
+### 04.B · Agregue las consultas nuevas
+
+Pegue cada consulta en el archivo correspondiente o copie los `q_*.sql` a `generado/` desde **Proyecto → Abrir la carpeta**. Reemplace el esqueleto provisional de cada consulta.
+
+### Compruebe las consultas
+
+Revise las observaciones del editor y **Problemas**. Pruebe la consulta en Oracle con filtros de ejemplo y revise cuántas filas devuelve y a qué nivel corresponde cada fila.
 
 ![Figura 6. El selector cambia de consulta. Guardar escribe el SQL del archivo que está editando.](capturas_manual/sql.png)
 
@@ -115,7 +136,7 @@ SELECT m.articulo AS articulo, m.categoria AS categoria,
 ```
 
 <!-- word:pagina -->
-## 06 · Ajuste el Word en la misma conversación
+## 05 · Ajuste el Word en la misma conversación
 
 1. Guarde una versión con una nota antes de cambiar el diseño. En **Problemas**, copie el código y mensaje de la tarjeta, el texto del párrafo y la captura si ayuda a entender el fallo.
 2. Vuelva al chat que generó el reporte. Adjunte el Word más reciente que esté usando y, si el problema afecta a datos, solo la consulta pertinente y sus alias. Incluya el resultado que esperaba ver y dónde aparece el fallo.
@@ -135,7 +156,7 @@ y qué archivo SQL corresponden. Entrega el Word revisado para validarlo.
 **Para darlo por bueno**, revise que abra sin errores, que los encabezados y los cortes de hoja tengan sentido, y que las sumas y los filtros den el resultado esperado en APEX.
 
 <!-- word:pagina -->
-## 07 · Revise Problemas y Vista previa
+## 06 · Revise Problemas y Vista previa
 
 ![Figura 7. Normal, Estrés y Extremo muestran el comportamiento del diseño con distintos tamaños de muestra.](capturas_manual/vista-previa.png)
 
@@ -148,7 +169,7 @@ y qué archivo SQL corresponden. Entrega el Word revisado para validarlo.
 Los datos, las fórmulas, las condiciones y los permisos reales se verifican al ejecutar el reporte en Oracle APEX.
 
 <!-- word:pagina -->
-## 08 · Use Insertar para colocar marcadores
+## 07 · Use Insertar para colocar marcadores
 
 ![Figura 8. Elija consulta y columna. Cada tarjeta presenta el marcador, dónde va y qué hace.](capturas_manual/insertar.png)
 
@@ -160,7 +181,7 @@ Los datos, las fórmulas, las condiciones y los permisos reales se verifican al 
 4. Cuando tenga grupos anidados, abra **Cierres de grupo**. Coloque una fila de cierre por nivel, del interno al externo, y elija el salto en cada uno. Al guardar se resaltan las marcas de grupo por nivel. El rojo señala problemas de estructura.
 
 <!-- word:pagina -->
-## 09 · Use Versiones y Proyecto
+## 08 · Use Versiones y Proyecto
 
 ![Figura 9. Escriba una nota para reconocer una modificación y pulse Guardar versión.](capturas_manual/versiones.png)
 
@@ -170,12 +191,12 @@ Los datos, las fórmulas, las condiciones y los permisos reales se verifican al 
 
 ![Figura 10. En Proyecto puede cambiar la descripción y revisar los Page Items del reporte.](capturas_manual/configuracion.png)
 
-*Figura 10. Proyecto concentra el nombre, los Page Items y los archivos para APEX.*
+*Figura 10. En Proyecto puede cambiar la descripción y revisar los Page Items del reporte.*
 
 **Proyecto.** Confirme el nombre de la carpeta, la página asociada a los filtros y sus **Page Items**. Las secciones de tablas, funciones, objetos locales y disparadores aparecen según lo que se encuentre en el proyecto. En **Archivos y APEX** puede abrir la carpeta, copiar el proceso o volver a la guía de despliegue.
 
 <!-- word:pagina -->
-## 10 · Compile y prepare la instalación
+## 09 · Compile y prepare la instalación
 
 1. Guarde los cambios en Word y en SQL. Revise **Problemas** y pulse **Compilar**.
 2. Confirme **Compilado sin errores**. El archivo `rpt_<reporte>.sql` lleva el diseño y las consultas que se ejecutan en Oracle. `apex_process.sql` lleva el código de la página. La compilación local prepara ambos archivos.
@@ -185,35 +206,56 @@ Los datos, las fórmulas, las condiciones y los permisos reales se verifican al 
 
 *Figura 11. El resultado de compilación lista los archivos y abre la guía específica de APEX.*
 
-**Prepare el esquema una sola vez.** Confirme con quien administra APEX el *parsing schema* de la aplicación. Instale allí `RPT_PDF` y `RPT_LAYOUT` en el orden de la guía. Con SQLcl o SQL Developer puede usar `sql/modo_layout/install.sql`. En **SQL Workshop → SQL Scripts**, suba y ejecute los archivos que la guía enumera. `rpt_zlib.sql` es opcional si la base carece de Java. Para abrir el PDF en otra pestaña, la guía también pide `rpt_visor.sql` y ORDS habilitado.
+**Prepare el esquema una sola vez.** Confirme con quien administra APEX el *parsing schema* de la aplicación. Instale allí `RPT_PDF` y `RPT_LAYOUT` en el orden de la guía. Con SQLcl o SQL Developer puede usar `sql/install.sql`. En **SQL Workshop → SQL Scripts**, suba y ejecute los archivos que la guía enumera. `rpt_zlib.sql` es opcional si la base carece de Java. Para abrir el PDF en otra pestaña, la guía también pide `rpt_visor.sql` y ORDS habilitado.
 
 **Cada vez que cambie el reporte**, ejecute el nuevo `rpt_<reporte>.sql` en el esquema correcto y confirme que el package y el body estén **VALID**. Si cambió el código del proceso o del botón, copie también su versión nueva.
 
 <!-- word:pagina -->
-## 11 · Ejecute el reporte en APEX
+## 10 · Ejecute el reporte en APEX
 
 ![Figura 12. El selector del asistente cambia las instrucciones según cómo se abrirá o descargará el PDF.](capturas_manual/apex.png)
 
 *Figura 12. El selector del asistente cambia las instrucciones según cómo se abrirá o descargará el PDF.*
 
-1. Abra la página en **Page Designer** y cree los **Page Items** que enumera el asistente con los nombres exactos. Verifique los permisos de la página y del proceso.
-2. **Ver en una pestaña nueva.** Cree el botón **VER** con **Defined by Dynamic Action**. En su acción **Click** use **Execute JavaScript Code** y copie el JavaScript de la guía. En **Processing → Ajax Callback**, cree un proceso **Execute Code** en PL/SQL con el nombre y el código que indica el asistente.
-3. **Descargar.** Cree el botón **DESCARGAR** con **Submit Page**. En la página configure **Reload on Submit → Always**. Cree el proceso PL/SQL en **Processing → Processes** y asócielo al botón con **When Button Pressed**. Pegue el código de descarga indicado por la guía.
-4. Ejecute la página, pruebe una combinación de filtros que devuelva datos y otra sin filas. Abra el PDF y compruebe los totales, encabezados y firmas. Pruebe además el acceso con un usuario sin permiso.
+Abra la página en **Page Designer** y cree los **Page Items** que enumera el asistente con los nombres exactos. Verifique los permisos de la página y del proceso. Elija en el asistente cómo se entregará el PDF.
+
+### 10.A · Vea el PDF en una pestaña nueva
+
+Cree el botón **VER** con **Defined by Dynamic Action**. En su acción **Click** use **Execute JavaScript Code** y copie el JavaScript de la guía. En **Processing → Ajax Callback**, cree un proceso **Execute Code** en PL/SQL con el nombre y el código que indica el asistente.
+
+### 10.B · Descargue el PDF como archivo
+
+Cree el botón **DESCARGAR** con **Submit Page**. En la página configure **Reload on Submit → Always**. Cree el proceso PL/SQL en **Processing → Processes**, asócielo al botón con **When Button Pressed** y pegue el código de descarga que indica el asistente.
+
+### 10.C · Abra el PDF en la misma pestaña
+
+Use **Submit Page** y **Reload on Submit → Always**. Cree el proceso PL/SQL en **Processing → Processes**, asócielo al botón con **When Button Pressed** y pegue el código que indica el asistente para esta opción.
+
+### Pruebe el resultado
+
+Ejecute la página, pruebe una combinación de filtros que devuelva datos y otra sin filas. Abra el PDF y compruebe los totales, encabezados y firmas. Pruebe además el acceso con un usuario sin permiso.
 
 Si el botón falla, vuelva al asistente y abra **Si algo falla**. Un objeto **INVALID**, un *Page Item* mal nombrado y un Ajax Callback cuyo nombre difiere del JavaScript se corrigen en lugares distintos. La guía del proyecto muestra el nombre y el código esperados.
 
 <!-- word:pagina -->
-## 12 · Instale el compilador en otro equipo
+## 11 · Instale el compilador en otro equipo
 
-Necesita Windows 10 u 11 con Microsoft Word y Python 3.12 o superior de 64 bits (al instalarlo, marque «Add python.exe to PATH»). Descargue y extraiga el ZIP de la rama del compilador en GitHub, o prepare un ZIP de los archivos del commit actual con `git archive --format=zip --output=../compilador-apex.zip HEAD`. Abra `Abrir compilador.bat` en la copia limpia. La primera vez crea la carpeta `.venv` e instala lo que necesita; las siguientes abre la ventana directamente. Los proyectos de trabajo y los registros locales quedan en el equipo de origen.
+Necesita Windows 10 u 11 con Microsoft Word y Python 3.12 o superior de 64 bits (al instalarlo, marque «Add python.exe to PATH»). Descargue y extraiga el ZIP de la rama del compilador en GitHub, o prepare un ZIP de los archivos del commit actual con `git archive --format=zip --output=../compilador-apex.zip HEAD`. Los proyectos de trabajo y los registros locales quedan en el equipo de origen.
 
-**Sin Internet.** En un equipo con conexión y con la **misma versión de Python**, ejecute `scripts\Preparar dependencias.bat` en la copia limpia. Guarda las dependencias en `vendor\wheels` y anota la versión usada en `vendor\wheels\PYTHON_VERSION.txt`. Transfiera esa copia y su carpeta `vendor\wheels` al equipo sin conexión. `Abrir compilador.bat` instala desde ahí sin usar la red.
+### 11.A · Instale con Internet
 
-**Si la ventana no se abre.** La ventana usa Microsoft Edge WebView2, que viene con Windows actualizado. Si falta, un aviso lo dice; mientras tanto puede usar la línea de comandos (sección 13).
+Abra `Abrir compilador.bat` en la copia limpia. La primera vez crea la carpeta `.venv` e instala lo que necesita. Las siguientes abre la ventana directamente.
+
+### 11.B · Instale sin Internet
+
+En un equipo con conexión y con la **misma versión de Python**, ejecute `scripts\Preparar dependencias.bat` en la copia limpia. Guarda las dependencias en `vendor\wheels` y anota la versión usada en `vendor\wheels\PYTHON_VERSION.txt`. Transfiera esa copia y su carpeta `vendor\wheels` al equipo sin conexión. `Abrir compilador.bat` instala desde ahí sin usar la red.
+
+### Si la ventana no se abre
+
+La ventana usa Microsoft Edge WebView2, que viene con Windows actualizado. Si falta, un aviso lo dice y puede usar la [línea de comandos](#12--use-la-línea-de-comandos-opcional).
 
 <!-- word:pagina -->
-## 13 · Use la línea de comandos (opcional)
+## 12 · Use la línea de comandos (opcional)
 
 Todo lo de la ventana también se puede hacer desde la terminal, por ejemplo para automatizar. Desde la carpeta del compilador:
 
@@ -228,7 +270,7 @@ Todo lo de la ventana también se puede hacer desde la terminal, por ejemplo par
 |---|---|
 | `validar` | Revisa el Word, el SQL y el proyecto sin escribir nada. `--compatible` acepta aproximaciones como avisos; `--corregir` crea `<plantilla>.revision.docx` con las correcciones inequívocas y la usa como plantilla (antes guarda una versión) |
 | `compilar` | Genera el package y `apex_process.sql`. `--salida CARPETA` los deja en otra carpeta; `--aceptar-sql` compila aunque la revisión del SQL marque columnas que no encuentra |
-| `proyecto crear` | Crea un proyecto desde un Word (`--word`), un `.rdf` (`--reports`) o archivos SQL |
+| `proyecto crear` | Crea un proyecto desde un Word (`--word`, con `--reports` opcional para importar el RDF o XML) o desde archivos SQL |
 | `proyecto sincronizar` | Agrega al proyecto lo que pide el Word y falta |
 | `items` | Lista los Page Items; `--pagina 40` cambia la página de todos |
 | `origenes tablas` / `origenes funciones` | Esquema y DB link de cada tabla o función |

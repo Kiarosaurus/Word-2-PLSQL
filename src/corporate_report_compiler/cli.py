@@ -23,7 +23,7 @@ from .workspace import (
 )
 
 
-# Códigos de salida (los mismos en todos los comandos; ver el Manual de uso, sección 13).
+# Códigos de salida (los mismos en todos los comandos; ver el Manual de uso, paso 12).
 EXIT_OK = 0                 # correcto
 EXIT_INVALID = 1            # la plantilla, el proyecto o el SQL tienen errores
 EXIT_USAGE = 2              # uso incorrecto: opción mal escrita, proyecto o versión inexistente
@@ -125,7 +125,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="apex-report-compiler",
         description="Compila plantillas Word restringidas para reportes Oracle APEX.",
         epilog=(EXIT_CODES + "\n\nLos nombres en inglés (validate, compile, new) y los anteriores (nombres, "
-                "sincronizar, studio-*) siguen funcionando."),
+                "sincronizar, studio-queries y studio-preview) siguen funcionando."),
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMANDO", title="comandos")
@@ -155,16 +155,14 @@ def build_parser() -> argparse.ArgumentParser:
         "  apex-report-compiler proyecto nombres --aplicar")
     actions = project.add_subparsers(dest="action", required=True, metavar="ACCION", title="acciones")
     create = _command(
-        actions, "crear", "Crea un proyecto desde un Word, desde un .rdf o desde archivos SQL (o vuelve a cargar su Word).",
+        actions, "crear", "Crea un proyecto desde un Word o desde archivos SQL, o vuelve a cargar su Word.",
         '  apex-report-compiler proyecto crear --word C:\\Descargas\\ventas.docx --pagina 42 --descripcion "Ventas"\n'
         "  apex-report-compiler proyecto crear --word C:\\Descargas\\VENTAS_DEMO.docx --reports C:\\rdf\\VENTAS_DEMO.rdf --pagina 42\n"
-        "  apex-report-compiler proyecto crear --reports C:\\rdf\\VENTAS_DEMO.rdf --pagina 42   (sin --word: crea el Word inicial)\n"
         "  apex-report-compiler proyecto crear --nombre ventas --consulta VENTAS=C:\\sql\\ventas.sql --pagina 42\n"
         "  apex-report-compiler proyecto crear --word C:\\Descargas\\ventas.docx --reemplazar")
     create.add_argument("--word", "--docx", dest="docx", type=Path, metavar="DOCX", help="Plantilla Word.")
     create.add_argument("--reports", type=Path, metavar="RDF",
-                        help="Reporte original de Oracle Reports (.rdf o .xml). Con --word resuelve sus marcadores; "
-                             "sin --word crea también el Word inicial.")
+                        help="Reporte original de Oracle Reports (.rdf o .xml), opcional con --word.")
     create.add_argument("--nombre", "--name", dest="name", metavar="CODIGO",
                         help="Código del reporte, para crearlo desde archivos SQL (con --consulta).")
     create.add_argument("--consulta", "--query", dest="query", action="append", metavar="NOMBRE=RUTA.sql",
@@ -330,13 +328,6 @@ def build_parser() -> argparse.ArgumentParser:
     _sync_options(_command(
         commands, "sincronizar", "Nombre anterior de «proyecto sincronizar». " + SYNC_DESCRIPTION,
         '  apex-report-compiler sincronizar --project "proyectos\\P42 - VENTAS_DEMO - RESUMEN DE VENTAS"'))
-
-    rdf = _command(
-        commands, "studio-rdf", "Nombre anterior de «proyecto crear --reports» (responde siempre en JSON).",
-        '  apex-report-compiler studio-rdf --rdf C:\\rdf\\VENTAS_DEMO.rdf --page 42 --descripcion "Resumen de ventas"')
-    rdf.add_argument("--rdf", required=True, type=Path, help="Reporte de Oracle Reports (.rdf, o .xml ya convertido).")
-    _add_project_options(rdf)
-    _add_debug(rdf)
 
     queries = _command(
         commands, "studio-queries", "Nombre anterior de «proyecto crear --nombre … --consulta …» (responde en JSON).",
@@ -816,22 +807,6 @@ class _UsageProblem(Exception):
     """Un dato de entrada incorrecto, con el mensaje para la persona (código de salida 2)."""
 
 
-def _rdf_payload(rdf: Path, projects_dir: Path | None, page: str, description: str | None) -> dict:
-    from .studio import create_from_rdf
-    from .workspace import default_projects_root, name_project_folder
-
-    try:
-        payload = create_from_rdf(rdf, projects_dir or default_projects_root(), page=page)
-    except (ValueError, FileExistsError) as exc:
-        raise _UsageProblem(str(exc)) from exc
-    if payload.get("project"):
-        report = Path(payload["project"])
-        folder = name_project_folder(report.parent.parent, report.name[:-len(".report.json")], page, description)
-        payload["project"] = str(folder / report.parent.name / report.name)
-        payload["word"] = str(folder / Path(payload["word"]).name) if payload.get("word") else None
-    return payload
-
-
 def _queries_payload(name: str, queries: list[str], projects_dir: Path | None, page: str) -> dict:
     from .studio import create_from_queries
     from .workspace import default_projects_root
@@ -858,9 +833,7 @@ def _studio(arguments: argparse.Namespace) -> int:
 
     out = Output(True)
     try:
-        if arguments.command == "studio-rdf":
-            payload = _rdf_payload(arguments.rdf, arguments.projects_dir, arguments.page, arguments.descripcion)
-        elif arguments.command == "studio-queries":
+        if arguments.command == "studio-queries":
             payload = _queries_payload(arguments.name, arguments.query, arguments.projects_dir, arguments.page)
         else:
             report = find_project_file(arguments.project)
@@ -888,19 +861,14 @@ def _create(arguments: argparse.Namespace, out: Output) -> int:
         if arguments.name or arguments.query:
             return _usage_error("Use --word (con --reports opcional) o --nombre con --consulta, no ambos.", out)
         return _new_project(arguments, out)
+    if arguments.reports is not None:
+        return _usage_error("--reports requiere --word con la plantilla Word del proyecto.", out)
     if arguments.replace or arguments.revision or arguments.corregir:
         return _usage_error("--reemplazar, --revision y --corregir son para crear desde un Word (--word).", out)
+    if not (arguments.name and arguments.query):
+        return _usage_error("Indique --word o --nombre con --consulta para crear el proyecto.", out)
     try:
-        if arguments.reports is not None:
-            if arguments.name or arguments.query:
-                return _usage_error("Con --reports sin --word el código sale del .rdf: quite --nombre y --consulta.",
-                                    out)
-            payload = _rdf_payload(arguments.reports, arguments.projects_dir, arguments.page, arguments.descripcion)
-        elif arguments.name and arguments.query:
-            payload = _queries_payload(arguments.name, arguments.query, arguments.projects_dir, arguments.page)
-        else:
-            return _usage_error("Indique de dónde se crea el proyecto: --word, --reports, o --nombre con --consulta.",
-                                out)
+        payload = _queries_payload(arguments.name, arguments.query, arguments.projects_dir, arguments.page)
     except _UsageProblem as exc:
         return _usage_error(str(exc), out)
     diagnostics = payload.get("diagnostics") or []

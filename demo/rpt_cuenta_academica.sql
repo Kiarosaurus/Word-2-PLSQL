@@ -1,6 +1,6 @@
 -- Generado por apex-word-report-compiler 1.0.0 desde cuenta_academica.docx.
 -- No lo edite a mano: cambie la plantilla Word, las consultas o el proyecto y recompile.
--- Disposición COLUMNS/AFTER: instale sql/modo_layout/rpt_layout.pkb actualizado antes de ejecutar.
+-- Disposición COLUMNS/AFTER: instale sql/rpt_layout.pkb actualizado antes de ejecutar.
 CREATE OR REPLACE PACKAGE rpt_cuenta_academica AUTHID CURRENT_USER AS
     FUNCTION build(
         p_cod_alumno IN VARCHAR2,

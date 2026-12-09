@@ -45,7 +45,7 @@ _SEC_SPECIAL = "Guía para IA › Casos especiales"
 _SEC_PROJECT = "Guía para IA › Archivos del proyecto"
 _SEC_REPORTS = "Guía para IA › Migración desde Oracle Reports"
 _SEC_SQL = "Guía para IA › SQL que acompaña al Word"
-_SEC_FILES = "Manual de uso › 04 · Cargue el Word y abra el proyecto"
+_SEC_FILES = "Manual de uso › 03 · Cargue el Word y abra el proyecto"
 
 # Del prefijo más largo al más corto: LAYOUT-TOKEN antes que LAYOUT.
 FAMILIES: tuple[Family, ...] = (

@@ -116,7 +116,7 @@ def _viewer_steps(name: str, process: Path | None) -> list[str]:
 
     source = process or "apex_process.sql"
     return [
-        "  Una sola vez por parsing schema: sql\\modo_layout\\rpt_visor.sql en SQL Scripts (tabla,",
+        "  Una sola vez por parsing schema: sql\\rpt_visor.sql en SQL Scripts (tabla,",
         "    paquete RPT_VISOR, servicio ORDS y job que borra los PDF a los 10 minutos).",
         "    Requiere ORDS habilitado en el esquema.",
         "  Botón: en la región de filtros, clic derecho > Create Button. Button Name: VER;",
@@ -159,7 +159,7 @@ def _troubleshooting() -> list[str]:
     lines += [
         "  «PLS-00302: component 'TXT' (o NUM, SET_NUM...) must be declared» al instalar el package:",
         "    RPT_LAYOUT instalado es anterior a esta versión de la herramienta. Vuelva a ejecutar",
-        "    sql\\modo_layout (rpt_pdf.pks, rpt_pdf.pkb, rpt_layout.pks, rpt_layout.pkb) y luego el package.",
+        "    sql (rpt_pdf.pks, rpt_pdf.pkb, rpt_layout.pks, rpt_layout.pkb) y luego el package.",
         "  «PLS-00201: identifier ... must be declared» al pulsar el botón o al instalar el package:",
         "    falta el package del reporte o una función de la base de datos que usan las fórmulas.",
         "  «No se pudo generar el reporte: sqlerrm:ORA-06550 ... PLS-...» (botón VER):",
@@ -195,7 +195,7 @@ def build_paste_instructions(result: CompilationResult, code: str) -> str:
     package_file = expected_artifact(result, f"{package}.sql")
     lines += [
         "  1. Motor común RPT_PDF y RPT_LAYOUT instalados en el parsing schema (una sola vez):",
-        "     @sql\\modo_layout\\install.sql, o los 4 archivos de sql\\modo_layout en SQL Scripts.",
+        "     @sql\\install.sql, o los 4 archivos de sql en SQL Scripts.",
         f"  2. Package del reporte {package.upper()} instalado y VALID. Ejecútelo cada vez que compile:",
         f"     {package_file or package + '.sql'}",
         "     (SQL Workshop > SQL Scripts > Upload > Run, o F5 en SQL Developer). El proceso lo llama:",
@@ -276,12 +276,12 @@ def build_detailed_instructions(result: CompilationResult) -> str:
     ]
     lines += [
         "  En SQL Scripts suba y ejecute, EN ESTE ORDEN:",
-        "    sql\\modo_layout\\rpt_zlib.sql   (Java: comprime el PDF; sin Java, omítalo)",
-        "    sql\\modo_layout\\rpt_pdf.pks",
-        "    sql\\modo_layout\\rpt_pdf.pkb",
-        "    sql\\modo_layout\\rpt_layout.pks",
-        "    sql\\modo_layout\\rpt_layout.pkb",
-        "  o, en SQL*Plus/SQLcl/SQL Developer (F5): @sql\\modo_layout\\install.sql",
+        "    sql\\rpt_zlib.sql   (Java: comprime el PDF; sin Java, omítalo)",
+        "    sql\\rpt_pdf.pks",
+        "    sql\\rpt_pdf.pkb",
+        "    sql\\rpt_layout.pks",
+        "    sql\\rpt_layout.pkb",
+        "  o, en SQL*Plus/SQLcl/SQL Developer (F5): @sql\\install.sql",
         "  Vuelva a hacerlo solo cuando se actualice la herramienta (cambian esos archivos).",
         "",
         "PASO 2. CADA VEZ QUE COMPILE: el package del reporte",
@@ -417,7 +417,6 @@ def build_apex_steps(result: CompilationResult) -> dict:
     steps: list[dict] = []
 
     # 1. Motor común (una vez por esquema).
-    engine = SQL_ROOT / "modo_layout"
     files = ["rpt_zlib.sql", "rpt_pdf.pks", "rpt_pdf.pkb", "rpt_layout.pks", "rpt_layout.pkb"]
     steps.append(_step(
         "engine", "Instalar el motor PDF", "schema",
@@ -429,9 +428,9 @@ def build_apex_steps(result: CompilationResult) -> dict:
          "rpt_zlib.sql es Java (comprime el PDF): si la base no tiene Java, omítalo.",
          "Alternativa: en SQL Developer abra install.sql y ejecútelo con F5 (Run Script).",
          "Si ya lo instaló para otro reporte, márquelo hecho: solo se repite al actualizar la herramienta."],
-        _fingerprint(*(engine / name for name in files)),
+        _fingerprint(*(SQL_ROOT / name for name in files)),
         check=_verify_sql(["RPT_PDF", "RPT_LAYOUT"]),
-        copy=[("Copiar la ruta de la carpeta", str(engine))], open_folder="engine"))
+        copy=[("Copiar la ruta de la carpeta", str(SQL_ROOT))], open_folder="engine"))
     if viewer:
         steps.append(_step(
             "visor", "Instalar el visor de PDF", "schema",
@@ -439,9 +438,9 @@ def build_apex_steps(result: CompilationResult) -> dict:
             "Requiere ORDS habilitado en el esquema (SQL Workshop > RESTful Services).",
             ["SQL Workshop > SQL Scripts > Upload: suba rpt_visor.sql y ejecútelo (Run).",
              "Crea la tabla, el package RPT_VISOR, el servicio ORDS y un job que borra los PDF a los 10 minutos."],
-            _fingerprint(engine / "rpt_visor.sql"),
+            _fingerprint(SQL_ROOT / "rpt_visor.sql"),
             check=_verify_sql(["RPT_VISOR"]),
-            copy=[("Copiar la ruta de rpt_visor.sql", str(engine / "rpt_visor.sql"))], open_folder="engine"))
+            copy=[("Copiar la ruta de rpt_visor.sql", str(SQL_ROOT / "rpt_visor.sql"))], open_folder="engine"))
 
     # 2. Package del reporte (cada compilación).
     package = (report.get("package") or "rpt_reporte").lower()

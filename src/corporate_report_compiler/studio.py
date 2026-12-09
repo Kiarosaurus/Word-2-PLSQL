@@ -11,7 +11,6 @@ import re
 import tempfile
 from typing import Any
 from zipfile import ZipFile, ZIP_DEFLATED
-from xml.etree import ElementTree as ET
 
 from docx import Document
 from docx.enum.section import WD_ORIENT
@@ -22,9 +21,6 @@ from docx.oxml.ns import qn
 from docx.shared import Mm, Pt, RGBColor
 
 from .compiler import validate_project
-from .diagnostics import Diagnostics
-from .reports_model import load_reports_model, reports_xml
-from .project_names import find_folder
 from .workspace import import_docx
 
 
@@ -112,17 +108,16 @@ def _cell_text(cell: Any, text: str, *, size: float = 7, bold: bool = False,
     _font(paragraph.add_run(text), size, bold=bold, italic=italic)
 
 
-def _column_weight(name: str, datatype: str | None) -> float:
+def _column_weight(name: str) -> float:
     if re.search(r"NOMBRE|DESCRIP|DETALLE|OBS|DIREC|MOTIVO", name):
         return 2.2
     if re.search(r"FECHA|MES|ANO|AÑO|NRO|NUM|COD|ID|TIPO|ESTADO", name):
         return 0.9
-    return 1.05 if datatype == "N" else 1.2
+    return 1.2
 
 
 def _word(name: str, queries: dict[str, list[str]], groups: dict[str, list[str]] | None = None,
-          summaries: dict[str, list[str]] | None = None, *, title: str | None = None,
-          landscape: bool | None = None, datatypes: dict[str, dict[str, str]] | None = None) -> Document:
+          summaries: dict[str, list[str]] | None = None, *, landscape: bool | None = None) -> Document:
     """Crea el Word inicial con el lenguaje visual de los reportes operativos."""
 
     doc = Document()
@@ -143,7 +138,7 @@ def _word(name: str, queries: dict[str, list[str]], groups: dict[str, list[str]]
     fonts.set(qn("w:ascii"), "Arial")
     fonts.set(qn("w:hAnsi"), "Arial")
 
-    display_title = (title or name.replace("_", " ")).strip().upper()
+    display_title = name.replace("_", " ").strip().upper()
     usable_width = section.page_width - section.left_margin - section.right_margin
     header = section.header
     header_table = header.add_table(rows=1, cols=3, width=usable_width)
@@ -186,8 +181,7 @@ def _word(name: str, queries: dict[str, list[str]], groups: dict[str, list[str]]
         table = doc.add_table(rows=3 + bool(group_columns) + bool(totals), cols=len(chosen))
         table.alignment = WD_TABLE_ALIGNMENT.CENTER
         table.autofit = False
-        types = (datatypes or {}).get(query, {})
-        weights = [_column_weight(column, types.get(column)) for column in chosen]
+        weights = [_column_weight(column) for column in chosen]
         widths = [int(usable_width * weight / sum(weights)) for weight in weights]
         for row in table.rows:
             for cell, width in zip(row.cells, widths):
@@ -215,8 +209,7 @@ def _word(name: str, queries: dict[str, list[str]], groups: dict[str, list[str]]
         table.rows[index]._tr.get_or_add_trPr().append(repeat)
         index += 1
         for col, cell in zip(chosen, table.rows[index].cells):
-            align = (WD_ALIGN_PARAGRAPH.RIGHT if types.get(col) == "N" else
-                     WD_ALIGN_PARAGRAPH.CENTER if re.search(r"FECHA|MES|ANO|AÑO|NRO|NUM|COD|ID", col)
+            align = (WD_ALIGN_PARAGRAPH.CENTER if re.search(r"FECHA|MES|ANO|AÑO|NRO|NUM|COD|ID", col)
                      else WD_ALIGN_PARAGRAPH.LEFT)
             _cell_text(cell, "{{COLUMN:%s.%s}}" % (query, col), size=6, align=align)
             _cell_borders(cell, color="B7B7B7", size="2")
@@ -263,89 +256,6 @@ def _sql_columns(sql: str) -> list[str]:
         if name and name.group(1).upper() not in columns:
             columns.append(name.group(1).upper())
     return columns
-
-
-def _reports_landscape(root: ET.Element) -> bool | None:
-    section = next((item for item in root.findall(".//section")
-                    if (item.get("name") or "").lower() == "main"), None)
-    try:
-        if section is None:
-            return None
-        width = section.get("width")
-        if width is None and section.find("body") is not None:
-            width = section.find("body").get("width")
-        return float(width) > 8.5 if width is not None else None
-    except (TypeError, ValueError):
-        return None
-
-
-def create_from_rdf(source: Path, projects_dir: Path, *, page: str = "1") -> dict[str, Any]:
-    source, projects_dir = Path(source).resolve(), Path(projects_dir).resolve()
-    if source.suffix.lower() not in {".rdf", ".xml"} or not source.is_file():
-        raise ValueError("Seleccione un archivo .rdf existente (o .xml para pruebas de regresión).")
-    stem = source.stem.removesuffix(".reports")
-    target = find_folder(projects_dir, stem)        # también «P31 - <nombre> - <descripción>»
-    if target.exists():
-        raise FileExistsError(f"El proyecto ya existe: {target}")
-    diagnostics = Diagnostics(strict=True)
-    xml = reports_xml(source, diagnostics)
-    model = load_reports_model(xml, diagnostics) if xml else None
-    if model is None:
-        return {"project": None, "diagnostics": diagnostics.to_dict()["diagnostics"]}
-    groups: dict[str, list[str]] = {}
-    totals: dict[str, list[str]] = {}
-    for col in model.columns.values():
-        if col.kind == "summary" and col.source and col.source in model.columns:
-            totals.setdefault(model.columns[col.source].query, []).append(col.source)
-    for link in model.links:
-        parent = model.columns.get((link.get("parentColumn") or "").upper())
-        if parent:
-            groups.setdefault(parent.query, []).append(parent.name)
-    unsupported = [f"{q}.{c}: identificador fuera del alfabeto de marcadores Word; agréguelo con alias ASCII en SQL."
-                   for q, info in model.queries.items() for c in info["columns"]
-                   if c and not re.fullmatch(r"[A-Z][A-Z0-9_$#]{0,29}", c)]
-    for q, info in model.queries.items():
-        usable = [c for c in info["columns"] if c and re.fullmatch(r"[A-Z][A-Z0-9_$#]{0,29}", c)]
-        unsupported += [f"{q}.{c}: columna fuera de las primeras 12 del Word inicial; agréguela en la tabla de detalle."
-                        for c in usable[12:]]
-    root = ET.parse(xml).getroot()
-    for tag in ("repeatingFrame", "frame", "formatTrigger", "anchor", "pageBreak", "pageProtect"):
-        elements = list(root.iter(tag))
-        if elements:
-            names = [e.get("name") for e in elements if e.get("name")]
-            unsupported.append(f"{tag}: {len(elements)} elemento(s) en RDF; no se trasladan al Word inicial. "
-                               + ("Identificadores: " + ", ".join(names[:15]) + "." if names else ""))
-    datatypes = {query: {name: column.datatype for name, column in model.columns.items()
-                         if column.query == query}
-                 for query in model.queries}
-    doc = _word(stem, {q: [c for c in info["columns"] if c and
-                                re.fullmatch(r"[A-Z][A-Z0-9_$#]{0,29}", c)]
-                             for q, info in model.queries.items()}, groups, totals,
-                title=model.title, landscape=_reports_landscape(root), datatypes=datatypes)
-    with tempfile.TemporaryDirectory() as temporary:
-        word = Path(temporary) / f"{stem}.docx"
-        _save_word(doc, word)
-        result = import_docx(word, projects_root=projects_dir, page=page, reports=source)
-    notes = unsupported + list(result.notes) + list(result.skipped)
-    # The data model omits much of the Reports paper layout. Preserve this as a
-    # first-class conversion finding beside the project, never a silent loss.
-    notes.append("El Word inicial reconstruye consultas, filas y grupos inferidos; geometría de marcos, anclajes, "
-                 "condiciones de formato y saltos del layout RDF requieren revisión manual.")
-    if result.paths and result.written:
-        structure = {"queries": {q: {"columns": info["columns"], "sql": info["sql"]}
-                                 for q, info in model.queries.items()},
-                     "groups": model.groups, "links": model.links,
-                     "columns": {name: {"query": col.query, "group": col.group, "kind": col.kind,
-                                        "source": col.source, "function": col.function, "reset": col.reset,
-                                        "formula_code": col.formula_code}
-                                 for name, col in model.columns.items()}}
-        (result.paths.generated_dir / "studio_model.json").write_text(
-            json.dumps(structure, ensure_ascii=False, indent=2), encoding="utf-8")
-        (result.paths.generated_dir / "studio_findings.json").write_text(
-            json.dumps({"source": str(source), "findings": notes}, ensure_ascii=False, indent=2), encoding="utf-8")
-    return {"project": str(result.paths.project) if result.written and result.paths else None,
-            "word": str(result.paths.docx) if result.written and result.paths else None,
-            "diagnostics": result.diagnostics.to_dict()["diagnostics"], "findings": notes}
 
 
 def create_from_queries(name: str, query_files: dict[str, Path], projects_dir: Path,

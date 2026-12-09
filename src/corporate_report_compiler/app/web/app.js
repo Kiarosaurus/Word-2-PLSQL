@@ -149,7 +149,7 @@ function renderLibrary() {
   }
   if (!list.length) {
     box.append(el("p", { class: "empty" }, state.projects.some((item) => !item.demo) ? "Ningún proyecto coincide." :
-      "Todavía no hay proyectos. Cree uno desde un Word o desde Oracle Reports, o abra el ejemplo."));
+      "Todavía no hay proyectos. Cree uno desde un Word o abra el ejemplo."));
   }
   const groups = new Map();
   for (const item of list) {
@@ -1709,13 +1709,24 @@ function descriptionFields(value) {
       "«P31 - EJ_MATERIALES - Control de materiales». Sin descripción queda «P31 - EJ_MATERIALES».")];
 }
 
+async function pickFile(picker) {
+  const key = `fileDialog.${picker}.directory`;
+  let directory = null;
+  try { directory = localStorage.getItem(key); } catch (error) { /* sin almacenamiento */ }
+  const picked = await call(picker, directory);
+  if (picked.path && picked.directory) {
+    try { localStorage.setItem(key, picked.directory); } catch (error) { /* sin almacenamiento */ }
+  }
+  return picked;
+}
+
 // Reporte original opcional: con él, los marcadores se resuelven con el Modelo de Datos de Reports
-// (lo mismo que «new --reports» en la línea de comandos).
+// (lo mismo que «proyecto crear --word … --reports …» en la línea de comandos).
 function reportsField() {
   const input = el("input", { type: "text", id: "reports", value: "", readonly: "readonly",
                               placeholder: "Ninguno", autocomplete: "off" });
   const pick = el("button", { type: "button", onclick: () => run(async () => {
-    const picked = await call("pick_rdf");
+    const picked = await pickFile("pick_rdf");
     if (picked.path) input.value = picked.path;
   }) }, "Examinar…");
   const clear = el("button", { type: "button", class: "link", onclick: () => { input.value = ""; } }, "Quitar");
@@ -1898,7 +1909,7 @@ async function showWordHelp(start = "rdf") {
 }
 
 async function newFromDocx() {
-  const picked = await call("pick_docx");
+  const picked = await pickFile("pick_docx");
   if (!picked.path) return;
   const replaces = picked.replaces || [];
   const body = [el("p", {}, `Se creará el proyecto a partir de ${picked.name}.`),
@@ -1923,26 +1934,6 @@ async function newFromDocx() {
     created = await call("new_from_docx", picked.path, page, replaces.length > 0, description, reports);
   } finally { done(); }
   await afterCreation(created, [...creationNote(created), ...(created.summary ? [el("pre", {}, created.summary)] : [])]);
-}
-
-async function newFromRdf() {
-  const picked = await call("pick_rdf");
-  if (!picked.path) return;
-  const choice = await ask({ title: "Nuevo proyecto desde Oracle Reports",
-    body: [el("p", {}, `Se creará el proyecto y su Word inicial a partir de ${picked.name}.`),
-      el("label", { for: "page" }, "Página APEX de los filtros (P42_…)"), pageInput(""),
-      el("p", { class: "hint" }, "Déjelo vacío para usar XX y cambiarlo después."),
-      ...descriptionFields("")],
-    buttons: [{ label: "Cancelar", value: null }, { label: "Crear", value: true, primary: true }] });
-  if (!choice) return;
-  const page = $("page").value;
-  const description = $("description").value;
-  const done = busy("Nuevo proyecto desde Oracle Reports", "Convirtiendo el reporte y creando el Word inicial…");
-  let created;
-  try { created = await call("new_from_rdf", picked.path, page, description); } finally { done(); }
-  const findings = created.findings || [];
-  await afterCreation(created, [...creationNote(created), ...(findings.length ? [el("p", {}, "Revise a mano:"),
-    el("ul", {}, findings.map((text) => el("li", {}, text)))] : [])]);
 }
 
 async function afterCreation(created, extra) {
@@ -2361,7 +2352,6 @@ function bind() {
   });
   $("new-docx").addEventListener("click", () => run(newFromDocx));
   $("new-help").addEventListener("click", () => run(() => showWordHelp()));
-  $("new-rdf").addEventListener("click", () => run(newFromRdf));
   $("back").addEventListener("click", () => run(showLibrary));
   $("open-word").addEventListener("click", () => run(async () => {
     await call("open_word");

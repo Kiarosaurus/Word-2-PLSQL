@@ -1,7 +1,7 @@
 """Lo que pide la ventana de trabajo, resuelto con las funciones del compilador.
 
 Aquí no se reimplementa ninguna regla: se valida y compila con ``validate_project`` /
-``compile_project``, se crean proyectos con ``import_docx`` / ``create_from_rdf``, se
+``compile_project``, se crean proyectos con ``import_docx``, se
 guardan versiones con ``versions`` y cada diagnóstico llega con su lugar en el Word
 (``source_map``). Todo devuelve diccionarios simples, listos para enviarse como JSON.
 Este módulo no depende de la ventana: se prueba sin abrirla.
@@ -593,28 +593,6 @@ class Workbench:
             payload["project"] = self.open(folder.relative_to(self.root).as_posix())
         return payload
 
-    def new_from_rdf(self, rdf: str, page: str = "", description: str | None = None) -> dict[str, Any]:
-        from ..studio import create_from_rdf
-
-        page = self._page(page)
-        source = Path(rdf)
-        target = find_folder(self.root, source.stem.removesuffix(".reports"))
-        if target.exists():
-            raise ServiceError(f"Ya existe el proyecto «{target.name}». Ábralo desde la biblioteca.")
-        try:
-            created = create_from_rdf(source, self.root, page=page)
-        except (ValueError, FileExistsError) as exc:
-            raise ServiceError(str(exc)) from exc
-        items = [dict(item, where=describe_origin(item.get("origin"))) for item in created.get("diagnostics", [])]
-        payload: dict[str, Any] = {"created": bool(created.get("project")), "items": items,
-                                   "findings": created.get("findings") or []}
-        if created.get("project"):
-            report = Path(created["project"]).resolve()
-            folder, payload["note"] = self._name_folder(report.parent.parent, report.name[:-len(PROJECT_SUFFIX)],
-                                                        page, description)
-            payload["project"] = self.open(folder.relative_to(self.root).as_posix())
-        return payload
-
     # ------------------------------------------------------------ nombre de la carpeta
     def project_name(self, description: str | None = None) -> str:
         """El nombre que tendría la carpeta: la página de los Page Items, el código y la descripción."""
@@ -866,7 +844,7 @@ class Workbench:
         return steps
 
     def open_sql_folder(self, which: str, opener: Callable[[str], Any] | None = None) -> None:
-        """Abre la carpeta del motor (sql/modo_layout) o la del proyecto."""
+        """Abre la carpeta del motor (sql/) o la del proyecto."""
 
         from ..apex_guide import SQL_ROOT
 
@@ -874,7 +852,7 @@ class Workbench:
         if which == "project":
             folder = project.folder
         elif which == "engine":
-            folder = SQL_ROOT / "modo_layout"
+            folder = SQL_ROOT
         else:
             raise ServiceError(f"Carpeta desconocida: {which}.")
         if not folder.is_dir():

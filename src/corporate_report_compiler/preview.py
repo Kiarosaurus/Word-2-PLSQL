@@ -2,7 +2,7 @@
 
 No vuelve a leer el Word ni repite reglas del compilador: dibuja el ``layout.json`` que el
 compilador ya produjo (el mismo que recibe RPT_LAYOUT en Oracle) **con el mismo algoritmo que
-RPT_LAYOUT usa en APEX** (``sql/modo_layout/rpt_layout.pkb``):
+RPT_LAYOUT usa en APEX** (``sql/rpt_layout.pkb``):
 
 * los anchos de Helvetica de RPT_PDF (WinAnsi, en milésimas de em) para cortar las líneas
   palabra por palabra, las palabras sin espacios letra por letra y recortar las celdas «clip»;

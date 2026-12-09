@@ -21,7 +21,7 @@ Actúa como especialista del **Compilador de reportes APEX**. Responde en españ
 
 Para migraciones, el prompt marca la confianza del nombre con color de fuente. Verde es alta, amarillo media y violeta baja. Revisa nombres contra el diseño original. En las plantillas, el valor impreso puede heredar el color de fuente, así que normaliza los marcadores revisados según el diseño final. El **resaltado rojo** del compilador se reserva para errores de estructura de grupos.
 
-El camino común es **Nuevo desde Word… → SQL → Problemas → Vista previa → Compilar → Paso a paso para APEX**. **Nuevo desde Oracle Reports…** puede crear un Word inicial desde el modelo, que luego se ajusta en Word.
+El flujo es **Nuevo desde Word… → SQL → Problemas → Vista previa → Compilar → Paso a paso para APEX**.
 
 ## Contrato práctico de la plantilla Word
 
@@ -85,7 +85,7 @@ No hay límite de filas: el volumen se controla con los filtros. Pruebe el repor
 
 ## Migración desde Oracle Reports
 
-Con el `.rdf` (o su `.xml`), el compilador lee el Modelo de Datos: consultas, grupos, fórmulas, resúmenes, parámetros y máscaras. Se usa al crear el proyecto (**Nuevo desde Oracle Reports…**, o **Nuevo desde Word…** con el `.rdf` en «Reporte original»).
+Al crear el proyecto con **Nuevo desde Word…**, adjunta el `.rdf` o el XML exportado en **Reporte original** para importar el Modelo de Datos, que contiene consultas, grupos, fórmulas, resúmenes, parámetros y máscaras.
 
 - `{{AUTO:F_CAMPO}}` usa el nombre del campo del Paper Layout (o su origen) y el compilador elige el marcador según el modelo y la posición: fuera del detalle, `FIELD`; en la fila que se repite, `COLUMN`; bajo el detalle, un resumen pasa a `SUM`. Si hay más de una lectura posible, avisa con `LAYOUT-TOKEN-010` y no adivina: escriba el marcador explícito, que siempre tiene prioridad.
 - Las fórmulas PL/SQL se convierten y quedan en `generado\codigo_reports\`. Lo que no se pudo convertir solo (por ejemplo, llamadas `SRW` que no tienen equivalente) aparece en **Problemas** (`LAYOUT-REPORTS-…`) con el archivo que hay que revisar.
@@ -114,7 +114,7 @@ Cada mensaje tiene un código `FAMILIA-NNN`. Los **errores** detienen la compila
 | `SQL`, `SQL-REV` | Consultas y su revisión | SQL que acompaña al Word |
 | `PROJECT`, `LAYOUT-PROJECT` | El `.report.json` | Archivos del proyecto |
 | `REPORTS`, `LAYOUT-REPORTS`, `LAYOUT-DBLINK` | Modelo de Oracle Reports y DB links | Migración desde Oracle Reports |
-| `FILE`, `IO`, `GUIDE` | Archivos abiertos, permisos y carga del Word | Manual de uso, sección 04 |
+| `FILE`, `IO`, `GUIDE` | Archivos abiertos, permisos y carga del Word | [Manual de uso, paso 03](Manual_de_uso.md#03--cargue-el-word-y-abra-el-proyecto) |
 
 ## Dónde actuar en el programa
 
