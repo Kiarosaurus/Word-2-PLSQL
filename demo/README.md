@@ -9,9 +9,10 @@ Estado de cuenta ficticio de una alumna de una academia de demostración. Es el 
 | `rpt_cuenta_academica.sql` | El package del reporte, para SQL Workshop. |
 | `apex_process.sql` | El proceso de descarga de la página 71 (items `P71_COD_ALUMNO` y `P71_CON_MORA`). |
 | `datos_prueba.sql` | Las tablas de prueba `PRUEBAP_ALUMNO*`: las crea solo si no existen y nunca borra datos. |
-| `ejemplo_cuenta_academica.pdf` | El PDF de referencia, cuando se guarda después de instalar la demo en APEX. |
 
 La ventana del compilador muestra una copia de trabajo de esta carpeta en `proyectos/demo/cuenta_academica`. Esa copia se renueva sola mientras no se modifique.
+
+Puede descargar el PDF de la demo después de instalarla y ejecutarla en APEX.
 
 Después de cambiar el Word o las consultas, recompile con `python -m corporate_report_compiler compilar --project demo/generado/cuenta_academica.report.json` y confirme los archivos generados.
 

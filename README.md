@@ -15,3 +15,18 @@ En la biblioteca del compilador, el botón **?** da acceso al manual, a la guía
 - [Crear un reporte desde una idea](docs/PROMPT_IA_NUEVO_REPORTE.txt)
 
 Para instalar en un equipo sin Internet, vea el Manual de uso, sección 12.
+
+## Estructura del repositorio
+
+| Ruta | Contenido |
+|---|---|
+| `src/corporate_report_compiler/` | Compilador, línea de comandos y aplicación de escritorio. |
+| `scripts/` | Lanzadores portables y preparación de dependencias para Windows. |
+| `sql/` | Motores reutilizables de Oracle y guía de instalación. |
+| `docs/` | Manual, guía para IA, prompts y capturas. |
+| `demo/` | Ejemplo ficticio reproducible que se puede compartir. |
+| `proyectos/` | Carpeta de trabajo local. Guarda Word, consultas, definiciones, resultados de compilación y versiones. Git la ignora completa. |
+
+`Abrir compilador.bat` prepara el entorno de Windows y llama a `scripts/launch_app.pyw` para abrir la ventana. `scripts/launch_compiler.py` permite usar la línea de comandos desde una copia del repositorio. `scripts/Preparar dependencias.bat` descarga a `vendor/wheels/` los paquetes de `requirements.txt` para instalar sin Internet. `pyproject.toml` define el paquete y sus puntos de entrada al instalarlo con Python.
+
+Use datos ficticios en documentación, capturas, ejemplos de ayuda y pruebas. Mantenga los nombres de proyectos internos, consultas, esquemas, enlaces de base de datos y resultados reales en `proyectos/` o en otra carpeta fuera del repositorio. Antes del commit, revise las rutas y el contenido preparado con `git diff --cached --name-status` y `git diff --cached`. Al cambiar un Word, PDF o captura de ejemplo, revise también su contenido y metadatos.

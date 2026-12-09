@@ -23,11 +23,20 @@ dist/
 wheels/
 tmp/
 
-# proyectos/: work data, never versioned (the synthetic demo lives in demo/)
+# Local project data and working copies of the synthetic demo
 /proyectos/
 
-# Backups left by re-importing a DOCX into proyectos/<nombre>/ (older versions of the tool)
-proyectos/**/*.bak
+# Project definitions and Oracle Reports sources exported outside proyectos/
+*.[rR][dD][fF]
+*.reports.xml
+*.report.json
+!/demo/**/*.report.json
+
+# Local offline installer and environment settings
+/vendor/
+.env
+.env.*
+!.env.example
 
 # Local project versions (up to 3 per project, never shared)
 .versiones/

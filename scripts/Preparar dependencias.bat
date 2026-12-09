@@ -4,10 +4,10 @@ rem (las de requirements.txt: python-docx, pywebview, sqlfluff, pywin32 y las su
 rem para instalarlo en equipos sin conexion. Anota en vendor\wheels\PYTHON_VERSION.txt
 rem la version de Python usada: las ruedas solo sirven para esa version.
 rem Ejecutelo una vez en un equipo con Internet y con la misma version de Python
-rem (3.12 o superior, 64 bits) que tendran los demas; luego copie la carpeta del
-rem compilador completa, con vendor\wheels. «Abrir compilador.bat» la usa sola.
+rem (3.12 o superior, 64 bits) que tendran los demas. Use una copia limpia del
+rem compilador y transfierala con vendor\wheels. "Abrir compilador.bat" la usa sola.
 setlocal
-cd /d "%~dp0"
+pushd "%~dp0.." || exit /b 1
 
 set "BASE_PY="
 py -3 -c "import sys; sys.exit(sys.version_info < (3, 12))" >nul 2>&1
@@ -18,6 +18,7 @@ if not defined BASE_PY (
 )
 if not defined BASE_PY (
     echo No se encontro Python 3.12 o superior.
+    popd
     pause
     exit /b 1
 )
@@ -26,6 +27,7 @@ if not defined BASE_PY (
 if errorlevel 1 (
     echo.
     echo No se pudieron preparar las dependencias. Revise la conexion a Internet.
+    popd
     pause
     exit /b 1
 )
@@ -33,4 +35,6 @@ if errorlevel 1 (
 echo.
 echo Listo: dependencias en vendor\wheels para Python
 type vendor\wheels\PYTHON_VERSION.txt
+popd
 pause
+exit /b 0

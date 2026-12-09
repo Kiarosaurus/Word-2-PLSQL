@@ -1,7 +1,7 @@
 @echo off
 rem Abre el Compilador de reportes APEX desde la carpeta donde se encuentre.
 rem La primera vez en un equipo nuevo crea .venv e instala python-docx, pywebview, sqlfluff y pywin32.
-rem Si existe vendor\wheels (Preparar dependencias.bat), se instala sin conexion.
+rem Si existe vendor\wheels (scripts\Preparar dependencias.bat), se instala sin conexion.
 setlocal
 cd /d "%~dp0"
 
@@ -31,7 +31,7 @@ if exist "vendor\wheels\" (
 if errorlevel 1 goto failed
 
 :run
-start "" "%VENV_PYW%" "%~dp0launch_app.pyw"
+start "" "%VENV_PYW%" "%~dp0scripts\launch_app.pyw"
 exit /b 0
 
 :nopython
@@ -54,7 +54,7 @@ if exist "vendor\wheels\" (
     )
 ) else (
     echo No se pudieron descargar las dependencias. Sin Internet, prepare vendor\wheels
-    echo con "Preparar dependencias.bat" en un equipo con conexion y copie esa carpeta.
+    echo con "scripts\Preparar dependencias.bat" en un equipo con conexion y copie esa carpeta.
 )
 pause
 exit /b 1

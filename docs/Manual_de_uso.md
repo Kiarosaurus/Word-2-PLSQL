@@ -206,9 +206,9 @@ Si el botón falla, vuelva al asistente y abra **Si algo falla**. Un objeto **IN
 <!-- word:pagina -->
 ## 12 · Instale el compilador en otro equipo
 
-Necesita Windows 10 u 11 con Microsoft Word y Python 3.12 o superior de 64 bits (al instalarlo, marque «Add python.exe to PATH»). Copie la carpeta completa del compilador y abra `Abrir compilador.bat`. La primera vez crea la carpeta `.venv` e instala lo que necesita; las siguientes abre la ventana directamente.
+Necesita Windows 10 u 11 con Microsoft Word y Python 3.12 o superior de 64 bits (al instalarlo, marque «Add python.exe to PATH»). Descargue y extraiga el ZIP de la rama del compilador en GitHub, o prepare un ZIP de los archivos del commit actual con `git archive --format=zip --output=../compilador-apex.zip HEAD`. Abra `Abrir compilador.bat` en la copia limpia. La primera vez crea la carpeta `.venv` e instala lo que necesita; las siguientes abre la ventana directamente. Los proyectos de trabajo y los registros locales quedan en el equipo de origen.
 
-**Sin Internet.** En un equipo con conexión y con la **misma versión de Python**, ejecute `Preparar dependencias.bat`: deja las dependencias en `vendor\wheels` y anota en `vendor\wheels\PYTHON_VERSION.txt` la versión usada. Copie la carpeta completa, con `vendor\wheels`, al equipo sin conexión; `Abrir compilador.bat` instala desde ahí sin usar la red.
+**Sin Internet.** En un equipo con conexión y con la **misma versión de Python**, ejecute `scripts\Preparar dependencias.bat` en la copia limpia. Guarda las dependencias en `vendor\wheels` y anota la versión usada en `vendor\wheels\PYTHON_VERSION.txt`. Transfiera esa copia y su carpeta `vendor\wheels` al equipo sin conexión. `Abrir compilador.bat` instala desde ahí sin usar la red.
 
 **Si la ventana no se abre.** La ventana usa Microsoft Edge WebView2, que viene con Windows actualizado. Si falta, un aviso lo dice; mientras tanto puede usar la línea de comandos (sección 13).
 
@@ -218,8 +218,8 @@ Necesita Windows 10 u 11 con Microsoft Word y Python 3.12 o superior de 64 bits 
 Todo lo de la ventana también se puede hacer desde la terminal, por ejemplo para automatizar. Desde la carpeta del compilador:
 
 ```
-.venv\Scripts\python.exe launch_compiler.py validar --project "proyectos\P42 - ventas"
-.venv\Scripts\python.exe launch_compiler.py compilar --help
+.venv\Scripts\python.exe scripts\launch_compiler.py validar --project "demo\generado\cuenta_academica.report.json"
+.venv\Scripts\python.exe scripts\launch_compiler.py compilar --help
 ```
 
 `--project` acepta la carpeta del proyecto, su `.report.json` o su Word. Cada comando explica sus opciones con `--help`.
