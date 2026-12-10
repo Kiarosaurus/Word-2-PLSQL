@@ -775,7 +775,8 @@ class _Engine:
         limit = max(_num(w) - li - ri - fi, 0.1)
         cursor = y + _num(para.get("bf"))
         resolved: dict[tuple[int, int], str] = {}
-        visible = markers = False
+        visible = bool(para.get("im"))
+        markers = False
         if para.get("si") and not self._para_shown(para["si"]):
             if draw and self.query is None:     # como el motor: no ocupa alto; con «Resaltar datos», una marca
                 self._collapsed(x, y, w, "SHOW_IF_NONZERO: " + ", ".join(para["si"]) + " vacías o en 0")
@@ -783,6 +784,9 @@ class _Engine:
         for i, line in enumerate(lines):
             for j, run in enumerate(line):
                 raw = str(run.get("t") or "")
+                if "img" in run:
+                    visible = True
+                    break
                 if "{{" in raw:
                     markers = True
                 resolved[i, j] = self.resolve(raw)
@@ -802,7 +806,7 @@ class _Engine:
         marker_states: dict[tuple[int, int], list[Any]] = {}
         for i, line in enumerate(lines):
             height = max((_num(run.get("s")) for run in line), default=0.0) or _num(para.get("es"), 8) or 8
-            height *= 1.2 * PT_TO_MM
+            height = max(height * 1.2 * PT_TO_MM, max((_num(run.get("h")) for run in line if "img" in run), default=0.0))
             pieces: list[list[Any]] = []    # [texto, índice del fragmento, ancho]
             used = [0.0]
             pending: str | None = None
@@ -829,9 +833,12 @@ class _Engine:
                     else:
                         left = x + li + first_indent
                     for text, index, width in pieces:
-                        marker_state = marker_states.setdefault((i, index), [-1, False])
-                        self._text(left, state["y"], height, text, line[index], width,
-                                   f"{paragraph_id}-{i}-{index}", marker_state, label_path, label_original)
+                        if "img" in line[index]:
+                            self._image(left, state["y"] + max(height - _num(line[index].get("h")), 0), line[index])
+                        else:
+                            marker_state = marker_states.setdefault((i, index), [-1, False])
+                            self._text(left, state["y"], height, text, line[index], width,
+                                       f"{paragraph_id}-{i}-{index}", marker_state, label_path, label_original)
                         left += width
                 state["y"] += height
                 pieces.clear()
@@ -847,9 +854,14 @@ class _Engine:
             full = False
             for j, run in enumerate(line):
                 if "img" in run:
-                    self.images += 1
                     if draw:
-                        self._image(x + li, state["y"], run)
+                        self.images += 1
+                    image_w = _num(run.get("w"))
+                    if used[0] > 0 and used[0] + image_w > state["limit"]:
+                        finish()
+                    pieces.append([None, j, image_w])
+                    used[0] += image_w
+                    continue
                 text = resolved[i, j] if (i, j) in resolved else self.resolve(str(run.get("t") or ""))
                 if clip:
                     if text:
@@ -890,7 +902,31 @@ class _Engine:
                             add(char, j, char_width)
                     pending = pending_run = None
             finish()
+        if draw:
+            self._floating_images(para, x, y, w, state["y"] - y)
         return state["y"] + _num(para.get("af")) - y
+
+    def _floating_images(self, para: dict[str, Any], x: float, y: float, w: float, h: float) -> None:
+        """Sitúa el contorno de las imágenes flotantes con las referencias del Word."""
+
+        page_w = _num(self.page_def.get("w"), 210)
+        page_h = _num(self.page_def.get("h"), 297)
+        mt, mb = _num(self.page_def.get("mt")), _num(self.page_def.get("mb"))
+        for image in para.get("im") or []:
+            self.images += 1
+            x_base, x_span = {"C": (x, w), "M": (self.left, self.width), "G": (0, page_w)}.get(
+                image.get("hr"), (x, w))
+            y_base, y_span = {"P": (y, h), "M": (mt, page_h - mt - mb), "G": (0, page_h)}.get(
+                image.get("vr"), (y, h))
+
+            def coordinate(base: float, span: float, size: float, offset: str, align: str) -> float:
+                if offset in image:
+                    return base + _num(image[offset])
+                return base + {"C": (span - size) / 2, "R": span - size, "B": span - size}.get(
+                    image.get(align), 0)
+
+            self._image(coordinate(x_base, x_span, _num(image.get("w")), "hx", "ha"),
+                        coordinate(y_base, y_span, _num(image.get("h")), "vy", "va"), image)
 
     def _para_shown(self, names: list[str]) -> bool:
         """{{SHOW_IF_NONZERO}} de un párrafo, como el motor: alguna columna con valor distinto de 0."""
@@ -949,7 +985,7 @@ class _Engine:
 
     def _image(self, x: float, y: float, run: dict[str, Any]) -> None:
         name = html.escape(str(run.get("img")))
-        self._emit(f'<div class="image" title="{name}: RPT_LAYOUT todavía no dibuja imágenes" style="left:{x:.3f}mm;'
+        self._emit(f'<div class="image" title="{name}: archivo estático de APEX; el PDF usa la imagen real" style="left:{x:.3f}mm;'
                    f'top:{y:.3f}mm;width:{_num(run.get("w"), 20):.3f}mm;height:{_num(run.get("h"), 10):.3f}mm">'
                    f"{name}</div>")
 
@@ -1644,7 +1680,7 @@ def render(definition: dict[str, Any], mode: str = "normal", *, title: str = "",
         summary += (f" · {engine.overflows} {'fila o párrafo no cabe' if engine.overflows == 1 else 'filas o párrafos no caben'}"
                     " en una hoja (línea roja): en el PDF se sale por debajo")
     if engine.images:
-        summary += f" · {engine.images} imagen(es): RPT_LAYOUT todavía no las dibuja"
+        summary += f" · {engine.images} imagen(es): aquí se muestra su posición; el PDF usa los archivos de APEX"
     errors = "".join(f"<div class=\"error\">En APEX el reporte fallaría: {html.escape(message)}.</div>"
                      for message in engine.errors)
     field_names = {match.group(2).upper() for match in VALUE_PATTERN.finditer(

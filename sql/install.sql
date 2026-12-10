@@ -1,10 +1,10 @@
 -- Motor PDF del modo layout: se instala una sola vez por parsing schema.
 -- SQLcl o SQL*Plus desde esta carpeta: @install.sql
 -- SQL Workshop > SQL Scripts: ejecute los cinco archivos en este orden.
--- rpt_zlib.sql (Java) comprime las páginas; sin Java falla solo ese paso y los PDF salen sin
--- comprimir: en ese caso quite la línea WHENEVER o ejecute los demás archivos por separado.
+-- rpt_zlib.sql (Java) comprime las páginas y permite PNG (incluida su transparencia).
+-- Sin Java, ejecute los demás archivos por separado y use imágenes JPG.
 WHENEVER SQLERROR EXIT FAILURE
-PROMPT RptZlib (compresión de las páginas, Java)...
+PROMPT RptZlib (compresión e imágenes PNG, Java)...
 @@rpt_zlib.sql
 PROMPT RPT_PDF (dibujo de PDF en PL/SQL)...
 @@rpt_pdf.pks

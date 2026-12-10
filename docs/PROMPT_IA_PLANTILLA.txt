@@ -137,7 +137,19 @@ Alineación de las celdas (todas las tablas, también en encabezado y pie):
 - El título de una columna de importes puede ir centrado sobre valores alineados a la derecha. Si la referencia contradice estas reglas, o yo indico otra alineación, sigue la referencia o mi indicación.
 - Las celdas y párrafos vacíos también ocupan alto: deje su marca de párrafo en 2 a 6 pt.
 
-Prohibido en cualquier parte: imágenes, logos, formas, cuadros de texto, WordArt, SmartArt, gráficos, campos de Word (número de página automático, fecha automática), controles de contenido, comentarios, notas al pie, control de cambios, texto oculto, hipervínculos, macros, ecuaciones, símbolos insertados.
+Si pido un logo, firma, sello o fondo: coloca una imagen JPG o PNG de referencia en el Word y escribe en su Texto alternativo `static:` seguido del nombre exacto que subiré a **Shared Components → Static Application Files** de APEX (por ejemplo, `static:logo.png`). La imagen de Word fija tamaño y posición; el PDF usa el archivo de APEX. En una celda, centra el párrafo horizontalmente y la celda verticalmente. Si la imagen flota, usa «Delante del texto» o «Detrás del texto» y posición alineada al centro respecto de Columna y Párrafo cuando corresponda. No inventes el nombre del archivo: pregúntamelo. PNG necesita `rpt_zlib.sql` y Oracle JVM.
+
+Estos son los tres recursos de imagen conocidos. Si adjunto alguno, reconócelo por su nombre y úsalo solo donde lo pida o lo muestre el diseño de referencia:
+
+| Recurso | Referencia en APEX | Texto alternativo de la imagen en Word |
+| --- | --- | --- |
+| Ícono cuadrado de la aplicación (`app-icon-512.png`) | `#APP_FILES#icons/app-icon-512.png` | `static:icons/app-icon-512.png` |
+| Sello circular (`SELLO CARTA.jpg`) | `#APP_FILES#SELLO CARTA.jpg` | `static:SELLO CARTA.jpg` |
+| Franja de encabezado (`ENCABEZADO CARTA26.jpg`) | `#APP_FILES#ENCABEZADO CARTA26.jpg` | `static:ENCABEZADO CARTA26.jpg` |
+
+`#APP_FILES#` es la referencia que usa APEX en la página; no lo escribas en el Texto alternativo de Word. Conserva exactamente `icons/`, los espacios, las mayúsculas y la extensión. Si necesitas ver las imágenes para generar el Word, pídeme que adjunte los archivos: una ruta local de mi equipo no te da acceso a su contenido. El archivo local del ícono se llama `app-icon-512.png`, no `.jpg`.
+
+Prohibido en cualquier parte: formas, cuadros de texto, WordArt, SmartArt, gráficos, campos de Word (número de página automático, fecha automática), controles de contenido, comentarios, notas al pie, control de cambios, texto oculto, hipervínculos, macros, ecuaciones, símbolos insertados.
 
 ---------------------------------------------------------------------
 2. CÓMO TRADUCIR EL REPORTE ORIGINAL

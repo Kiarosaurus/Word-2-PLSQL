@@ -82,12 +82,18 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     -- microsegundos y una tabla de miles de filas hacía cientos de millones.
     TYPE t_list IS TABLE OF PLS_INTEGER INDEX BY PLS_INTEGER;     -- índices de filas o bloques
     TYPE t_nums IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
-    TYPE r_run IS RECORD (                     -- texto con un solo formato ('ln' de un párrafo)
-        t VARCHAR2(32767), f NUMBER, s NUMBER, c VARCHAR2(4000), u BOOLEAN, x BOOLEAN);
+    TYPE r_run IS RECORD (                     -- texto o imagen en línea ('ln' de un párrafo)
+        t VARCHAR2(32767), f NUMBER, s NUMBER, c VARCHAR2(4000), u BOOLEAN, x BOOLEAN,
+        img VARCHAR2(4000), iw NUMBER, ih NUMBER);
     TYPE r_line IS RECORD (ini PLS_INTEGER, cnt PLS_INTEGER);       -- g_runs(ini .. ini + cnt - 1)
+    TYPE r_picture IS RECORD (
+        img VARCHAR2(4000), w NUMBER, h NUMBER, z VARCHAR2(1),
+        hr VARCHAR2(1), vr VARCHAR2(1), hx NUMBER, vy NUMBER,
+        ha VARCHAR2(1), va VARCHAR2(1));
     TYPE r_para IS RECORD (
         al VARCHAR2(4000), bf NUMBER, af NUMBER, es NUMBER, li NUMBER, ri NUMBER, fi NUMBER,
         ini PLS_INTEGER, cnt PLS_INTEGER,                            -- g_lines(ini ..)
+        im_ini PLS_INTEGER, im_cnt PLS_INTEGER,                        -- imágenes flotantes
         si VARCHAR2(4000));                     -- {{SHOW_IF_NONZERO}} del párrafo: CONSULTA.COLUMNA separadas por comas
     TYPE r_side IS RECORD (ok BOOLEAN, w NUMBER, c VARCHAR2(4000), st VARCHAR2(4000));
     TYPE r_cell IS RECORD (
@@ -112,6 +118,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         s_x NUMBER, s_width NUMBER, s_before NUMBER, s_tail NUMBER,
         para PLS_INTEGER, tbl PLS_INTEGER);
     TYPE t_runs    IS TABLE OF r_run    INDEX BY PLS_INTEGER;
+    TYPE t_pictures IS TABLE OF r_picture INDEX BY PLS_INTEGER;
     TYPE t_lines   IS TABLE OF r_line   INDEX BY PLS_INTEGER;
     TYPE t_paras   IS TABLE OF r_para   INDEX BY PLS_INTEGER;
     TYPE t_cells   IS TABLE OF r_cell   INDEX BY PLS_INTEGER;
@@ -121,6 +128,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     TYPE t_blocks  IS TABLE OF r_block  INDEX BY PLS_INTEGER;
     TYPE t_blists  IS TABLE OF t_list   INDEX BY PLS_INTEGER;      -- listas de bloques
     g_runs    t_runs;
+    g_pictures t_pictures;
     g_lines   t_lines;
     g_paras   t_paras;
     g_cells   t_cells;
@@ -129,6 +137,12 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     g_tables  t_tables;
     g_blocks  t_blocks;
     g_blists  t_blists;
+    TYPE t_image_ids IS TABLE OF PLS_INTEGER INDEX BY VARCHAR2(255);
+    g_image_ids t_image_ids;       -- cada archivo estático se registra una vez por PDF
+    g_page_w NUMBER;
+    g_page_h NUMBER;
+    g_margin_top NUMBER;
+    g_margin_bottom NUMBER;
     -- Celdas que mide o dibuja table_row.
     c_row_all   CONSTANT PLS_INTEGER := 0;     -- todas las de la fila
     c_row_plain CONSTANT PLS_INTEGER := 1;     -- sin las de combinación vertical (van aparte)
@@ -1627,11 +1641,13 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     -- Párrafo: sus líneas quedan seguidas en g_lines y los textos de cada línea en g_runs.
     FUNCTION load_para(p_para IN JSON_OBJECT_T) RETURN PLS_INTEGER IS
         l_lines JSON_ARRAY_T := p_para.get_array('ln');
+        l_images JSON_ARRAY_T := p_para.get_array('im');
         l_line  JSON_ARRAY_T;
         l_item  JSON_OBJECT_T;
         l       r_para;
         l_ln    r_line;
         l_run   r_run;
+        l_picture r_picture;
         l_id    PLS_INTEGER;
     BEGIN
         l.al := p_para.get_string('al');
@@ -1662,9 +1678,28 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                 l_run.c := l_item.get_string('c');
                 l_run.u := l_item.has('u');
                 l_run.x := l_item.has('x');
+                l_run.img := CASE WHEN l_item.has('img') THEN l_item.get_string('img') END;
+                l_run.iw := CASE WHEN l_run.img IS NOT NULL THEN l_item.get_number('w') END;
+                l_run.ih := CASE WHEN l_run.img IS NOT NULL THEN l_item.get_number('h') END;
                 g_runs(g_runs.COUNT) := l_run;
             END LOOP;
             g_lines(g_lines.COUNT) := l_ln;
+        END LOOP;
+        l.im_ini := g_pictures.COUNT;
+        l.im_cnt := CASE WHEN l_images IS NULL THEN 0 ELSE l_images.get_size END;
+        FOR i IN 0 .. l.im_cnt - 1 LOOP
+            l_item := TREAT(l_images.get(i) AS JSON_OBJECT_T);
+            l_picture.img := l_item.get_string('img');
+            l_picture.w := l_item.get_number('w');
+            l_picture.h := l_item.get_number('h');
+            l_picture.z := l_item.get_string('z');
+            l_picture.hr := l_item.get_string('hr');
+            l_picture.vr := l_item.get_string('vr');
+            l_picture.hx := CASE WHEN l_item.has('hx') THEN l_item.get_number('hx') END;
+            l_picture.vy := CASE WHEN l_item.has('vy') THEN l_item.get_number('vy') END;
+            l_picture.ha := CASE WHEN l_item.has('ha') THEN l_item.get_string('ha') END;
+            l_picture.va := CASE WHEN l_item.has('va') THEN l_item.get_string('va') END;
+            g_pictures(g_pictures.COUNT) := l_picture;
         END LOOP;
         l_id := g_paras.COUNT;
         g_paras(l_id) := l;
@@ -1883,6 +1918,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     PROCEDURE clear_layout IS
     BEGIN
         g_runs.DELETE;
+        g_pictures.DELETE;
         g_lines.DELETE;
         g_paras.DELETE;
         g_cells.DELETE;
@@ -1899,16 +1935,83 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     END clear_layout;
 
     -- ------------------------ Medidas y dibujo ------------------------
+    FUNCTION static_image(p_name IN VARCHAR2) RETURN PLS_INTEGER IS
+        l_name VARCHAR2(4000) := TRIM(resolve(p_name));
+        l_app_id NUMBER;
+        l_data BLOB;
+    BEGIN
+        IF l_name IS NULL OR LENGTH(l_name) > 255 THEN
+            RAISE_APPLICATION_ERROR(-20740, 'RPT_LAYOUT: nombre de imagen estática vacío o demasiado largo.');
+        END IF;
+        IF g_image_ids.EXISTS(l_name) THEN
+            RETURN g_image_ids(l_name);
+        END IF;
+        l_app_id := TO_NUMBER(v('APP_ID'));
+        IF l_app_id IS NULL THEN
+            RAISE_APPLICATION_ERROR(-20740, 'RPT_LAYOUT: las imágenes static: requieren una aplicación APEX activa.');
+        END IF;
+        BEGIN
+            SELECT file_content INTO l_data
+              FROM apex_application_static_files
+             WHERE application_id = l_app_id AND file_name = l_name;
+        EXCEPTION
+            WHEN NO_DATA_FOUND THEN
+                RAISE_APPLICATION_ERROR(-20741, 'RPT_LAYOUT: no existe «' || l_name
+                    || '» en Static Application Files de la aplicación ' || l_app_id || '.');
+        END;
+        g_image_ids(l_name) := rpt_pdf.add_image(l_data);
+        RETURN g_image_ids(l_name);
+    END static_image;
+
+    FUNCTION placed(p_base IN NUMBER, p_span IN NUMBER, p_size IN NUMBER,
+                    p_offset IN NUMBER, p_align IN VARCHAR2) RETURN NUMBER IS
+    BEGIN
+        IF p_offset IS NOT NULL THEN RETURN p_base + p_offset; END IF;
+        RETURN p_base + CASE p_align WHEN 'C' THEN (p_span - p_size) / 2
+                                   WHEN 'R' THEN p_span - p_size
+                                   WHEN 'B' THEN p_span - p_size ELSE 0 END;
+    END placed;
+
+    PROCEDURE floating_images(p_para IN PLS_INTEGER, p_x IN NUMBER, p_y IN NUMBER,
+                              p_w IN NUMBER, p_h IN NUMBER) IS
+        l_pic r_picture;
+        l_x_base NUMBER;
+        l_x_span NUMBER;
+        l_y_base NUMBER;
+        l_y_span NUMBER;
+    BEGIN
+        FOR i IN 0 .. g_paras(p_para).im_cnt - 1 LOOP
+            l_pic := g_pictures(g_paras(p_para).im_ini + i);
+            CASE l_pic.hr
+                WHEN 'C' THEN l_x_base := p_x; l_x_span := p_w;
+                WHEN 'M' THEN l_x_base := g_left; l_x_span := g_width;
+                ELSE l_x_base := 0; l_x_span := g_page_w;
+            END CASE;
+            CASE l_pic.vr
+                WHEN 'P' THEN l_y_base := p_y; l_y_span := p_h;
+                WHEN 'M' THEN l_y_base := g_margin_top;
+                              l_y_span := g_page_h - g_margin_top - g_margin_bottom;
+                ELSE l_y_base := 0; l_y_span := g_page_h;
+            END CASE;
+            rpt_pdf.image(static_image(l_pic.img),
+                placed(l_x_base, l_x_span, l_pic.w, l_pic.hx, l_pic.ha),
+                placed(l_y_base, l_y_span, l_pic.h, l_pic.vy, l_pic.va),
+                l_pic.w, l_pic.h, CASE l_pic.z WHEN 'B' THEN 'B' ELSE 'M' END);
+        END LOOP;
+    END floating_images;
+
     FUNCTION line_height(p_line IN PLS_INTEGER, p_empty_size IN NUMBER) RETURN NUMBER IS
         l_max NUMBER := 0;
+        l_image NUMBER := 0;
     BEGIN
         FOR i IN 0 .. g_lines(p_line).cnt - 1 LOOP
-            l_max := GREATEST(l_max, g_runs(g_lines(p_line).ini + i).s);
+            l_max := GREATEST(l_max, NVL(g_runs(g_lines(p_line).ini + i).s, 0));
+            l_image := GREATEST(l_image, NVL(g_runs(g_lines(p_line).ini + i).ih, 0));
         END LOOP;
         IF l_max = 0 THEN
             l_max := NVL(p_empty_size, 8);
         END IF;
-        RETURN l_max * 1.2 * c_pt_to_mm;
+        RETURN GREATEST(l_max * 1.2 * c_pt_to_mm, l_image);
     END line_height;
 
     -- Párrafo: ajusta el texto ya resuelto al ancho disponible antes de medirlo o dibujarlo.
@@ -1975,6 +2078,15 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             l_w := l_w + p_width;
         END add_piece;
 
+        PROCEDURE add_image_piece(p_run_index IN PLS_INTEGER, p_width IN NUMBER) IS
+        BEGIN
+            l_count := l_count + 1;
+            l_fragments(l_count).txt := NULL;
+            l_fragments(l_count).run_index := p_run_index;
+            l_fragments(l_count).width_mm := p_width;
+            l_w := l_w + p_width;
+        END add_image_piece;
+
         PROCEDURE finish_line IS
             l_part PLS_INTEGER;
             l_part_w NUMBER;
@@ -2002,19 +2114,25 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                 END;
                 FOR j IN 1 .. l_count LOOP
                     l_part := g_lines(l_line).ini + l_fragments(j).run_index;
-                    rpt_pdf.set_font(g_runs(l_part).f, g_runs(l_part).s);
-                    rpt_pdf.set_text_color(NVL(g_runs(l_part).c, '000000'));
-                    rpt_pdf.text(l_x, l_y + l_h * 0.78, l_fragments(j).txt);
                     l_part_w := l_fragments(j).width_mm;
-                    IF l_part_w > 0 AND g_runs(l_part).u THEN
-                        rpt_pdf.line(l_x, l_y + l_h * 0.78 + g_runs(l_part).s * 0.12 * c_pt_to_mm,
-                                     l_x + l_part_w, l_y + l_h * 0.78 + g_runs(l_part).s * 0.12 * c_pt_to_mm,
-                                     g_runs(l_part).s / 16, NVL(g_runs(l_part).c, '000000'));
-                    END IF;
-                    IF l_part_w > 0 AND g_runs(l_part).x THEN
-                        rpt_pdf.line(l_x, l_y + l_h * 0.78 - g_runs(l_part).s * 0.3 * c_pt_to_mm,
-                                     l_x + l_part_w, l_y + l_h * 0.78 - g_runs(l_part).s * 0.3 * c_pt_to_mm,
-                                     g_runs(l_part).s / 16, NVL(g_runs(l_part).c, '000000'));
+                    IF g_runs(l_part).img IS NOT NULL THEN
+                        rpt_pdf.image(static_image(g_runs(l_part).img), l_x,
+                            l_y + GREATEST(l_h - g_runs(l_part).ih, 0),
+                            g_runs(l_part).iw, g_runs(l_part).ih);
+                    ELSE
+                        rpt_pdf.set_font(g_runs(l_part).f, g_runs(l_part).s);
+                        rpt_pdf.set_text_color(NVL(g_runs(l_part).c, '000000'));
+                        rpt_pdf.text(l_x, l_y + l_h * 0.78, l_fragments(j).txt);
+                        IF l_part_w > 0 AND g_runs(l_part).u THEN
+                            rpt_pdf.line(l_x, l_y + l_h * 0.78 + g_runs(l_part).s * 0.12 * c_pt_to_mm,
+                                         l_x + l_part_w, l_y + l_h * 0.78 + g_runs(l_part).s * 0.12 * c_pt_to_mm,
+                                         g_runs(l_part).s / 16, NVL(g_runs(l_part).c, '000000'));
+                        END IF;
+                        IF l_part_w > 0 AND g_runs(l_part).x THEN
+                            rpt_pdf.line(l_x, l_y + l_h * 0.78 - g_runs(l_part).s * 0.3 * c_pt_to_mm,
+                                         l_x + l_part_w, l_y + l_h * 0.78 - g_runs(l_part).s * 0.3 * c_pt_to_mm,
+                                         g_runs(l_part).s / 16, NVL(g_runs(l_part).c, '000000'));
+                        END IF;
                     END IF;
                     l_x := l_x + l_part_w;
                 END LOOP;
@@ -2063,6 +2181,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                 IF l_play.tail IS NOT NULL THEN
                     rpt_pdf.set_font(g_runs(l_play.tail).f, g_runs(l_play.tail).s);
                 END IF;
+                floating_images(p_para, p_x, p_y, p_w, l_y - p_y);
                 RETURN l_y + NVL(g_paras(p_para).af, 0) - p_y;
             END IF;
         END IF;
@@ -2074,10 +2193,15 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         -- Un párrafo de solo marcadores que quedan vacíos no ocupa alto (un campo sin dato no
         -- deja un hueco). Un párrafo en blanco del Word, en cambio, es un espacio a propósito
         -- (por ejemplo entre dos tablas) y conserva su alto.
+        IF g_paras(p_para).im_cnt > 0 THEN l_visible := TRUE; END IF;
         FOR i IN 0 .. l_line_count - 1 LOOP
             l_line := l_first_line + i;
             FOR j IN 0 .. g_lines(l_line).cnt - 1 LOOP
                 l_run := g_lines(l_line).ini + j;
+                IF g_runs(l_run).img IS NOT NULL THEN
+                    l_visible := TRUE;
+                    EXIT;
+                END IF;
                 IF INSTR(g_runs(l_run).t, '{{') > 0 THEN
                     l_markers := TRUE;
                 END IF;
@@ -2101,6 +2225,13 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             l_full := FALSE;
             FOR j IN 0 .. g_lines(l_line).cnt - 1 LOOP
                 l_run := g_lines(l_line).ini + j;
+                IF g_runs(l_run).img IS NOT NULL THEN
+                    IF l_w > 0 AND l_w + g_runs(l_run).iw > l_limit THEN
+                        finish_line;
+                    END IF;
+                    add_image_piece(j, g_runs(l_run).iw);
+                    CONTINUE;
+                END IF;
                 IF l_resolved.EXISTS(i * 10000 + j) THEN
                     l_text := l_resolved(i * 10000 + j);
                 ELSE
@@ -2181,6 +2312,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             finish_line;
         END LOOP;
         keep_play(FALSE);
+        IF p_draw THEN floating_images(p_para, p_x, p_y, p_w, l_y - p_y); END IF;
         RETURN l_y + NVL(g_paras(p_para).af, 0) - p_y;
     END paragraph;
 
@@ -3496,6 +3628,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
         g_queries := JSON_OBJECT_T.parse(p_queries);
         g_values  := JSON_OBJECT_T.parse(p_values);
         g_binds   := NVL(p_binds, t_binds());
+        g_image_ids.DELETE;
         g_scalars.DELETE;
         g_loaded.DELETE;
         g_empty.DELETE;
@@ -3566,6 +3699,10 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
             END;
         END LOOP;
 
+        g_page_w := l_page.get_number('w');
+        g_page_h := l_height;
+        g_margin_top := l_page.get_number('mt');
+        g_margin_bottom := l_page.get_number('mb');
         g_left  := l_page.get_number('ml');
         g_width := l_page.get_number('w') - g_left - l_page.get_number('mr');
         g_page := NULL; g_pages := NULL;          -- {{PAGE}} solo tiene sentido al dibujar encabezado y pie

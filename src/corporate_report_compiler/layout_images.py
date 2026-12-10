@@ -117,6 +117,8 @@ def read_picture(drawing: Any, *, in_cell: bool = False) -> dict[str, Any]:
         raise PictureError("tiene el Texto alternativo static: sin el nombre del archivo")
     if len(name) > MAX_NAME_LENGTH or re.search(r"[\x00-\x1f\x7f]", name):
         raise PictureError("tiene un nombre de archivo demasiado largo o con saltos de línea")
+    if "{{" not in name and not re.search(r"\.(?:jpe?g|png)$", name, re.IGNORECASE):
+        raise PictureError("debe usar un archivo JPG o PNG de Static Application Files")
     extent = frame.find(_tag(WP, "extent"))
     if extent is None:
         raise PictureError("no indica su tamaño")

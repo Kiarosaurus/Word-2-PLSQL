@@ -61,13 +61,15 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
     -- y rectángulo los vuelve a pedir (millones de veces en los reportes grandes).
     c_rgb_max     CONSTANT PLS_INTEGER := 1000;
     g_rgb_cache   t_rgb_cache;
-    -- Imágenes JPEG del documento: cada una es un objeto del PDF, que las hojas reutilizan.
+    -- Imágenes JPEG/PNG del documento: cada una es un objeto del PDF, que las hojas reutilizan.
     TYPE r_image IS RECORD (
         data   BLOB,                 -- copia temporal del archivo (se libera con NEW_DOCUMENT)
+        mask   BLOB,                 -- canal alfa del PNG, como SMask del PDF
         width  PLS_INTEGER,          -- píxeles
         height PLS_INTEGER,
         colors VARCHAR2(12),         -- DeviceGray, DeviceRGB o DeviceCMYK
-        invert BOOLEAN               -- CMYK de Adobe: tintas guardadas invertidas
+        invert BOOLEAN,              -- CMYK de Adobe: tintas guardadas invertidas
+        codec VARCHAR2(12)           -- DCTDecode (JPEG) o FlateDecode (PNG)
     );
     TYPE t_images IS TABLE OF r_image INDEX BY PLS_INTEGER;
     c_images_max  CONSTANT PLS_INTEGER := 500;   -- archivos distintos por documento
@@ -133,6 +135,10 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
     -- Clase Java RptZlib: se resuelve al llamarla, así el paquete compila aunque no esté.
     FUNCTION zlib_deflate(p_src IN BLOB, p_level IN NUMBER) RETURN BLOB
     AS LANGUAGE JAVA NAME 'RptZlib.deflate(oracle.sql.BLOB, int) return oracle.sql.BLOB';
+    FUNCTION png_rgb(p_src IN BLOB) RETURN BLOB
+    AS LANGUAGE JAVA NAME 'RptZlib.pngRgb(oracle.sql.BLOB) return oracle.sql.BLOB';
+    FUNCTION png_alpha(p_src IN BLOB) RETURN BLOB
+    AS LANGUAGE JAVA NAME 'RptZlib.pngAlpha(oracle.sql.BLOB) return oracle.sql.BLOB';
 
     FUNCTION to_ansi(p_text IN VARCHAR2) RETURN RAW IS
     BEGIN
@@ -198,6 +204,9 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
         FOR i IN 1 .. g_images.COUNT LOOP
             IF DBMS_LOB.ISTEMPORARY(g_images(i).data) = 1 THEN
                 DBMS_LOB.FREETEMPORARY(g_images(i).data);
+            END IF;
+            IF g_images(i).mask IS NOT NULL AND DBMS_LOB.ISTEMPORARY(g_images(i).mask) = 1 THEN
+                DBMS_LOB.FREETEMPORARY(g_images(i).mask);
             END IF;
         END LOOP;
         g_images.DELETE;
@@ -472,7 +481,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
         END check_orientation;
     BEGIN
         IF l_len IS NULL OR l_len < 4 OR DBMS_LOB.SUBSTR(p_data, 2, 1) <> HEXTORAW('FFD8') THEN
-            fail('no es un JPEG (por ahora solo se admiten archivos .jpg)');
+            fail('no es un JPEG ni un PNG válido');
         END IF;
         WHILE NOT l_found LOOP
             IF l_pos + 3 > l_len THEN
@@ -523,6 +532,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
             END IF;
         END LOOP;
         l_img.invert := l_adobe AND l_img.colors = 'DeviceCMYK';
+        l_img.codec := 'DCTDecode';
         RETURN l_img;
     END jpeg_info;
 
@@ -540,12 +550,52 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
         IF p_data IS NULL THEN
             RAISE_APPLICATION_ERROR(-20710, 'RPT_PDF: la imagen está vacía.');
         END IF;
-        l_img := jpeg_info(p_data);
+        IF DBMS_LOB.SUBSTR(p_data, 8, 1) = HEXTORAW('89504E470D0A1A0A') THEN
+            IF DBMS_LOB.GETLENGTH(p_data) < 24 THEN
+                RAISE_APPLICATION_ERROR(-20710, 'RPT_PDF: el PNG está incompleto.');
+            END IF;
+            l_img.width := TO_NUMBER(RAWTOHEX(DBMS_LOB.SUBSTR(p_data, 4, 17)), 'XXXXXXXX');
+            l_img.height := TO_NUMBER(RAWTOHEX(DBMS_LOB.SUBSTR(p_data, 4, 21)), 'XXXXXXXX');
+            IF l_img.width <= 0 OR l_img.height <= 0 OR l_img.width > 20000 OR l_img.height > 20000
+               OR l_img.width * l_img.height > 40000000 THEN
+                RAISE_APPLICATION_ERROR(-20710, 'RPT_PDF: tamaño PNG no admitido.');
+            END IF;
+            l_img.colors := 'DeviceRGB';
+            l_img.invert := FALSE;
+            l_img.codec := 'FlateDecode';
+            BEGIN
+                l_img.data := png_rgb(p_data);
+                l_img.mask := png_alpha(p_data);
+            EXCEPTION
+                WHEN OTHERS THEN
+                    IF l_img.data IS NOT NULL AND DBMS_LOB.ISTEMPORARY(l_img.data) = 1 THEN
+                        DBMS_LOB.FREETEMPORARY(l_img.data);
+                    END IF;
+                    RAISE_APPLICATION_ERROR(-20710,
+                        'RPT_PDF: no se pudo leer el PNG. Instale rpt_zlib.sql (Oracle JVM). ' || SQLERRM);
+            END;
+        ELSE
+            l_img := jpeg_info(p_data);
+        END IF;
         l_id := g_images.COUNT + 1;
-        g_images(l_id) := l_img;
-        -- La copia se crea en el elemento: asignar un LOB temporal ya lleno lo duplicaría.
+        g_images(l_id).width := l_img.width;
+        g_images(l_id).height := l_img.height;
+        g_images(l_id).colors := l_img.colors;
+        g_images(l_id).invert := l_img.invert;
+        g_images(l_id).codec := l_img.codec;
+        -- Las copias pertenecen al estado del documento y se liberan en NEW_DOCUMENT.
         DBMS_LOB.CREATETEMPORARY(g_images(l_id).data, TRUE);
-        DBMS_LOB.COPY(g_images(l_id).data, p_data, DBMS_LOB.GETLENGTH(p_data));
+        IF l_img.codec = 'DCTDecode' THEN
+            DBMS_LOB.COPY(g_images(l_id).data, p_data, DBMS_LOB.GETLENGTH(p_data));
+        ELSE
+            DBMS_LOB.COPY(g_images(l_id).data, l_img.data, DBMS_LOB.GETLENGTH(l_img.data));
+            DBMS_LOB.FREETEMPORARY(l_img.data);
+            IF l_img.mask IS NOT NULL THEN
+                DBMS_LOB.CREATETEMPORARY(g_images(l_id).mask, TRUE);
+                DBMS_LOB.COPY(g_images(l_id).mask, l_img.mask, DBMS_LOB.GETLENGTH(l_img.mask));
+                DBMS_LOB.FREETEMPORARY(l_img.mask);
+            END IF;
+        END IF;
         RETURN l_id;
     END add_image;
 
@@ -584,6 +634,8 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
         IF l_mode NOT IN ('N', 'M', 'B') THEN
             RAISE_APPLICATION_ERROR(-20711, 'RPT_PDF: modo de imagen no admitido ' || p_mode || '.');
         END IF;
+        -- El PNG con transparencia ya tiene SMask: Multiplicar alteraría sus colores.
+        IF l_mode = 'M' AND g_images(p_image).mask IS NOT NULL THEN l_mode := 'N'; END IF;
         IF g_current = 0 THEN
             RAISE_APPLICATION_ERROR(-20700, 'RPT_PDF: llame a NEW_DOCUMENT antes de dibujar.');
         END IF;
@@ -612,7 +664,10 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
         l_offsets t_offsets;
         l_images  PLS_INTEGER := g_images.COUNT;
         l_base    PLS_INTEGER := 6 + g_page_count * 2;     -- la imagen k es el objeto l_base + k
-        l_objects PLS_INTEGER := l_base + l_images;
+        l_objects PLS_INTEGER;
+        TYPE t_mask_numbers IS TABLE OF PLS_INTEGER INDEX BY PLS_INTEGER;
+        l_masks t_mask_numbers;
+        l_mask_count PLS_INTEGER := 0;
         l_kids    VARCHAR2(32767);
         l_res     VARCHAR2(32767) := '/Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >>';
         l_content BLOB;
@@ -671,6 +726,13 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
     BEGIN
         flush_buffer;                                       -- lo último dibujado aún está en el buffer
         g_compress_err := NULL;
+        FOR k IN 1 .. l_images LOOP
+            IF g_images(k).mask IS NOT NULL THEN
+                l_mask_count := l_mask_count + 1;
+                l_masks(k) := l_base + l_images + l_mask_count;
+            END IF;
+        END LOOP;
+        l_objects := l_base + l_images + l_mask_count;
         DBMS_LOB.CREATETEMPORARY(l_pdf, TRUE);
         DBMS_LOB.WRITEAPPEND(l_pdf, 15, HEXTORAW('255044462D312E340A25E2E3CFD30A'));  -- %PDF-1.4 + binario
 
@@ -720,17 +782,31 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
             END IF;
         END LOOP;
 
-        -- Imágenes: el JPEG tal cual (DCTDecode), una vez por documento.
+        -- Imágenes: JPEG sin recodificar; PNG RGB y su canal alfa comprimidos con FlateDecode.
         FOR k IN 1 .. l_images LOOP
             begin_object(l_base + k);
             append(l_pdf, '<< /Type /XObject /Subtype /Image /Width ' || g_images(k).width
                 || ' /Height ' || g_images(k).height || ' /ColorSpace /' || g_images(k).colors
                 || ' /BitsPerComponent 8'
                 || CASE WHEN g_images(k).invert THEN ' /Decode [1 0 1 0 1 0 1 0]' END
-                || ' /Filter /DCTDecode /Length ' || DBMS_LOB.GETLENGTH(g_images(k).data) || ' >>'
+                || CASE WHEN l_masks.EXISTS(k) THEN ' /SMask ' || l_masks(k) || ' 0 R' END
+                || ' /Filter /' || g_images(k).codec
+                || ' /Length ' || DBMS_LOB.GETLENGTH(g_images(k).data) || ' >>'
                 || CHR(10) || 'stream' || CHR(10));
             DBMS_LOB.APPEND(l_pdf, g_images(k).data);
             append(l_pdf, CHR(10) || 'endstream' || CHR(10) || 'endobj' || CHR(10));
+        END LOOP;
+        FOR k IN 1 .. l_images LOOP
+            IF l_masks.EXISTS(k) THEN
+                begin_object(l_masks(k));
+                append(l_pdf, '<< /Type /XObject /Subtype /Image /Width ' || g_images(k).width
+                    || ' /Height ' || g_images(k).height
+                    || ' /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode'
+                    || ' /Length ' || DBMS_LOB.GETLENGTH(g_images(k).mask) || ' >>'
+                    || CHR(10) || 'stream' || CHR(10));
+                DBMS_LOB.APPEND(l_pdf, g_images(k).mask);
+                append(l_pdf, CHR(10) || 'endstream' || CHR(10) || 'endobj' || CHR(10));
+            END IF;
         END LOOP;
 
         l_xref := DBMS_LOB.GETLENGTH(l_pdf);

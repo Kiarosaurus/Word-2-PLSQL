@@ -126,6 +126,16 @@
         <input id="mk-mask" type="hidden">
       </div>
       <div id="mk-list"></div>
+      <h3 class="section-title">Imagen estática de APEX
+        <button id="mk-image-help" class="mk-example" type="button" title="Cómo colocar una imagen de Static Application Files">?</button>
+      </h3>
+      <p class="hint">Suba un JPG o PNG a <strong>Shared Components → Static Application Files</strong> de su aplicación APEX.
+        Inserte una imagen en Word, ajuste su tamaño y escriba <code>static:nombre-del-archivo.png</code> en su
+        <strong>Texto alternativo</strong>. La imagen de Word indica el lugar; el PDF usa el archivo de APEX.</p>
+      <div class="block-form">
+        <label>Nombre exacto en APEX <input id="mk-image-name" type="text" placeholder="logo.png" autocomplete="off"></label>
+        <button id="mk-image-copy" type="button">Copiar texto alternativo</button>
+      </div>
       <h3 class="section-title">Insertar una tabla de datos</h3>
       <p class="hint">Sitúe el cursor en un párrafo vacío del Word, fuera de cualquier tabla. Se insertará una tabla
         de la consulta seleccionada, con títulos y una fila por cada registro. Puede añadir grupos y totales abajo.</p>

@@ -1024,6 +1024,29 @@ async function insertMarker(spec) {
   await insertChecked((force) => call("word_marker", ...args, force));
 }
 
+async function copyStaticImageName() {
+  const name = $("mk-image-name").value.trim();
+  if (!name || !/\.(jpe?g|png)$/i.test(name) || /[\r\n]/.test(name)) {
+    toast("Escriba el nombre exacto de un archivo JPG o PNG de Static Application Files.");
+    return;
+  }
+  await copyText(`static:${name}`, `Texto alternativo copiado: static:${name}`);
+}
+
+async function showStaticImageHelp() {
+  await openPopup("Imagen estática de APEX", () => [
+    el("p", {}, "El Word define el tamaño y la posición. Al generar el PDF, APEX busca el archivo por su nombre exacto en Shared Components → Static Application Files de esta aplicación."),
+    el("ol", {},
+      el("li", {}, "Suba un .jpg o .png a Static Application Files. Para PNG, instale rpt_zlib.sql en el esquema de APEX."),
+      el("li", {}, "En Word, coloque el cursor dentro de la celda o párrafo y use Insertar → Imágenes. Ajuste su tamaño."),
+      el("li", {}, "Abra el Texto alternativo de la imagen y escriba static:nombre-del-archivo.png. Puede copiarlo desde esta sección."),
+      el("li", {}, "Para centrarla en una celda, centre el párrafo horizontalmente y establezca la alineación vertical de la celda en Centro."),
+      el("li", {}, "Si elige Delante del texto o Detrás del texto, use Posición relativa a Columna y Párrafo y alinéela al centro en ambos ejes."),
+      el("li", {}, "Guarde el Word, compile, instale los RPT_PDF y RPT_LAYOUT actualizados y pruebe el PDF en APEX.")),
+    el("p", { class: "hint" }, "La Vista previa local señala la posición, pero solo APEX puede mostrar los archivos estáticos reales. Un nombre inexistente produce un error claro al generar el PDF.")
+  ]);
+}
+
 async function insertChecked(insert) {
   let result = await insert(false);
   if (!result.inserted && result.warning) {
@@ -2739,6 +2762,8 @@ function bind() {
   $("mk-custom-mask").addEventListener("input", () => updateMarkerFormat());
   updateMarkerFormat(true);
   $("mk-block").addEventListener("click", () => run(insertBlock));
+  $("mk-image-copy").addEventListener("click", () => run(copyStaticImageName));
+  $("mk-image-help").addEventListener("click", () => run(showStaticImageHelp));
   for (const button of document.querySelectorAll(".segmented button")) {
     button.addEventListener("click", () => setPreviewMode(button.dataset.mode));
   }

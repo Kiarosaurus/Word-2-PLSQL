@@ -7,7 +7,7 @@ La carpeta `sql` contiene solo los **motores comunes**: se instalan **una vez po
 ```
 sql\
   install.sql                      instalador para SQLcl o SQL*Plus
-  rpt_zlib.sql                     RptZlib (Java): comprime las hojas del PDF
+  rpt_zlib.sql                     RptZlib (Java): comprime hojas y prepara PNG con transparencia
   rpt_visor.sql                    RPT_VISOR: ver el PDF en una pestaña (disposition viewer)
   rpt_pdf.pks / rpt_pdf.pkb        RPT_PDF: dibuja el PDF
   rpt_layout.pks / rpt_layout.pkb  RPT_LAYOUT: interpreta el layout del Word
@@ -53,7 +53,7 @@ La revisión local no puede compilar contra la base ni generar un PDF real. Ante
 
 ## Instalación de RPT_PDF y RPT_LAYOUT
 
-Requisitos: Oracle Database 18c o superior (usa `JSON_OBJECT_T`) y el mismo parsing schema que los reportes. No necesita Java, servidores de impresión ni licencias.
+Requisitos: Oracle Database 18c o superior (usa `JSON_OBJECT_T`) y el mismo parsing schema que los reportes. Para JPG no necesita Java; para imágenes PNG sí necesita Oracle JVM y `rpt_zlib.sql`. No necesita servidores de impresión ni licencias adicionales.
 
 Con SQLcl o SQL*Plus desde la raíz del repositorio:
 
@@ -63,7 +63,7 @@ Con SQLcl o SQL*Plus desde la raíz del repositorio:
 
 Desde SQL Workshop > SQL Scripts, suba y ejecute en este orden: `rpt_zlib.sql`, `rpt_pdf.pks`, `rpt_pdf.pkb`, `rpt_layout.pks` y `rpt_layout.pkb`. Compruebe en Object Browser que los dos packages están VALID y que la clase Java `RptZlib` también lo está.
 
-`rpt_zlib.sql` crea la clase Java que comprime cada hoja del PDF (`/FlateDecode`): un reporte grande pesa una décima parte o menos. Requiere Java en la base (Oracle JVM). Sin ella, omita ese archivo: RPT_PDF compila igual y entrega los PDF sin comprimir; `rpt_pdf.compression_error` indica el motivo.
+`rpt_zlib.sql` crea la clase Java que comprime cada hoja del PDF (`/FlateDecode`) y convierte PNG a los planos RGB y alfa que incrusta el PDF. Requiere Oracle JVM. Sin ella, omita ese archivo: RPT_PDF compila y entrega PDF sin comprimir con imágenes JPG, pero no puede dibujar PNG; `rpt_pdf.compression_error` indica el motivo de la falta de compresión.
 
 `rpt_visor.sql` solo hace falta si algún reporte usa `"disposition": "viewer"`. Crea la tabla `RPT_VISOR_PDF`, el paquete `RPT_VISOR`, el módulo ORDS `rpt_visor` y el job `RPT_VISOR_PURGA`, que corre cada 10 minutos. Requiere ORDS habilitado en el esquema y se ejecuta una sola vez, después de los paquetes. El visor intenta borrar el PDF al salir de la pestaña con `pagehide` y `sendBeacon`; el navegador puede no enviar el aviso. Pasados 10 minutos, ORDS ya no lo entrega y el job lo purga posteriormente. La URL contiene un token que da acceso al PDF durante su vigencia; `usuario` se almacena, pero no se comprueba al entregarlo.
 

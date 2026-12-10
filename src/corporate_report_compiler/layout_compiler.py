@@ -1162,7 +1162,7 @@ def build_layout_guide(result: Any) -> str:
         "1. Una sola vez por parsing schema: el motor PDF",
         "   sql/install.sql (o, en SQL Workshop, rpt_zlib.sql, rpt_pdf.pks,",
         "   rpt_pdf.pkb, rpt_layout.pks y rpt_layout.pkb en ese orden). Deben quedar VALID.",
-        "   rpt_zlib.sql (Java) comprime el PDF; sin Java en la base, omítalo.",
+        "   rpt_zlib.sql (Java) comprime el PDF y es obligatorio para imágenes PNG; sin Java, use JPG.",
         "",
         "2. Package del reporte (cada vez que recompile):",
         f"   {package_path or report['package'].lower() + '.sql'}",

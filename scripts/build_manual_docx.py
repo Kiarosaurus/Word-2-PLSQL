@@ -93,7 +93,7 @@ def add_figure(document, relative: str) -> None:
     path = SOURCE.parent / relative
     with Image.open(path) as image:
         width, height = image.size
-    max_width = 5.2 if path.name == "sql.png" else 6.8
+    max_width = {"sql.png": 5.2, "insertar.png": 5.4}.get(path.name, 6.8)
     display_width = min(max_width, 3.55 * width / height)
     paragraph = document.add_paragraph()
     paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER

@@ -276,7 +276,7 @@ def build_detailed_instructions(result: CompilationResult) -> str:
     ]
     lines += [
         "  En SQL Scripts suba y ejecute, EN ESTE ORDEN:",
-        "    sql\\rpt_zlib.sql   (Java: comprime el PDF; sin Java, omítalo)",
+        "    sql\\rpt_zlib.sql   (Java: comprime el PDF y permite imágenes PNG)",
         "    sql\\rpt_pdf.pks",
         "    sql\\rpt_pdf.pkb",
         "    sql\\rpt_layout.pks",
@@ -425,7 +425,7 @@ def build_apex_steps(result: CompilationResult) -> dict:
         "en APEX: Shared Components > Security Attributes > Parsing Schema).",
         ["En APEX: SQL Workshop > SQL Scripts > Upload. Suba y ejecute (Run), en este orden:",
          *[f"   {name}" for name in files],
-         "rpt_zlib.sql es Java (comprime el PDF): si la base no tiene Java, omítalo.",
+         "rpt_zlib.sql es Java: es obligatorio para imágenes PNG; sin Java, omítalo y use solo JPG.",
          "Alternativa: en SQL Developer abra install.sql y ejecútelo con F5 (Run Script).",
          "Si ya lo instaló para otro reporte, márquelo hecho: solo se repite al actualizar la herramienta."],
         _fingerprint(*(SQL_ROOT / name for name in files)),

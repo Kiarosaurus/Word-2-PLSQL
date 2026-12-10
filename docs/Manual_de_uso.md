@@ -211,6 +211,15 @@ Los datos, las fórmulas, las condiciones y los permisos reales se verifican al 
 3. Para crear una tabla de datos, prepare un párrafo en blanco fuera de las tablas. Use **Insertar la tabla en Word** al pie de la pestaña.
 4. Cuando tenga grupos anidados, abra **Cierres de grupo**. Coloque una fila de cierre por nivel, del interno al externo, y elija el salto en cada uno. Al guardar se resaltan las marcas de grupo por nivel. El rojo señala problemas de estructura.
 
+### Coloque un logo, firma o sello desde APEX
+
+1. En su aplicación APEX, abra **Shared Components → Static Application Files** y suba el archivo JPG o PNG. Anote el nombre exacto, incluidas las mayúsculas, los espacios y la extensión. Para usar PNG, el esquema necesita Oracle JVM y `sql/rpt_zlib.sql` instalado.
+2. En Word, sitúe el cursor en la celda o el párrafo y use **Insertar → Imágenes**. Elija una imagen de referencia y déle el tamaño que debe ocupar en el PDF. Si la quiere centrada en una celda, centre el párrafo horizontalmente y, en la alineación de la celda, elija **Centro** vertical.
+3. Abra el **Texto alternativo** de la imagen. En la pestaña **Insertar** del compilador, busque **Imagen estática de APEX**, escriba el nombre del archivo y pulse **Copiar texto alternativo**. Péguelo en Word: por ejemplo, `static:logo.png`. Pulse **?** junto al título si necesita ver las opciones de posición.
+4. Si la imagen va delante o detrás del texto, elija esa opción en Word y alinéela respecto de **Columna** y **Párrafo**. Guarde el Word, compile e instale los motores actualizados. La Vista previa local muestra el lugar reservado; compruebe la imagen real al abrir el PDF desde APEX.
+
+> **RECUERDE ·** El PDF lee el archivo de la aplicación APEX activa. Si cambia el logo en Static Application Files y conserva el mismo nombre, el próximo PDF usará el nuevo archivo sin recompilar el reporte.
+
 <!-- word:pagina -->
 ## 08 · Use Versiones y Proyecto
 
@@ -243,7 +252,7 @@ Los datos, las fórmulas, las condiciones y los permisos reales se verifican al 
 
 *Figura 13. El resultado de compilación lista los archivos y abre la guía específica de APEX.*
 
-**Prepare el esquema una sola vez.** Confirme con quien administra APEX el *parsing schema* de la aplicación. Instale allí `RPT_PDF` y `RPT_LAYOUT` en el orden de la guía. Con SQLcl o SQL Developer puede usar `sql/install.sql`. En **SQL Workshop → SQL Scripts**, suba y ejecute los archivos que la guía enumera. `rpt_zlib.sql` es opcional si la base carece de Java. Para abrir el PDF en otra pestaña, la guía también pide `rpt_visor.sql` y ORDS habilitado.
+**Prepare el esquema una sola vez.** Confirme con quien administra APEX el *parsing schema* de la aplicación. Instale allí `RPT_PDF` y `RPT_LAYOUT` en el orden de la guía. Con SQLcl o SQL Developer puede usar `sql/install.sql`. En **SQL Workshop → SQL Scripts**, suba y ejecute los archivos que la guía enumera. `rpt_zlib.sql` necesita Oracle JVM: es obligatorio si el reporte usa imágenes PNG; sin él, los PDF sin PNG siguen funcionando. Para abrir el PDF en otra pestaña, la guía también pide `rpt_visor.sql` y ORDS habilitado.
 
 > **ANTES DE SEGUIR ·** Instale los objetos en el mismo esquema que usa la aplicación APEX. Después ejecute el package de este reporte y compruebe que quede **VALID**.
 

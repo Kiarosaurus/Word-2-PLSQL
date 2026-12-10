@@ -1,8 +1,8 @@
 -- RPT_PDF: primitivas de dibujo de PDF en PL/SQL puro (las usa RPT_LAYOUT).
 -- No usa librerías externas ni servidores de impresión: escribe el PDF byte a byte con las
 -- fuentes estándar (Helvetica) que todo lector trae. Las páginas se comprimen con la clase
--- Java RptZlib (rpt_zlib.sql) si está instalada; si no, salen sin comprimir. Las imágenes JPEG
--- se copian sin recomprimir (RPT_LAYOUT las lee de Static Application Files).
+-- Java RptZlib (rpt_zlib.sql) si está instalada; si no, salen sin comprimir. Los JPEG se
+-- copian sin recomprimir; los PNG, incluso con transparencia, requieren RptZlib.
 -- Coordenadas en milímetros desde la esquina superior izquierda de la página.
 CREATE OR REPLACE PACKAGE rpt_pdf AUTHID CURRENT_USER AS
 
@@ -51,9 +51,8 @@ CREATE OR REPLACE PACKAGE rpt_pdf AUTHID CURRENT_USER AS
     );
 
     -- ------------------------ Imágenes y capas ------------------------
-    -- JPEG (DCTDecode): el archivo se copia tal cual al PDF, una sola vez por documento, y cada
-    -- hoja que lo dibuja lo reutiliza. Se registran después de NEW_DOCUMENT; devuelve el número
-    -- de la imagen (1, 2...). Error -20710 si el archivo no es un JPEG que el PDF pueda mostrar.
+    -- JPEG (DCTDecode) o PNG (FlateDecode con SMask si tiene transparencia). Una sola copia
+    -- por documento. Se registran después de NEW_DOCUMENT; devuelve el número de imagen.
     FUNCTION  add_image(p_data IN BLOB) RETURN PLS_INTEGER;
     FUNCTION  image_width_px(p_image IN PLS_INTEGER)  RETURN PLS_INTEGER;
     FUNCTION  image_height_px(p_image IN PLS_INTEGER) RETURN PLS_INTEGER;
