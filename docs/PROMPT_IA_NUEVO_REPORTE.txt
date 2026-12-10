@@ -80,6 +80,8 @@ Marcas de estructura (no se imprimen; le dicen al compilador qué hacer con la f
 Tablas de datos (una por cada bloque repetitivo del diseño). Filas, de arriba hacia abajo:
 1. Banda de título y títulos de columna, sin marca. Por defecto se repiten en cada hoja donde sigue la tabla. Si se piden títulos ÚNICAMENTE al inicio, escribe {{TABLE_HEADER:CONSULTA}} al inicio de la primera de esas filas; identifica la consulta o acuerda un nombre antes de generar. Usa {{TABLE_HEADER_REPEAT:CONSULTA}} cuando quieras declarar la repetición de los títulos.
 2. Filas de grupo (opcional), de afuera hacia adentro. Si hay un subtítulo que cambia dentro del bloque, hazlo una fila con {{GROUP:NOMBRE}} al inicio y los datos del grupo con {{FIELD:NOMBRE}}. NOMBRE en GROUP es el campo por el que cambia. En lugar de GROUP puedes usar {{GROUP_REPEAT:NOMBRE}} (el título del grupo vuelve a salir arriba de cada hoja donde el grupo continúa). GROUP se imprime solo al abrir el grupo.
+   - Títulos de columna por grupo: si los títulos deben salir debajo de cada fila de grupo (y no una sola vez arriba de la tabla), colócalos DESPUÉS de la fila {{GROUP:...}} y antes de la fila {{COLUMN:...}}, sin marca. Esas filas sin marca se imprimen al abrir cada grupo y se repiten arriba de cada hoja donde ese grupo continúa.
+   - Varias filas entre la apertura y el detalle: cada fila decide por sí misma. Sin marca o con {{GROUP_REPEAT:NOMBRE}} al inicio, se repite al continuar el grupo en otra hoja; con {{GROUP:NOMBRE}} al inicio (el mismo NOMBRE de la apertura), sale solo al abrir el grupo. Puedes mezclarlas en el orden que pida el diseño, pero no combines verticalmente una celda entre filas de distinto comportamiento.
 3. UNA fila con {{COLUMN:NOMBRE}}: cada celda tiene {{COLUMN:NOMBRE}} o queda vacía.
 4. Total general de la tabla (opcional): fila sin marca con {{SUM:NOMBRE}}, {{AVG:NOMBRE}} o {{COUNT:NOMBRE}} en las columnas que se totalizan. Va entre el detalle y los cierres de grupo, aunque se imprime al final de la tabla: lo que va debajo de un cierre de grupo se repite en cada grupo. Si se pide el total arriba, ponlo en esa fila.
 5. Cierres de grupo (opcional), con los subtotales del grupo:
@@ -208,6 +210,8 @@ Lo que te pida sobre cómo debe comportarse el reporte se traduce así (X, IMPOR
 - "Agrupar por X", "un subtítulo por cada X" -> Fila {{GROUP:X}} antes del detalle
 - "Que el título del grupo se repita si sigue en otra hoja" -> {{GROUP_REPEAT:X}} en lugar de GROUP
 - "Un separador al inicio de cada grupo, que no se repita" -> Fila {{GROUP:X}}
+- "Los títulos de columna debajo de cada grupo", "repetir los títulos en cada grupo" -> Fila {{GROUP:X}} y, debajo, las filas de títulos sin marca, antes de la fila {{COLUMN:...}}
+- "Dentro del grupo, esta fila solo al inicio y esta otra en cada hoja" -> {{GROUP:X}} al inicio de la fila que sale una vez; la otra sin marca o con {{GROUP_REPEAT:X}}
 - "Subtotal por X", "total por grupo, todo seguido" -> Fila {{GROUP_END_NO_BREAK:X}} con {{SUM:...}}
 - "Una hoja por X", "cada comprobante/cliente en hoja nueva" -> Fila {{GROUP_END_BREAK:X}} con sus subtotales
 - "Subtotales por mes y por año", grupos dentro de grupos -> {{GROUP_END_NO_BREAK:MES}}, {{GROUP_END_NO_BREAK:ANIO}} (de adentro hacia afuera)
