@@ -19,7 +19,7 @@ Lo que pertenece a **un solo reporte** vive en su carpeta `proyectos\<nombre>\`:
 |---|---|---|
 | apex_process.sql | Código del proceso APEX: entrega directa o Ajax Callback del visor | Se pega en APEX al publicar o recompilar el reporte |
 | rpt_<nombre>.sql | Package del reporte: sus consultas y su layout | En SQL Workshop cada vez que se recompila |
-| datos_prueba.sql | Tablas PRUEBAP_ del ejemplo (solo cuenta_academica) | Una vez, solo en el ambiente de pruebas |
+| `demo/datos_prueba.sql` | Tablas `PRUEBAP_` del ejemplo `cuenta_academica` | Una vez, solo en el ambiente de pruebas |
 
 Los archivos `.pks` y `.pkb` son las dos mitades de un package de Oracle: la especificación (lo que ofrece) y el cuerpo (el código). Se instala primero el `.pks` y después su `.pkb`.
 

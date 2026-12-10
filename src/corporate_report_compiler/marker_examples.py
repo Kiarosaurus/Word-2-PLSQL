@@ -1191,11 +1191,12 @@ _STAGE = """<style>
   table.word td.bold { font-weight: bold; }
   table.word td.right { text-align: right; }
   table.word td.nowrap { white-space: nowrap; overflow: hidden; }
-  table.word tr.marked td:not(.gut) { background-image: linear-gradient(color-mix(in srgb, var(--c) 12%, transparent),
-                                                                          color-mix(in srgb, var(--c) 12%, transparent)); }
+  table.word tr.marked td:not(.gut) { background-color: color-mix(in srgb, var(--c) 24%, white) !important;
+    box-shadow: inset 0 1.5px 0 var(--c), inset 0 -1.5px 0 var(--c); }
   .tok { font: 6.4pt/1.3 Consolas, "Cascadia Mono", monospace; color: #9aa1aa; font-weight: normal; }
-  .tok.focus { color: #12305c; background: #d6e3f7; border-radius: 2px; padding: 0 1px; font-weight: 600; }
-  .tok.focus.group { color: #3d3100; background: #ffe45c; }
+  .tok.focus { color: #fff; background: #184b96; border-radius: 2px; padding: 1px 2px; font-weight: 700;
+    -webkit-box-decoration-break: clone; box-decoration-break: clone; box-shadow: 0 0 0 1px #fff; }
+  .tok.focus.group { color: #fff; background: #765000; }
   /* El PDF */
   .case + .case { margin-top: 12px; padding-top: 10px; border-top: 1px solid #edf0f3; }
   .variant { display: inline-block; margin: 0 0 6px; padding: 1px 9px; font: 600 10.5px "Segoe UI", sans-serif;
@@ -1214,8 +1215,8 @@ _STAGE = """<style>
   .t { position: absolute; white-space: pre; line-height: 1; color: #000; }
   .rule, .fill, .image { position: absolute; }
   .cx, .overflow, .area { display: none; }
-  .band { position: absolute; background: color-mix(in srgb, var(--c) 12%, transparent); border-left: .8mm solid var(--c);
-          mix-blend-mode: multiply; }
+  .band { position: absolute; background: color-mix(in srgb, var(--c) 20%, transparent); border-left: .8mm solid var(--c);
+          box-shadow: inset 0 0 0 1px var(--c); pointer-events: none; }
   .call { position: absolute; width: 4.2mm; height: 4.2mm; display: flex; align-items: center; justify-content: center;
           border-radius: 50%; background: var(--c); color: var(--t); font: 700 8px "Segoe UI", sans-serif; line-height: 1; }
   td.gut .call { position: static; margin-left: auto; }

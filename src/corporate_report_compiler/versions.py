@@ -1,4 +1,4 @@
-"""Versiones locales de un proyecto: hasta 3 copias completas en ``proyectos/<nombre>/.versiones``.
+"""Versiones locales de un proyecto en ``proyectos/<nombre>/.versiones``.
 
 Una versión guarda el proyecto completo (el Word, ``generado/`` con el .report.json,
 los q_*.sql, el modelo de Reports y las fórmulas, y lo que se compiló), para que
@@ -13,9 +13,10 @@ Cuándo se guarda una versión (nunca con cada Ctrl+S del Word):
 - al compilar sin errores (queda marcada como válida);
 - cuando el usuario la pide, con una nota.
 
-Si el proyecto no cambió desde la última versión, no se crea otra: la última se
-actualiza (por ejemplo, queda marcada como válida). Se conservan las 3 más
-recientes, pero nunca se borra la última válida.
+Si el proyecto no cambió desde la última versión, el guardado automático
+actualiza la última (por ejemplo, queda marcada como válida). El guardado manual
+y la restauración crean una copia nueva. Se conservan las 3 copias no permanentes
+más recientes, las marcadas como permanentes y la última válida.
 
 Los archivos generados (layout.json, validation.json, apex_process.sql
 y el package) se guardan con la versión, pero no cuentan para decidir si el
@@ -32,7 +33,7 @@ migrado antes de existir, se reconstruye desde su modelo de Reports
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 import difflib
 import hashlib
 import json
@@ -69,6 +70,7 @@ class Version:
     valid: bool | None = None
     fingerprint: str = ""
     files: tuple[str, ...] = ()            # rutas relativas a la carpeta del proyecto (con /)
+    permanent: bool = False
 
     @property
     def label(self) -> str:
@@ -86,6 +88,7 @@ class Version:
 class RestoreResult:
     version: Version | None = None
     saved: Version | None = None           # el estado anterior a restaurar
+    restored_copy: Version | None = None   # estado restaurado, guardado como la versión más reciente
     written: list[str] = field(default_factory=list)
     removed: list[str] = field(default_factory=list)
     error: str | None = None
@@ -199,6 +202,7 @@ def _read_version(path: Path) -> Version | None:
             id=path.name, path=path, created=datetime.fromisoformat(raw["created"]), reason=str(raw["reason"]),
             note=str(raw.get("note") or ""), valid=raw.get("valid"), fingerprint=str(raw.get("fingerprint") or ""),
             files=tuple(str(item["path"]) for item in raw.get("files", [])),
+            permanent=path.name == BASE_ID or raw.get("permanent") is True,
         )
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -217,12 +221,22 @@ def list_versions(project: Path) -> list[Version]:
     return sorted(found, key=lambda version: (version.created, version.id), reverse=True)
 
 
+def version_size(version: Version) -> int:
+    """Bytes de los archivos realmente guardados en la carpeta de la versión."""
+
+    try:
+        return sum(path.stat().st_size for path in version.path.rglob("*") if path.is_file())
+    except OSError:
+        return 0
+
+
 def _write_metadata(path: Path, version: Version, files: list[Path], folder: Path) -> None:
     from . import __version__
 
     payload = {
         "created": version.created.isoformat(timespec="seconds"),
         "reason": version.reason, "note": version.note, "valid": version.valid,
+        "permanent": version.permanent,
         "fingerprint": version.fingerprint, "tool": f"{COMPILER_NAME} {__version__}",
         "files": [{"path": _relative(folder, item), "size": item.stat().st_size,
                    "generated": is_generated(item)} for item in files],
@@ -241,23 +255,18 @@ def _new_id(directory: Path, when: datetime) -> str:
 
 
 def _prune(folder: Path, protect: set[str]) -> None:
-    """Deja las MAX_VERSIONS más recientes; nunca borra la última válida ni las protegidas."""
+    """Deja las MAX_VERSIONS recientes no permanentes, la última válida y las protegidas."""
 
     versions = list_versions(folder)
-    if len(versions) <= MAX_VERSIONS:
-        return
-    keep = {versions[0].id, *protect}
+    keep = {version.id for version in versions if version.permanent}
+    keep.update(version.id for version in [v for v in versions if not v.permanent][:MAX_VERSIONS])
+    keep.update(protect)
     latest_valid = next((version for version in versions if version.valid), None)
     if latest_valid is not None:
         keep.add(latest_valid.id)
-    excess = len(versions) - MAX_VERSIONS
-    for version in reversed(versions):                    # de la más antigua a la más reciente
-        if excess <= 0:
-            break
-        if version.id in keep:
-            continue
-        shutil.rmtree(version.path, ignore_errors=True)
-        excess -= 1
+    for version in versions:
+        if version.id not in keep:
+            shutil.rmtree(version.path, ignore_errors=True)
 
 
 def _refresh(version: Version, folder: Path, files: list[Path], *, reason: str, valid: bool | None,
@@ -278,13 +287,15 @@ def _refresh(version: Version, folder: Path, files: list[Path], *, reason: str, 
         reason=version.reason if valid is None or version.valid == valid else reason,
         note=note or version.note, valid=version.valid if valid is None else valid,
         fingerprint=version.fingerprint, files=tuple(_relative(folder, path) for path in files),
+        permanent=version.permanent,
     )
     _write_metadata(version.path, updated, files, folder)
     return updated
 
 
 def save_version(project: Path, reason: str, *, note: str = "", valid: bool | None = None,
-                 protect: Iterable[str] = (), now: datetime | None = None) -> Version | None:
+                 protect: Iterable[str] = (), now: datetime | None = None,
+                 force_new: bool = False) -> Version | None:
     """Guarda el estado actual del proyecto. None si no es un proyecto o aún no tiene archivos.
 
     Lanza VersionError si no se pudo guardar: quien iba a modificar el proyecto no debe seguir.
@@ -299,11 +310,13 @@ def save_version(project: Path, reason: str, *, note: str = "", valid: bool | No
     try:
         current_print = fingerprint(folder, files)
         versions = list_versions(folder)
-        if versions and versions[0].fingerprint == current_print:
+        if versions and not force_new and not versions[0].permanent and versions[0].fingerprint == current_print:
             return _refresh(versions[0], folder, files, reason=reason, valid=valid, note=note)
         directory = _versions_dir(folder)
         directory.mkdir(parents=True, exist_ok=True)
         when = (now or datetime.now()).replace(microsecond=0)
+        if versions and when <= versions[0].created:
+            when = versions[0].created + timedelta(seconds=1)
         staging = Path(tempfile.mkdtemp(prefix=".nueva-", dir=directory))
         try:
             for path in files:
@@ -362,6 +375,85 @@ def find_version(project: Path, version_id: str) -> Version | None:
     if version_id == BASE_ID:
         return base_version(project)
     return next((version for version in list_versions(project) if version.id == version_id), None)
+
+
+def set_version_permanent(project: Path, version_id: str, permanent: bool) -> Version:
+    """Protege o desprotege una copia normal sin modificar sus archivos."""
+
+    if version_id == BASE_ID:
+        raise VersionError("La versión base siempre es permanente.")
+    version = find_version(project, version_id)
+    if version is None:
+        raise VersionError("No se encontró la versión seleccionada.")
+    if version.permanent == permanent:
+        return version
+    metadata = version.path / METADATA_NAME
+    temporary: Path | None = None
+    try:
+        raw = json.loads(metadata.read_text(encoding="utf-8"))
+        raw["permanent"] = permanent
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=version.path,
+                                         prefix=".version-", suffix=".tmp", delete=False) as handle:
+            temporary = Path(handle.name)
+            json.dump(raw, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+        os.replace(temporary, metadata)
+    except (OSError, ValueError) as exc:
+        raise VersionError(f"No se pudo actualizar la protección de la versión: {exc}") from exc
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    return replace(version, permanent=permanent)
+
+
+def update_note(project: Path, version_id: str, note: str) -> Version | None:
+    """Actualiza la descripción de una versión normal o de la versión base."""
+
+    version = find_version(project, version_id)
+    folder = project_folder(project)
+    if version is None or folder is None:
+        return None
+    updated = replace(version, note=note.strip())
+    metadata = version.path / METADATA_NAME
+    temporary: Path | None = None
+    try:
+        raw = json.loads(metadata.read_text(encoding="utf-8"))
+        raw["note"] = updated.note
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=version.path,
+                                         prefix=".version-", suffix=".tmp", delete=False) as handle:
+            temporary = Path(handle.name)
+            json.dump(raw, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+        os.replace(temporary, metadata)
+    except (OSError, ValueError) as exc:
+        raise VersionError(f"No se pudo guardar la descripción de la versión: {exc}") from exc
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    return updated
+
+
+def delete_version(project: Path, version_id: str) -> int:
+    """Borra una copia normal no permanente y devuelve el espacio que ocupaba."""
+
+    folder = project_folder(project)
+    if folder is None or version_id == BASE_ID:
+        raise VersionError("La versión base no se puede eliminar.")
+    version = find_version(folder, version_id)
+    if version is None:
+        raise VersionError("No se encontró la versión seleccionada.")
+    if version.permanent:
+        raise VersionError("Quite primero la marca Permanente de esta versión.")
+    directory = _versions_dir(folder).resolve()
+    target = version.path.resolve()
+    if version.path.is_symlink() or target.parent != directory:
+        raise VersionError("La carpeta de la versión está fuera del proyecto.")
+    size = version_size(version)
+    try:
+        shutil.rmtree(target)
+    except OSError as exc:
+        raise VersionError(f"No se pudo eliminar la versión: {exc}") from exc
+    return size
 
 
 # ------------------------ VERSIÓN BASE DEL SQL MIGRADO ------------------------
@@ -468,19 +560,6 @@ def _is_formula_adjustment(relative: str) -> bool:
     return len(parts) >= 3 and parts[0].casefold() == GENERATED_DIRNAME
 
 
-def update_note(project: Path, version_id: str, note: str) -> Version | None:
-    version = find_version(project, version_id)
-    folder = project_folder(project)
-    if version is None or folder is None:
-        return None
-    updated = replace(version, note=note.strip())
-    metadata = json.loads((version.path / METADATA_NAME).read_text(encoding="utf-8"))
-    metadata["note"] = updated.note
-    (version.path / METADATA_NAME).write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n",
-                                              encoding="utf-8")
-    return updated
-
-
 # ------------------------ RESTAURACIÓN ------------------------
 def locked_files(paths: Iterable[Path]) -> list[Path]:
     """Archivos que otro programa tiene abiertos para escribir (por ejemplo, el Word abierto)."""
@@ -509,7 +588,7 @@ def _restorable_removal(relative: str, path: Path) -> bool:
 
 
 def restore_version(project: Path, version_id: str) -> RestoreResult:
-    """Vuelve el proyecto a una versión. Antes guarda el estado actual como otra versión."""
+    """Vuelve el proyecto a una versión y guarda el estado restaurado con fecha nueva."""
 
     if version_id == BASE_ID:
         return restore_from_base(project)
@@ -542,7 +621,10 @@ def restore_version(project: Path, version_id: str) -> RestoreResult:
         return result
     try:
         _apply(folder, version, removals, result)
-    except OSError as exc:
+        result.restored_copy = save_version(folder, f"restaurada desde {version.label}", note=version.note,
+                                            valid=version.valid, protect={version.id, result.saved.id} if result.saved else
+                                            {version.id}, force_new=True)
+    except (OSError, VersionError) as exc:
         result.error = f"No se pudo restaurar la versión: {exc}."
         _rollback_restore(folder, result)
     return result

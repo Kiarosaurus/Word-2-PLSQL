@@ -20,6 +20,50 @@ function el(tag, attrs, ...children) {
   return node;
 }
 
+// Resalta únicamente la referencia al Page Item; conserva el texto circundante y el que se copia.
+function pageItemParts(value, inCode = false) {
+  const source = String(value ?? "");
+  const pattern = /(?<![A-Z0-9_$#]):?P(?:\d+|XX)?_[A-Z][A-Z0-9_$#]*/gi;
+  const parts = [];
+  let start = 0;
+  for (const match of source.matchAll(pattern)) {
+    if (match.index > start) parts.push(source.slice(start, match.index));
+    parts.push(el("span", { class: `page-item-ref${inCode ? " in-code" : ""}` }, match[0]));
+    start = match.index + match[0].length;
+  }
+  if (start < source.length) parts.push(source.slice(start));
+  return parts;
+}
+
+// Marcadores, binds, archivos, CONSULTA.COLUMNA y nombres indicados como tales.
+const PROBLEM_CODE_PATTERN = new RegExp([
+  /\{\{[^{}\n]+\}\}|`[^`\n]+`/.source,
+  /(?<![A-Za-z0-9_$#]):[A-Za-z][\w$#]*/.source,
+  /(?<![A-Za-z0-9_$#])[\w.-]+\.(?:sql|docx|rdf|xml)\b/.source,
+  /(?<![A-Za-z0-9_$#])[\w.-]+\.report\.json\b/.source,
+  /(?<![A-Za-z0-9_$#])[A-Z][A-Z0-9_$#]*(?:\.[A-Z][A-Z0-9_$#]*)+/.source,
+  /(?<![A-Za-z0-9_$#])[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_$#]+/.source,
+  /\b(?:[Cc]onsulta|[Tt]abla|[Cc]olumna|[Cc]ampo|[Aa]lias|[Pp]arámetro)\s+([A-Z][A-Z0-9_$#]*(?:\.[A-Z][A-Z0-9_$#]*)*)/.source,
+  /\b(?:FIELD|COLUMN|GROUP|SUM|AVG|COUNT|KEEP|SELECT|JOIN|WHERE|FROM|CASE|WHEN|THEN|ELSE|END|OVER|PARTITION BY|ORDER BY|GROUP BY)\b/.source,
+].join("|"), "g");
+
+// Fragmentos de código dentro de los diagnósticos. Se conserva el texto circundante.
+function problemCodeParts(value) {
+  const source = String(value ?? "");
+  const parts = [];
+  let start = 0;
+  for (const match of source.matchAll(PROBLEM_CODE_PATTERN)) {
+    const name = match[1] || match[0];
+    const at = match.index + (match[1] ? match[0].lastIndexOf(name) : 0);
+    if (at > start) parts.push(source.slice(start, at));
+    parts.push(el("code", { class: /^:?P(?:\d+|XX)?_[A-Z][A-Z0-9_$#]*$/i.test(name)
+      ? "page-item-ref" : "problem-code-ref" }, name));
+    start = at + name.length;
+  }
+  if (start < source.length) parts.push(source.slice(start));
+  return parts;
+}
+
 const state = {
   projects: [],
   project: null,          // detalles del proyecto abierto
@@ -31,7 +75,7 @@ const state = {
   sql: { path: null, saved: "", stamp: null, outside: false },
   open: new Set(),        // versiones con la lista de cambios desplegada
   review: null,           // revisión del SQL de todo el proyecto (sintaxis y coherencia con el Word)
-  preview: { mode: "normal", shown: null },     // vista previa: datos de ejemplo y validación que muestra
+  preview: { mode: "normal", shown: null, visibility: [], scroll: null, request: 0 }, // datos de ejemplo y reglas activadas
   markers: null,          // paleta de marcadores: catálogo del modo y columnas de cada consulta
   markersAt: null,
   live: { path: null, text: null, issues: [] },   // revisión del texto que se está escribiendo
@@ -113,8 +157,10 @@ const seconds = (value) => `${String(value).replace(".", ",")} s`;
 // ------------------------------------------------------------------ biblioteca
 async function showLibrary() {
   if (!(await leaveSql()) || !(await leaveWord())) return;
+  if (state.project && state.tab === "preview") await previewWindowMode(false);
   if (state.project) await call("close_project");
   state.project = null;
+  state.tab = "problems";
   $("project").hidden = true;
   $("library").hidden = false;
   const data = await call("library");
@@ -203,15 +249,15 @@ function renderSheet(page) {
   const paper = mark.querySelector(".paper");
   paper.replaceChildren();
   if (!page) {
-    mark.classList.add("empty");
+    mark.classList.add("sheet-pending");
     paper.style.width = "20px";
     paper.style.height = "26px";
-    $("p-mode").textContent = "PDF";
-    mark.title = "";
+    mark.title = "Formato de hoja pendiente";
+    mark.setAttribute("aria-label", mark.title);
     return;
   }
-  mark.classList.remove("empty");
-  const scale = 28 / Math.max(page.w, page.h);
+  mark.classList.remove("sheet-pending");
+  const scale = 32 / Math.max(page.w, page.h);
   paper.style.width = `${Math.round(page.w * scale)}px`;
   paper.style.height = `${Math.round(page.h * scale)}px`;
   const area = el("span", { class: "area" });
@@ -221,8 +267,10 @@ function renderSheet(page) {
   area.style.bottom = `${page.mb * scale}px`;
   paper.append(area);
   const size = page.name || `${Math.round(page.w)} × ${Math.round(page.h)} mm`;
-  $("p-mode").textContent = `PDF en ${size} ${page.landscape ? "horizontal" : "vertical"}`;
-  mark.title = `Hoja de ${Math.round(page.w)} × ${Math.round(page.h)} mm; márgenes ${page.mt}, ${page.mb}, ${page.ml} y ${page.mr} mm`;
+  const label = page.name && page.name.length <= 5 ? page.name : "PDF";
+  paper.append(el("span", { class: `sheet-size${label.length > 3 ? " long" : ""}` }, label));
+  mark.title = `${size} ${page.landscape ? "horizontal" : "vertical"}; hoja de ${Math.round(page.w)} × ${Math.round(page.h)} mm; márgenes ${page.mt}, ${page.mb}, ${page.ml} y ${page.mr} mm`;
+  mark.setAttribute("aria-label", mark.title);
 }
 
 // ------------------------------------------------------------------ proyecto
@@ -241,7 +289,17 @@ function enterProject(details) {
   state.open.clear();
   state.review = null;
   state.live = { path: null, text: null, issues: [] };
+  const initialMode = localStorage.getItem("previewDefaultMode") || "normal";
+  state.preview.mode = ["normal", "estres", "extremo"].includes(initialMode) ? initialMode : "normal";
+  for (const button of document.querySelectorAll(".segmented button")) {
+    button.classList.toggle("active", button.dataset.mode === state.preview.mode);
+  }
   state.preview.shown = null;
+  state.preview.visibility = [];
+  state.preview.scroll = null;
+  state.preview.request += 1;
+  setPreviewBusy(false);
+  $("preview-frame").onload = null;
   state.markers = null;
   state.markersAt = null;
   $("mk-list").replaceChildren();
@@ -270,17 +328,23 @@ function renderTitle(details) {
   $("p-name").title = details.folder;
   $("p-desc").textContent = details.standard ? details.description : "";
   $("p-desc").hidden = !(details.standard && details.description);
+  $("p-desc").title = details.description || "";
+  $("p-desc").parentElement.classList.toggle("has-desc", !$("p-desc").hidden);
 }
 
 function selectTab(name) {
+  const previous = state.tab;
   state.tab = name;
   for (const button of document.querySelectorAll(".tabs button")) {
     button.classList.toggle("active", button.dataset.tab === name);
   }
-  for (const tab of ["problems", "sql", "preview", "markers", "versions", "project"]) $(`tab-${tab}`).hidden = tab !== name;
+  for (const tab of ["problems", "sql", "preview", "markers", "versions", "project", "settings"]) $(`tab-${tab}`).hidden = tab !== name;
   if (name === "markers") run(() => loadMarkers());
   if (name === "sql" && !state.sql.path && state.project.sql.length) run(() => openSql(state.project.sql[0].path));
   if (name === "preview") run(() => loadPreview());
+  if (previous !== name && (previous === "preview" || name === "preview")) {
+    run(() => previewWindowMode(name === "preview"));
+  }
   if (name === "project") run(loadAdmin);
 }
 
@@ -351,11 +415,25 @@ async function syncProject() {
 // ------------------------------------------------------------------ Word a la izquierda
 // La ventana queda pegada al borde derecho y Word ocupa todo lo que queda a su izquierda.
 function dockWanted() { return localStorage.getItem("dockWord") !== "0"; }
+function previewExpandWanted() { return localStorage.getItem("previewMaximize") !== "0"; }
+
+let previewWindowTask = Promise.resolve();
+function previewWindowMode(expanded) {
+  if (expanded && !previewExpandWanted()) return Promise.resolve({expanded: false, docked: state.docked});
+  const docked = state.docked;
+  previewWindowTask = previewWindowTask.catch(() => {}).then(async () => {
+    const result = await call("preview_window_mode", expanded, docked);
+    state.docked = Boolean(result.docked);
+    return result;
+  });
+  return previewWindowTask;
+}
 
 async function dockWord(wait = 0, quiet = true) {
   try {
     const result = await call("word_dock", wait);
     state.docked = Boolean(result.docked);
+    if (state.docked && state.tab === "preview") await previewWindowMode(true);
     if (!quiet && !result.docked) toast("Abra el Word del proyecto («Abrir Word») para acomodarlo.");
   } catch (error) {
     if (!quiet) throw error;
@@ -368,18 +446,35 @@ function fixSentence(item) {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+function diagnosticCodeBlock(code) {
+  const block = el("pre", { class: "diagnostic-code" });
+  block.innerHTML = highlightSql(String(code)).slice(0, -1); // highlightSql agrega un salto final para el editor.
+  return block;
+}
+
+function issueMessageParts(item) {
+  if (!["LAYOUT-REPORTS-020", "LAYOUT-REPORTS-021"].includes(item.code) || !item.detail?.code) {
+    return item.message;
+  }
+  const normalized = item.detail.code.trim().replace(/\s+/g, " ");
+  const limit = item.code === "LAYOUT-REPORTS-020" ? 400 : 300;
+  const excerpt = normalized.slice(0, limit) + (normalized.length > limit ? " …" : "");
+  if (!item.message.endsWith(excerpt)) return item.message;
+  return item.message.slice(0, -excerpt.length).replace(/:\s*$/, ".");
+}
+
 function issueCard(item) {
   const error = item.severity === "ERROR";
   const card = el("article", { class: `issue ${error ? "error" : "warning"}` },
     el("div", { class: "head" }, el("span", { class: "sev" }, error ? "Error" : "Advertencia"), el("code", {}, item.code)),
-    el("p", { class: "msg" }, item.message));
+    el("p", { class: "msg" }, problemCodeParts(issueMessageParts(item))));
   if (item.fix) {
-    card.append(el("p", { class: "solution" }, el("b", {}, "Qué hacer: "), fixSentence(item), "."),
+    card.append(el("p", { class: "solution" }, el("b", {}, "Qué hacer: "), problemCodeParts(fixSentence(item)), "."),
       el("p", { class: "before-after" },
-        el("span", { class: "label" }, "Antes"), el("span", { class: "mark" }, item.written),
-        el("span", { class: "label" }, "Después"), el("span", { class: "mark fixed" }, item.fix)));
+        el("span", { class: "label" }, "Antes"), el("span", { class: "mark" }, problemCodeParts(item.written)),
+        el("span", { class: "label" }, "Después"), el("span", { class: "mark fixed" }, problemCodeParts(item.fix))));
   } else if (item.suggestion) {
-    card.append(el("p", { class: "solution" }, el("b", {}, "Solución: "), item.suggestion));
+    card.append(el("p", { class: "solution" }, el("b", {}, "Solución: "), problemCodeParts(item.suggestion)));
   }
   const where = el("div", { class: "where" });
   if (item.file) {
@@ -427,29 +522,36 @@ function issueCard(item) {
   return card;
 }
 
-// Detalle de un disparador del RDF sin convertir (LAYOUT-REPORTS-020): los datos los arma el
-// compilador (trigger_detail.py); aquí solo se muestran, sin texto propio de cada reporte.
+// Detalle de los disparadores del RDF: primero el efecto y las opciones; después las referencias y el código.
 async function showDetail(item) {
   const detail = item.detail;
   const section = (title, ...content) => [el("h4", { class: "dt-title" }, title), ...content];
-  const list = (items) => el("ul", {}, items.map((text) => el("li", {}, text)));
+  const list = (items) => el("ul", {}, items.map((text) => el("li", {}, problemCodeParts(text))));
   const references = detail.references.length
     ? detail.references.map((ref) => el("div", { class: "dt-ref", style: `margin-left: ${ref.depth * 14}px` },
-        el("code", {}, `:${ref.name}`), " ", ref.text, ref.code ? el("pre", {}, ref.code) : null))
+        problemCodeParts(`:${ref.name}`), " ", problemCodeParts(ref.text),
+        ref.code ? el("details", { class: "dt-formula" },
+          el("summary", {}, `Ver cálculo de :${ref.name}`), diagnosticCodeBlock(ref.code)) : null))
     : [el("p", {}, "No usa referencias :X.")];
-  const reason = el("input", { type: "text", placeholder: "Ej.: filtrado en q_q_3.sql; la diferencia no aplica" });
+  const reason = el("input", { type: "text", placeholder: "Ej.: ya corregí el Word; este caso no ocurre" });
+  const scope = { constante: "valores comunes a todo el reporte", total: "un total de la consulta",
+    grupo: "datos de cada grupo", fila: "datos de cada fila", "no determinado": "referencias que requieren revisión" };
+  const placeTitle = item.code === "LAYOUT-REPORTS-021" ? "Dónde aparece en el Word" : "Reglas actuales del Word";
   const body = [
-    el("p", {}, el("b", {}, detail.object), ` · grupo ${detail.group} · consulta ${detail.query} · alcance: `,
-      el("b", {}, detail.scope_text)),
+    el("p", { class: "dt-meta" }, el("b", {}, problemCodeParts(detail.object)),
+      detail.query === "—" ? "" : [" · consulta ", el("code", { class: "problem-code-ref" }, detail.query)],
+      detail.group === "—" ? "" : [" · grupo ", el("code", { class: "problem-code-ref" }, detail.group)]),
+    el("p", { class: "dt-meta" }, `La condición depende de ${scope[detail.scope] || detail.scope_text}.`),
     detail.previous_review ? el("p", { class: "dt-warn" },
-      `Revisado antes con otro código («${detail.previous_review}»): el disparador cambió en el RDF.`) : null,
-    ...section("Disparador (RDF)", el("pre", {}, detail.code)),
-    ...section("Referencias", ...references,
+      "Este aviso se había marcado como revisado, pero el disparador cambió en el RDF.") : null,
+    ...section("Qué ocurre en este reporte", el("p", {}, problemCodeParts(detail.ignored))),
+    ...section("Qué puede hacer", list(detail.options.slice(0, -1))),
+    ...section(placeTitle, list(detail.applied)),
+    ...section("Datos que usa la condición", ...references,
       detail.externals.length ? el("p", {}, "Funciones de la base: ", el("code", {}, detail.externals.join(", "))) : null),
-    ...section("Lo que el compilador aplica hoy", list(detail.applied)),
-    ...section("Diferencia con Reports", el("p", {}, detail.ignored)),
-    ...section(`Opciones (alcance ${detail.scope_text})`, list(detail.options)),
-    el("label", {}, "Motivo para marcarlo revisado"), reason,
+    ...section("Código original del RDF", diagnosticCodeBlock(detail.code)),
+    el("p", { class: "dt-review-help" }, problemCodeParts(detail.options.at(-1))),
+    el("label", {}, "¿Por qué lo marca como revisado?"), reason,
   ].filter(Boolean);
   const name = detail.review_name || detail.object.split(" ").pop();
   for (;;) {
@@ -553,8 +655,8 @@ function reviewCard(path, issue) {
   const card = el("article", { class: `issue ${error ? "error" : "warning"}` },
     el("div", { class: "head" }, el("span", { class: "sev" }, error ? "Error de SQL" : "Aviso de SQL"),
       el("code", {}, issue.code)),
-    el("p", { class: "msg" }, issue.message));
-  if (issue.suggestion) card.append(el("p", { class: "solution" }, el("b", {}, "Sugerencia: "), issue.suggestion));
+    el("p", { class: "msg" }, problemCodeParts(issue.message)));
+  if (issue.suggestion) card.append(el("p", { class: "solution" }, el("b", {}, "Sugerencia: "), problemCodeParts(issue.suggestion)));
   if (path !== null) {
     card.append(el("div", { class: "where" }, el("button", { class: "link",
       onclick: () => run(() => goToIssue(path, issue)) }, `${path.split("/").pop()}, línea ${issue.line}`)));
@@ -757,6 +859,29 @@ window.app = {
 const MARKER_ORDER = ["valor", "total", "fila", "grupo", "página", "sistema", "región", "visibilidad", "columnas"];
 // Nombre que se muestra cuando el interno se presta a confusión («columnas» no son las del SQL).
 const CATEGORY_LABEL = { "columnas": "Tablas lado a lado" };
+const MARKER_FORMATS = {
+  number: [["999,990", "Entero · 1,234"], ["999,990.00", "Dos decimales · 1,234.50"],
+           ["999,990.000", "Tres decimales · 1,234.500"], ["TM9", "Sin ceros adicionales"]],
+  date: [["DD/MM/YYYY", "Día/mes/año · 05/12/2026"], ["YYYY-MM-DD", "ISO · 2026-12-05"],
+         ["DD-MON-YYYY", "Mes abreviado · 05-DIC-2026"], ["DD/MM/YY", "Año corto · 05/12/26"]],
+  datetime: [["DD/MM/YYYY HH24:MI", "Fecha y hora · 05/12/2026 09:30"],
+             ["DD/MM/YYYY HH24:MI:SS", "Con segundos · 05/12/2026 09:30:00"],
+             ["YYYY-MM-DD HH24:MI", "ISO · 2026-12-05 09:30"]],
+};
+
+function updateMarkerFormat(changeType = false) {
+  const type = $("mk-format-type").value;
+  const choice = $("mk-format-choice");
+  const options = MARKER_FORMATS[type] || [];
+  const keep = changeType ? "" : choice.value;
+  choice.replaceChildren(el("option", { value: "" }, "Elija un formato"),
+    ...options.map(([mask, label]) => el("option", { value: mask }, label)));
+  choice.value = options.some(([mask]) => mask === keep) ? keep : "";
+  $("mk-format-choice-label").hidden = !options.length;
+  $("mk-custom-label").hidden = type !== "custom";
+  $("mk-mask").value = type === "custom" ? $("mk-custom-mask").value.trim() : choice.value;
+  renderMarkers();
+}
 
 async function loadMarkers(force = false) {
   const at = state.validation ? state.validation.at : "";
@@ -880,9 +1005,8 @@ async function openExample(kind) {
       el("div", { class: "example-notes" },
         el("div", {}, el("h3", {}, "Cuándo usarlo"), el("p", {}, data.use)),
         el("div", {}, el("h3", {}, "Error frecuente"), el("p", {}, data.mistake))),
-      data.related.length ? el("p", { class: "example-related" }, "Ver también:",
-        ...data.related.map((other) => el("button", { class: "chip", onclick: () => run(() => show(other)) }, other)))
-        : null);
+      ...(data.related?.length ? [el("p", { class: "example-related" }, "Ver también:",
+        ...data.related.map((other) => el("button", { class: "chip", onclick: () => run(() => show(other)) }, other)))] : []));
     $("modal-title").textContent = data.title;
     $("modal-body").parentElement.scrollTop = 0;
     requestAnimationFrame(refit);
@@ -1104,29 +1228,85 @@ async function insertBlock() {
 
 // ------------------------------------------------------------------ vista previa
 // Se dibuja desde el layout de la última validación correcta: guardar el Word la actualiza sola.
+function setPreviewBusy(busy) {
+  $("preview-busy").hidden = !busy;
+  $("preview-frame").setAttribute("aria-busy", String(busy));
+}
+
 async function loadPreview(force = false) {
-  const key = `${state.preview.mode}|${state.validation ? state.validation.at : ""}`;
+  const key = `${state.preview.mode}|${state.validation ? state.validation.at : ""}|${state.preview.visibility.join(",")}`;
   if (!force && state.preview.shown === key) return;
+  const request = ++state.preview.request;
+  setPreviewBusy(true);
   const label = $("preview-state");
   label.className = "muted";
   label.textContent = "Preparando la vista previa…";
   let page;
   try {
-    page = await call("preview", state.preview.mode);
+    page = await call("preview", state.preview.mode, state.preview.visibility);
   } catch (error) {
+    if (request !== state.preview.request) return;
+    setPreviewBusy(false);
     label.className = "stale";
     label.textContent = error.message;
     throw error;
   }
+  if (request !== state.preview.request) return;
   state.preview.shown = key;
-  $("preview-frame").srcdoc = page.html;
-  label.className = page.stale ? "stale" : "muted";
-  label.textContent = page.stale ? `Hay errores: se muestra la última validación correcta (${page.at})`
-                                 : `Según la validación de las ${page.at}`;
+  const frame = $("preview-frame");
+  const position = state.preview.scroll;
+  frame.onload = () => {
+    if (request !== state.preview.request) return;
+    if (position !== null) {
+      const saved = typeof position === "number" ? {scroll: position} : position;
+      frame.contentWindow.restorePreviewPosition?.(saved);
+      if (!frame.contentWindow.restorePreviewPosition) frame.contentWindow.scrollTo(0, saved.scroll);
+    }
+    if (state.preview.scroll === position) state.preview.scroll = null;
+    requestAnimationFrame(() => setPreviewBusy(false));
+    label.className = page.stale ? "stale" : "muted";
+    label.textContent = page.stale ? `Hay errores: se muestra la última validación correcta (${page.at})`
+                                   : `Según la validación de las ${page.at}`;
+  };
+  frame.srcdoc = page.html;
 }
 
+window.addEventListener("message", event => {
+  if (event.source !== $("preview-frame").contentWindow) return;
+  const message = event.data;
+  if (message?.type === "preview-visibility") {
+    if (message.mode !== state.preview.mode || !Array.isArray(message.visibility)) return;
+    state.preview.visibility = message.visibility;
+    state.preview.scroll = Number.isFinite(message.scroll) ? message.scroll : null;
+    run(() => loadPreview(true));
+  } else if (message?.type === "preview-field") {
+    run(async () => {
+      setPreviewBusy(true);
+      try {
+        await call("set_preview_field", message.field, message.kind, message.textStyle,
+                   message.numberStyle, message.dateStyle);
+      } catch (error) { setPreviewBusy(false); throw error; }
+      state.preview.scroll = message.position && Number.isFinite(message.position.scroll)
+        ? message.position : (Number.isFinite(message.scroll) ? message.scroll : null);
+      await loadPreview(true);
+    });
+  } else if (message?.type === "preview-layout-edit") {
+    run(async () => {
+      setPreviewBusy(true);
+      state.preview.scroll = message.position && Number.isFinite(message.position.scroll)
+        ? message.position : (Number.isFinite(message.scroll) ? message.scroll : null);
+      try {
+        await call("edit_preview_layout", message.path, message.action, message.payload, message.revision);
+      } catch (error) { setPreviewBusy(false); throw error; }
+    });
+  }
+});
+
 function setPreviewMode(mode) {
+  if (state.preview.mode === mode) return;
+  setPreviewBusy(true);
   state.preview.mode = mode;
+  state.preview.scroll = null;
   for (const button of document.querySelectorAll(".segmented button")) {
     button.classList.toggle("active", button.dataset.mode === mode);
   }
@@ -1167,7 +1347,9 @@ function highlightSql(text) {
   for (const match of text.matchAll(SQL_TOKEN)) {
     html += escapeHtml(text.slice(last, match.index));
     last = match.index + match[0].length;
-    let kind = match[1] ? "c" : match[2] ? "s" : match[3] ? "q" : match[4] ? "b" : match[5] ? "l" : match[6] ? "n" : "";
+    let kind = match[1] ? "c" : match[2] ? "s" : match[3] ? "q"
+      : match[4] ? /^:P(?:\d+|XX)?_[A-Z][A-Z0-9_$#]*$/i.test(match[0]) ? "p" : "b"
+      : match[5] ? "l" : match[6] ? "n" : "";
     if (match[7]) {
       const word = match[7].toLowerCase();
       if (SQL_FUNCTIONS.has(word) && /^\s*\(/.test(text.slice(last, last + 40))) kind = "f";
@@ -1364,13 +1546,67 @@ function fillSqlFiles() {
     el("option", { value: file.path }, file.formula ? `Fórmula de Reports: ${file.name}` : file.name)));
   if (!state.project.sql.length) select.append(el("option", { value: "" }, "El proyecto no tiene SQL editable"));
   if (state.sql.path) select.value = state.sql.path;
+  const disabled = state.project.disabled_queries || [];
+  $("sql-disabled").hidden = !disabled.length;
+  $("sql-disabled-file").replaceChildren(...disabled.map((item) =>
+    el("option", { value: item.name }, item.name)));
   updateSqlState();
 }
 
 async function refreshSqlList() {
   const details = await call("details");
   state.project.sql = details.sql;
+  state.project.disabled_queries = details.disabled_queries;
   fillSqlFiles();
+}
+
+async function createSqlQuery() {
+  const input = el("input", { type: "text", placeholder: "Ej.: VENTAS_MENSUALES", maxlength: "30" });
+  const choice = await ask({ title: "Añadir consulta SQL",
+    body: [el("p", {}, "Nombre de la consulta:"), input,
+           el("p", { class: "hint" }, "Se crea en el proyecto y se abre aquí para editarla.")],
+    buttons: [{ label: "Cancelar", value: null }, { label: "Añadir", value: true, primary: true }] });
+  if (!choice || !(await leaveSql())) return;
+  const result = await call("create_query", input.value);
+  await refreshSqlList();
+  await openSql(result.path);
+  renderVersions(result.versions);
+  state.markersAt = null;
+  toast(`Consulta ${result.name} añadida. Edite y guarde su SQL.`);
+}
+
+async function removeSqlQuery() {
+  const file = state.project.sql.find((item) => item.path === state.sql.path);
+  if (!file || !file.query) return;
+  const choice = await ask({ title: file.custom ? "Eliminar consulta" : "Desactivar consulta",
+    body: [el("p", {}, file.custom
+      ? `Se eliminarán ${file.query} y su archivo SQL.`
+      : `${file.query} dejará de participar en el proyecto. Su SQL se conservará para reactivarla.`),
+      el("p", {}, "Antes se guardará una versión del proyecto.")],
+    buttons: [{ label: "Cancelar", value: null },
+              { label: file.custom ? "Eliminar" : "Desactivar", value: true, danger: true }] });
+  if (!choice || !(await leaveSql())) return;
+  const result = await call("remove_query", file.path);
+  state.sql = { path: null, saved: "", stamp: null, outside: false };
+  sqlText().value = "";
+  $("marks").textContent = "";
+  await refreshSqlList();
+  if (state.project.sql.length) await openSql(state.project.sql[0].path);
+  else { updateGutter(true); updateHighlight(true); updateSqlState(); renderSqlBase(); }
+  renderVersions(result.versions);
+  state.markersAt = null;
+  toast(result.removed ? `Consulta ${result.name} eliminada.` : `Consulta ${result.name} desactivada.`);
+}
+
+async function activateSqlQuery() {
+  const name = $("sql-disabled-file").value;
+  if (!name || !(await leaveSql())) return;
+  const result = await call("activate_query", name);
+  await refreshSqlList();
+  await openSql(result.path);
+  renderVersions(result.versions);
+  state.markersAt = null;
+  toast(`Consulta ${name} reactivada.`);
 }
 
 async function openSql(path, show = false) {
@@ -1410,6 +1646,9 @@ function updateSqlState() {
   label.textContent = state.sql.outside ? "Cambió fuera de esta ventana" : dirty ? "Sin guardar" : "";
   $("sql-save").disabled = !dirty;
   $("sql-revert").disabled = !dirty && !state.sql.outside;
+  const file = state.project && state.project.sql.find((item) => item.path === state.sql.path);
+  $("sql-remove").disabled = !file || !file.query;
+  $("sql-remove").textContent = file && file.custom ? "Eliminar" : "Desactivar";
 }
 
 let gutterLines = 0;
@@ -1582,8 +1821,12 @@ function renderBaseCard() {
     el("div", { class: "top" }, el("span", { class: "when" }, "Versión base del SQL"),
       el("span", { class: "badge base" }, "Permanente")),
     el("div", { class: "reason" }, `${base.reason}. ${base.label}, ${plural(base.files.length, "archivo", "archivos")}.`),
+    el("div", { class: "size" }, `Espacio: ${versionSize(base.size)}`),
+    base.note ? el("div", { class: "note" }, `Descripción: ${base.note}`) : null,
     el("div", { class: "buttons" },
       el("button", { onclick: () => run(() => toggleChanges(base, changes, false, true)) }, "Ver cambios"),
+      el("button", { onclick: () => run(() => describeVersion(base)) },
+        base.note ? "Editar descripción" : "Añadir descripción"),
       el("button", { onclick: () => run(allBackToBase) }, "Volver todo el SQL a la base")),
     changes));
 }
@@ -1597,6 +1840,14 @@ function insertTab(event) {
 }
 
 // ------------------------------------------------------------------ versiones
+function versionSize(bytes) {
+  const units = ["B", "KB", "MB", "GB"];
+  let value = Math.max(0, Number(bytes) || 0);
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit += 1; }
+  return `${new Intl.NumberFormat("es-PE", { maximumFractionDigits: 1 }).format(value)} ${units[unit]}`;
+}
+
 function renderVersions(versions) {
   state.project.versions = versions;
   renderBaseCard();
@@ -1610,18 +1861,69 @@ function renderVersions(versions) {
     const badge = version.valid === true ? ["valid", "Válida"] : version.valid === false ? ["invalid", "Con errores"]
       : ["", "Sin compilar"];
     const changes = el("div", {});
-    const card = el("article", { class: "version" },
+    const card = el("article", { class: `version${version.permanent ? " permanent" : ""}` },
       el("div", { class: "top" }, el("span", { class: "when" }, version.label),
-        el("span", { class: `badge ${badge[0]}` }, badge[1])),
+        el("span", { class: `badge ${badge[0]}` }, badge[1]),
+        version.permanent ? el("span", { class: "badge base" }, "Permanente") : null),
       el("div", { class: "reason" }, version.reason),
-      version.note ? el("div", { class: "note" }, `«${version.note}»`) : null,
+      el("div", { class: "size" }, `Espacio: ${versionSize(version.size)}`),
+      version.note ? el("div", { class: "note" }, `Descripción: ${version.note}`) : null,
       el("div", { class: "buttons" },
         el("button", { onclick: () => run(() => toggleChanges(version, changes)) }, "Ver cambios"),
-        el("button", { onclick: () => run(() => restoreVersion(version)) }, "Restaurar")),
+        el("button", { onclick: () => run(() => restoreVersion(version)) }, "Restaurar"),
+        el("button", { onclick: () => run(() => describeVersion(version)) },
+          version.note ? "Editar descripción" : "Añadir descripción"),
+        el("button", { onclick: () => run(() => changeVersionProtection(version)) },
+          version.permanent ? "Quitar permanencia" : "Hacer permanente"),
+        version.permanent ? null : el("button", { class: "danger",
+          onclick: () => run(() => removeVersion(version)) }, "Eliminar")),
       changes);
     box.append(card);
     if (state.open.has(version.id)) run(() => toggleChanges(version, changes, true));
   }
+}
+
+async function describeVersion(version) {
+  const input = el("input", { type: "text", maxlength: "200", value: version.note || "",
+    placeholder: "Para reconocer esta versión más adelante" });
+  const choice = await ask({ title: "Descripción de la versión",
+    body: [el("p", {}, `Versión del ${version.label}.`), input],
+    buttons: [{ label: "Cancelar", value: null }, { label: "Guardar descripción", value: true, primary: true }] });
+  if (!choice) return;
+  const result = await call("describe_version", version.id, input.value);
+  state.project.base = result.base;
+  renderVersions(result.versions);
+  toast("Descripción guardada.");
+}
+
+async function changeVersionProtection(version) {
+  if (version.permanent) {
+    const choice = await ask({ title: "Quitar permanencia",
+      body: [el("p", {}, `La versión del ${version.label} volverá a la rotación de copias recientes. ` +
+        "Podrá eliminarla y la herramienta podría hacerlo al guardar otras versiones.")],
+      buttons: [{ label: "Cancelar", value: null }, { label: "Quitar permanencia", value: true }] });
+    if (!choice) return;
+  }
+  const result = await call("mark_version_permanent", version.id, !version.permanent);
+  renderVersions(result.versions);
+  toast(version.permanent ? "La versión dejó de ser permanente." : "La versión quedó permanente.");
+}
+
+async function removeVersion(version) {
+  const onlyValid = version.valid === true && !state.project.versions.some((item) =>
+    item.id !== version.id && item.valid === true);
+  const choice = await ask({ title: "Eliminar versión",
+    body: [el("p", {}, `Se eliminará la copia del ${version.label} (${versionSize(version.size)}).`),
+      version.note ? el("p", {}, `Descripción: ${version.note}`) : null,
+      onlyValid ? el("p", { class: "dt-warn" },
+        "Es la única copia marcada como válida. Si la elimina, no quedará una versión validada para restaurar.") : null,
+      el("p", {}, "Esta copia no se podrá restaurar después de eliminarla.")],
+    buttons: [{ label: "Cancelar", value: null }, { label: "Eliminar versión", value: true, danger: true }] });
+  if (!choice) return;
+  const result = await call("delete_saved_version", version.id);
+  state.open.delete(version.id);
+  renderVersions(result.versions);
+  toast(`Versión eliminada. Espacio liberado: ${versionSize(result.freed)}.`);
 }
 
 async function toggleChanges(version, box, keep = false, base = false) {
@@ -1667,7 +1969,8 @@ async function restoreVersion(version) {
   const choice = await ask({
     title: "Restaurar versión",
     body: [el("p", {}, `El proyecto volverá a la versión del ${version.label} (${version.reason}).`),
-           el("p", {}, "Antes se guarda el estado actual como otra versión, así que puede deshacerlo.")],
+           el("p", {}, "Se guarda el estado actual y, tras restaurar, se crea una nueva versión con la fecha de hoy. " +
+             "La versión de origen permanece intacta.")],
     buttons: [{ label: "Cancelar", value: null }, { label: "Restaurar", value: true, primary: true }],
   });
   if (!choice) return;
@@ -1681,7 +1984,7 @@ async function restoreVersion(version) {
   if (state.sql.path) await openSql(state.sql.path).catch(() => {});
   state.open.clear();
   renderVersions(restored.versions);
-  toast(`Restaurada la versión del ${restored.restored.label}. Validando…`);
+  toast(`Restaurada la versión del ${restored.restored.label}. Nueva versión: ${restored.restored_copy.label}. Validando…`);
 }
 
 async function saveVersion() {
@@ -1709,8 +2012,8 @@ function descriptionFields(value) {
       "«P31 - EJ_MATERIALES - Control de materiales». Sin descripción queda «P31 - EJ_MATERIALES».")];
 }
 
-async function pickFile(picker) {
-  const key = `fileDialog.${picker}.directory`;
+async function pickFile(picker, history = picker) {
+  const key = `fileDialog.${history}.directory`;
   let directory = null;
   try { directory = localStorage.getItem(key); } catch (error) { /* sin almacenamiento */ }
   const picked = await call(picker, directory);
@@ -1837,10 +2140,11 @@ const HELP_PATHS = {
 
 // [[tecla]] -> <kbd>, «Botón» -> nombre resaltado, `archivo` -> código; el resto, texto.
 function richText(text) {
-  return String(text).split(/(\[\[[^\]]+\]\]|«[^»]+»|`[^`]+`)/).filter(Boolean).map((part) =>
+  return String(text).split(/(\[\[[^\]]+\]\]|«[^»]+»|`[^`]+`)/).filter(Boolean).flatMap((part) =>
     part.startsWith("[[") ? el("kbd", {}, part.slice(2, -2))
       : part.startsWith("«") ? el("span", { class: "ui-name" }, part.slice(1, -1))
-      : part.startsWith("`") ? el("code", { class: "inline" }, part.slice(1, -1)) : part);
+      : part.startsWith("`") ? el("code", { class: "inline" }, pageItemParts(part.slice(1, -1), true))
+      : pageItemParts(part));
 }
 
 function helpFigure([file, caption]) {
@@ -1936,6 +2240,30 @@ async function newFromDocx() {
   await afterCreation(created, [...creationNote(created), ...(created.summary ? [el("pre", {}, created.summary)] : [])]);
 }
 
+async function replaceWord() {
+  const picked = await pickFile("pick_docx", "replace_word");
+  if (!picked.path) return;
+  const choice = await ask({ title: "Reemplazar el Word del proyecto",
+    body: [el("p", {}, `Se usará ${picked.name} como nueva plantilla de este proyecto.`),
+      el("p", {}, "Se guardará una versión antes del cambio. Las consultas SQL, los Page Items y los ajustes existentes se conservan."),
+      el("p", { class: "hint" }, "El Word nuevo se revisa antes de sustituir el actual. Si tiene errores, no se reemplaza.")],
+    buttons: [{ label: "Cancelar", value: null }, { label: "Reemplazar Word", value: true, primary: true }] });
+  if (!choice || !(await leaveSql())) return;
+  const word = await wordMustClose("Reemplazar la plantilla cambia el archivo del proyecto");
+  if (!word) return;
+  const done = busy("Reemplazar Word", "Revisando el Word nuevo…");
+  let result;
+  try { result = await call("replace_word", picked.path, word.close, word.save); } finally { done(); }
+  if (!result.replaced) {
+    await ask({ title: "No se reemplazó el Word", body: [el("ul", {}, result.errors.map((error) => el("li", {}, error))),
+      result.reopen_warning ? el("p", {}, result.reopen_warning) : null],
+      buttons: [{ label: "Aceptar", value: true, primary: true }] });
+    return;
+  }
+  enterProject(result.details);
+  toast(result.reopen_warning || (result.version ? "Word reemplazado. Se guardó una versión del anterior." : "Word actualizado."));
+}
+
 async function afterCreation(created, extra) {
   if (!created.created) {
     await ask({ title: "No se creó el proyecto", body: [diagnosticsList(created.items)],
@@ -2019,65 +2347,67 @@ function sourcesSection(data) {
   const link = el("input", { type: "text", value: data.link || "", placeholder: "DL_ORIGEN", autocomplete: "off" });
   const prefix = el("select", {}, el("option", { value: "auto" }, "automático"),
     el("option", { value: "schema" }, "esquema"), el("option", { value: "package" }, "paquete"));
+  const local = new Set((data.local || []).map((name) => name.toUpperCase()));
   const list = (kind, entries) => el("div", { class: "src-list" }, entries.length
     ? entries.map((entry) => el("label", { class: "check", title: entry.places.join(", ") },
         el("input", { type: "checkbox", "data-kind": kind, value: entry.name }),
         el("code", {}, entry.name), " ",
         el("span", { class: "muted" }, Object.keys(entry.forms).join(", "))))
     : [el("p", { class: "muted" }, kind === "tables" ? "Sin tablas." : "Sin funciones.")]);
-  const apply = (kind, action) => run(() => setSources(kind, action, schema.value, link.value, prefix.value));
-  // «A todas»: todas las de la lista menos los objetos locales (están en el esquema de APEX a propósito).
-  const local = new Set((data.local || []).map((name) => name.toUpperCase()));
-  const applyAll = (kind, action) => run(() => setSourcesAll(kind, action, kind === "tables" ? data.tables : data.functions,
-    local, schema.value, link.value, prefix.value));
+  const controls = (kind, entries) => {
+    const listing = list(kind, entries);
+    const boxes = [...listing.querySelectorAll('input[type="checkbox"]')];
+    const bulk = boxes.filter((box) => !local.has(box.value.toUpperCase()));
+    const selectAll = el("input", { type: "checkbox", disabled: bulk.length ? null : "" });
+    const apply = el("button", { class: "primary", disabled: "",
+      onclick: () => run(() => applySources(kind, schema.value, link.value, prefix.value)) },
+    "Aplicar a seleccionadas (0)");
+    const update = () => {
+      const count = boxes.filter((box) => box.checked).length;
+      apply.textContent = `Aplicar a seleccionadas (${count})`;
+      apply.disabled = count === 0;
+      selectAll.checked = bulk.length > 0 && bulk.every((box) => box.checked);
+      selectAll.indeterminate = bulk.some((box) => box.checked) && !selectAll.checked;
+    };
+    selectAll.addEventListener("change", () => {
+      for (const box of bulk) box.checked = selectAll.checked;
+      update();
+    });
+    listing.addEventListener("change", update);
+    const hasLocal = bulk.length !== boxes.length;
+    return [el("label", { class: "check src-select-all" }, selectAll,
+      hasLocal ? "Seleccionar todas (excepto objetos locales)" : "Seleccionar todas"), listing,
+    el("div", { class: "row" },
+      kind === "functions" ? el("label", {}, "Prefijo actual como") : null,
+      kind === "functions" ? prefix : null,
+      apply,
+      kind === "functions" ? el("button", { title: "Vuelve a escribir la llamada como en el .rdf",
+        onclick: () => run(() => setSources("functions", "restore", schema.value, link.value, prefix.value)) },
+      "Restaurar desde el RDF") : null)];
+  };
   return el("section", { class: "card admin" },
     el("h2", {}, "Tablas y funciones"),
     el("p", { class: "lead" }, "Cómo llega APEX a cada tabla y función: ESQUEMA.NOMBRE@DBLINK."),
     el("p", { class: "hint" }, "Marque las que cambia; antes se guarda una versión. Los valores que aparecen escritos son " +
-      "los que ya usa el resto del reporte. Con esquema y DB link vacíos, «Poner» y «Aplicar» los quitan."),
+      "los que ya usa el resto del reporte. Un campo vacío deja esa parte del nombre sin esquema o sin DB link."),
     el("div", { class: "row" }, el("label", {}, "Esquema"), schema, el("label", {}, "DB link"), link),
-    el("h3", {}, "Tablas (FROM)"), list("tables", data.tables),
-    el("div", { class: "row" },
-      el("button", { onclick: () => apply("tables", "set") }, "Poner a las marcadas"),
-      el("button", { onclick: () => apply("tables", "remove") }, "Quitar a las marcadas"),
-      el("button", { class: "primary", disabled: data.tables.length ? null : "", title: "Todas las tablas de la lista, menos los objetos locales",
-        onclick: () => applyAll("tables", "set") }, "Aplicar a todas"),
-      el("button", { disabled: data.tables.length ? null : "", title: "Quita esquema y DB link de todas las tablas, menos los objetos locales",
-        onclick: () => applyAll("tables", "remove") }, "Quitar a todas")),
-    el("h3", {}, "Funciones"), list("functions", data.functions),
-    el("div", { class: "row" },
-      el("label", {}, "Prefijo actual como"), prefix,
-      el("button", { onclick: () => apply("functions", "set") }, "Poner a las marcadas"),
-      el("button", { onclick: () => apply("functions", "remove") }, "Quitar a las marcadas"),
-      el("button", { class: "primary", disabled: data.functions.length ? null : "", title: "Todas las funciones de la lista, menos los objetos locales",
-        onclick: () => applyAll("functions", "set") }, "Aplicar a todas"),
-      el("button", { disabled: data.functions.length ? null : "", title: "Quita esquema y DB link de todas las funciones, menos los objetos locales",
-        onclick: () => applyAll("functions", "remove") }, "Quitar a todas"),
-      el("button", { title: "Vuelve a escribir la llamada como en el .rdf", onclick: () => apply("functions", "restore") },
-        "Restaurar desde el RDF")));
+    el("h3", {}, "Tablas (FROM)"), ...controls("tables", data.tables),
+    el("h3", {}, "Funciones"), ...controls("functions", data.functions));
 }
 
-async function setSourcesAll(kind, action, entries, local, schema, link, prefix) {
-  const names = entries.map((entry) => entry.name).filter((name) => !local.has(name.toUpperCase()));
-  const skipped = entries.length - names.length;
+async function applySources(kind, schema, link, prefix) {
+  const names = [...document.querySelectorAll(`#admin input[data-kind="${kind}"]:checked`)].map((box) => box.value);
   const what = kind === "tables" ? ["tabla", "tablas"] : ["función", "funciones"];
-  if (!names.length) { toast(`Todas las ${what[1]} son objetos locales: no hay nada que cambiar.`); return; }
-  // Esquema y DB link vacíos = quitarlos (lo mismo que «Quitar a todas»).
-  if (!schema.trim() && !link.trim()) action = "remove";
-  if (action === "remove") schema = link = "";
+  if (!names.length) { toast("Marque al menos una."); return; }
   const form = `${schema.trim() ? schema.trim().toUpperCase() + "." : ""}NOMBRE${link.trim() ? "@" + link.trim().toUpperCase() : ""}`;
-  const choice = await ask({ title: `${action === "remove" ? "Quitar a" : "Aplicar a"} todas las ${what[1]}`,
-    body: [el("p", {}, action === "remove"
-      ? `Las ${plural(names.length, what[0], what[1])} quedan sin esquema ni DB link (se escriben NOMBRE):`
-      : `Las ${plural(names.length, what[0], what[1])} pasan a escribirse ${form}:`),
+  const choice = await ask({ title: `Aplicar a ${plural(names.length, what[0], what[1])}`,
+    body: [el("p", {}, `Se aplicará esta forma a ${plural(names.length, what[0], what[1])}: `,
+      el("code", {}, form), "."),
       el("p", {}, el("code", {}, names.join(", "))),
-      ...(skipped ? [el("p", { class: "hint" }, `No se tocan ${plural(skipped, "objeto local", "objetos locales")} ` +
-        "(están en el esquema de APEX a propósito).")] : []),
       el("p", { class: "hint" }, "Antes se guarda una versión del proyecto: si algo no le gusta, vuelve con «Versiones».")],
-    buttons: [{ label: "Cancelar", value: null },
-              { label: action === "remove" ? "Quitar" : "Aplicar", value: true, primary: true }] });
+    buttons: [{ label: "Cancelar", value: null }, { label: "Aplicar", value: true, primary: true }] });
   if (!choice) return;
-  await setSources(kind, action, schema, link, prefix, names);
+  await setSources(kind, "set", schema, link, prefix, names);
 }
 
 async function setSources(kind, action, schema, link, prefix, chosen = null) {
@@ -2164,8 +2494,8 @@ function stepCard(data, step, number, refresh) {
   // Las líneas con sangría (archivos, nombres) van dentro de la instrucción anterior.
   const lines = [];
   for (const line of step.do) {
-    if (line.startsWith("   ") && lines.length) lines[lines.length - 1].append(el("code", { class: "sub" }, line.trim()));
-    else lines.push(el("li", {}, line));
+    if (line.startsWith("   ") && lines.length) lines[lines.length - 1].append(el("code", { class: "sub" }, pageItemParts(line.trim(), true)));
+    else lines.push(el("li", {}, pageItemParts(line)));
   }
   const actions = [
     ...step.copy.map((item) => el("button", {
@@ -2177,12 +2507,12 @@ function stepCard(data, step, number, refresh) {
       el("span", { class: "apx-scope" }, step.scope_text),
       STEP_BADGE[status] ? el("span", { class: `apx-badge ${status}` }, STEP_BADGE[status]) : null),
     el("div", { class: "apx-body" },
-      el("p", { class: "apx-why" }, step.why),
+      el("p", { class: "apx-why" }, pageItemParts(step.why)),
       el("ol", {}, lines),
       step.check ? el("div", { class: "apx-check" },
         el("div", { class: "apx-check-head" }, "Para comprobarlo, en SQL Workshop > SQL Commands:",
           el("button", { class: "link", onclick: () => run(() => copyText(step.check, "Consulta copiada.")) }, "Copiar")),
-        el("pre", {}, step.check)) : null,
+        el("pre", {}, pageItemParts(step.check, true))) : null,
       actions.some(Boolean) ? el("div", { class: "buttons" }, actions) : null,
       el("div", { class: "buttons apx-next" },
         el("button", { class: status === "done" ? "" : "primary", onclick: () => {
@@ -2359,8 +2689,25 @@ function bind() {
     if (dockWanted()) await dockWord(20);
   }));
   $("dock-word").addEventListener("click", () => run(() => dockWord(0, false)));
+  $("replace-word").addEventListener("click", () => run(replaceWord));
+  const wordMenu = document.querySelector(".word-menu");
+  for (const button of wordMenu.querySelectorAll("[data-word-action]")) {
+    button.addEventListener("click", () => {
+      wordMenu.open = false;
+      $(button.dataset.wordAction).click();
+    });
+  }
+  document.addEventListener("click", (event) => { if (!wordMenu.contains(event.target)) wordMenu.open = false; });
   $("dock-auto").checked = dockWanted();
   $("dock-auto").addEventListener("change", (event) => localStorage.setItem("dockWord", event.target.checked ? "1" : "0"));
+  $("preview-maximize").checked = previewExpandWanted();
+  $("preview-maximize").addEventListener("change", (event) => {
+    localStorage.setItem("previewMaximize", event.target.checked ? "1" : "0");
+    if (state.project && state.tab === "preview") run(() => previewWindowMode(event.target.checked));
+  });
+  $("preview-default-mode").value = localStorage.getItem("previewDefaultMode") || "normal";
+  $("preview-default-mode").addEventListener("change", (event) =>
+    localStorage.setItem("previewDefaultMode", event.target.value));
   $("compile").addEventListener("click", () => run(compileProject));
   $("open-folder").addEventListener("click", () => run(() => call("open_folder")));
   $("p-description").addEventListener("input", updateNamePreview);
@@ -2371,6 +2718,9 @@ function bind() {
     button.addEventListener("click", () => selectTab(button.dataset.tab));
   }
   $("sql-file").addEventListener("change", (event) => run(() => openSql(event.target.value)));
+  $("sql-new").addEventListener("click", () => run(createSqlQuery));
+  $("sql-remove").addEventListener("click", () => run(removeSqlQuery));
+  $("sql-activate").addEventListener("click", () => run(activateSqlQuery));
   $("sql-save").addEventListener("click", () => run(() => saveSql()));
   $("sql-revert").addEventListener("click", () => run(() => openSql(state.sql.path).then(() => toast("Cambios descartados."))));
   sqlText().addEventListener("input", () => {
@@ -2384,7 +2734,10 @@ function bind() {
   $("save-version").addEventListener("click", () => run(saveVersion));
   $("mk-query").addEventListener("change", () => { fillMarkerColumns(); renderMarkers(); });
   $("mk-column").addEventListener("change", renderMarkers);
-  $("mk-mask").addEventListener("input", renderMarkers);
+  $("mk-format-type").addEventListener("change", () => updateMarkerFormat(true));
+  $("mk-format-choice").addEventListener("change", () => updateMarkerFormat());
+  $("mk-custom-mask").addEventListener("input", () => updateMarkerFormat());
+  updateMarkerFormat(true);
   $("mk-block").addEventListener("click", () => run(insertBlock));
   for (const button of document.querySelectorAll(".segmented button")) {
     button.addEventListener("click", () => setPreviewMode(button.dataset.mode));

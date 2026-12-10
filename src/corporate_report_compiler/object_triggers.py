@@ -150,26 +150,42 @@ def _where(entry: dict[str, Any]) -> str:
 def _options(model: Any, rule: ShowRule | None, *, text: bool) -> list[str]:
     if rule is None:
         return [
-            "{{SHOW_IF_NONZERO:Q.COL}} al inicio del párrafo: se imprime si Q.COL tiene valor distinto de 0 (texto no vacío). "
-            "Para otra condición, agregue al final del SELECT una columna CASE WHEN <condición> THEN 1 END y use "
-            "SHOW_IF_NONZERO sobre ella.",
-            "{{LABEL_IF:Q.COL|texto}}: el texto sale si Q.COL tiene valor (incluido el 0).",
+            "Revise la condición del código original. Si puede expresarla con una columna del SELECT, agregue "
+            "CASE WHEN <condición> THEN 1 ELSE 0 END AS MOSTRAR al final del SELECT y coloque "
+            "{{SHOW_IF_NONZERO:Q.MOSTRAR}} al inicio del párrafo correspondiente.",
+            "Si es un rótulo que depende solo de si un campo tiene valor, use {{LABEL_IF:Q.COL|texto}}. "
+            "Este marcador también muestra el rótulo cuando el valor es 0.",
             _REVIEWED,
         ]
     target = _qualified(model, rule.column) or f"CONSULTA.{rule.column}"
     numeric = _datatype(model, rule.column) == "N"
-    options = [f"{{{{SHOW_IF_NONZERO:{target}}}}} al inicio del párrafo: se imprime si {target} tiene valor distinto de 0 "
-               "(texto no vacío). Si el párrafo tiene otros datos que deben imprimirse igual, sepárelo en su "
-               "propio párrafo o celda."]
-    if rule.test == VALUE and numeric:
-        options.append("SHOW_IF_NONZERO también oculta el 0, que Reports sí imprimía: si importa, agregue al final del SELECT "
-                       f"CASE WHEN {rule.column} IS NOT NULL THEN 1 END con un alias y use SHOW_IF_NONZERO sobre ese alias.")
-    if rule.test == POSITIVE:
-        options.append("SHOW_IF_NONZERO imprime también los negativos, que Reports ocultaba: si pueden darse, use una columna "
-                       f"CASE WHEN {rule.column} > 0 THEN 1 END al final del SELECT y SHOW_IF_NONZERO sobre ella.")
+    column = model.columns.get(rule.column)
+    formula = column is not None and column.kind in {"formula", "placeholder"}
+    marker = f"{{{{SHOW_IF_NONZERO:{target}}}}}"
+    if rule.test == POSITIVE and numeric:
+        exact = (f"Reproduzca el cálculo de :{rule.column} en el SQL de {target.rsplit('.', 1)[0]} "
+                 "y cree una columna MOSTRAR que valga 1 solo cuando el resultado sea mayor que 0."
+                 if formula else
+                 f"Agregue al final del SELECT CASE WHEN {rule.column} > 0 THEN 1 ELSE 0 END AS MOSTRAR.")
+        options = [f"Para conservar la condición «mayor que 0», {exact} Use "
+                   f"{{{{SHOW_IF_NONZERO:{target.rsplit('.', 1)[0]}.MOSTRAR}}}} en el párrafo del Word.",
+                   f"{marker} sirve si el valor nunca es negativo; con negativos mostraría contenido que Reports ocultaba."]
+    elif rule.test == VALUE and numeric:
+        exact = (f"Reproduzca el cálculo de :{rule.column} en el SQL de {target.rsplit('.', 1)[0]} "
+                 "y cree una columna MOSTRAR que valga 1 cuando el resultado tenga valor."
+                 if formula else
+                 f"Agregue al final del SELECT CASE WHEN {rule.column} IS NOT NULL THEN 1 ELSE 0 END AS MOSTRAR.")
+        options = [f"Para mostrarlo también cuando vale 0, {exact} Use "
+                   f"{{{{SHOW_IF_NONZERO:{target.rsplit('.', 1)[0]}.MOSTRAR}}}} en el párrafo del Word.",
+                   f"{marker} también oculta el valor 0; úselo solo si esa diferencia es aceptable."]
+    else:
+        options = [f"Coloque {marker} al inicio del párrafo del Word para mostrarlo cuando "
+                   f"{target} tenga valor distinto de 0 (o texto no vacío). Si otros datos del párrafo "
+                   "deben seguir visibles, separe este contenido en otro párrafo o celda."]
     if text:
-        options.append(f"Para un rótulo: {{{{LABEL_IF:{target}|texto}}}} sale si {target} tiene valor (incluido el 0)"
-                       + ("." if rule.test == VALUE or not numeric else "; no sirve para «distinto de 0»."))
+        options.append(f"{{{{LABEL_IF:{target}|texto}}}} muestra solo el rótulo cuando {target} tiene valor, "
+                       "incluido el 0." + ("" if rule.test == VALUE or not numeric else
+                                         " Si la condición exige un valor distinto de 0, este marcador no la reproduce."))
     options.append(_REVIEWED)
     return options
 
@@ -187,7 +203,7 @@ def _detail(model: Any, *, kind: str, name: str, code: str, rule: ShowRule | Non
         "object": f"{kind} {name}", "group": item.group if item is not None and item.group else "—",
         "query": query, "scope": scope, "scope_text": SCOPE_TEXT[scope],
         "code": (code or "").strip(), "references": resolver.lines, "externals": sorted(resolver.externals),
-        "applied": (["En el Word:"] + places) if places else ["No aparece en el Word."],
+        "applied": places if places else ["No se encontró en el Word."],
         "ignored": ignored, "options": _options(model, rule, text=text), "fingerprint": fingerprint(code),
     }
 
@@ -265,7 +281,7 @@ def object_triggers(model: Any, paragraphs: list[dict[str, Any]], diagnostics: A
                if not target or not usable(rule.column) else
                "SHOW_IF_NONZERO ocultaría también el 0, que Reports imprimía")
         _warn(diagnostics, "campo", name, info["code"], rule, [_where(place) for place in missing],
-              f"No se aplicó solo porque {why}.", missing[0], model, text=False)
+              f"El Word no aplica automáticamente esta condición porque {why}.", missing[0], model, text=False)
         result.append({**entry, "status": "pendiente"})
     for key, items in sorted(by_text.items()):
         occurrences = [entry for entry in paragraphs
@@ -293,8 +309,8 @@ def object_triggers(model: Any, paragraphs: list[dict[str, Any]], diagnostics: A
                 continue
             _warn(diagnostics, "texto", f"{name} «{info['text']}»", info["code"], rule,
                   [_where(place) for place in occurrences],
-                  "Ninguna aparición de ese texto en el Word tiene la misma condición. Los textos fijos no se "
-                  "completan solos: el Word no los nombra y el mismo texto puede repetirse.",
+                  "El Word contiene este texto, pero ninguna aparición usa la misma condición que en Reports. "
+                  "Puede haber varias apariciones iguales; revise cuál corresponde a este objeto.",
                   # Textos repetidos: la n-ésima aparición en el Word (orden de lectura) para ubicar el aviso.
                   occurrences[min(position, len(occurrences) - 1)], model,
                   text=True, reviewed_name=name)
@@ -316,12 +332,10 @@ def _warn(diagnostics: Any, kind: str, name: str, code: str, rule: ShowRule | No
     detail = _detail(model, kind=kind, name=name, code=code, rule=rule, places=places, ignored=ignored, text=text)
     detail["review_name"] = reviewed_name or name
     condition = rule.text() if rule else "condición sin forma reconocible"
-    shown = " ".join((code or "").split())
     diagnostics.warning(
         "LAYOUT-REPORTS-021",
-        f"El {kind} {name} se oculta en Reports si no cumple «{condition}», y el Word no declara esa condición: "
-        f"{shown[:300]}{' …' if len(shown) > 300 else ''}",
+        f"El {kind} {name} se oculta en Reports si no cumple «{condition}», y el Word no declara esa condición.",
         location=place["location"], origin=place.get("origin"),
-        suggestion=detail["options"][0] + " Ver detalle: condición, lo que hace hoy el Word y opciones.",
+        suggestion=detail["options"][0],
         detail=detail,
     )

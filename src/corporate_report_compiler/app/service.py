@@ -9,12 +9,17 @@ Este módulo no depende de la ventana: se prueba sin abrirla.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shutil
+import tempfile
+import threading
 import time
 from typing import Any, Callable
 
@@ -23,9 +28,9 @@ from ..compiler import CompilationResult, compile_project, validate_project
 from ..diagnostics import Diagnostics
 from ..layout_compiler import is_layout_project, load_layout_project
 from ..project import project_template
-from ..preview import MODES as PREVIEW_MODES, render as render_preview
+from ..preview import MODES as PREVIEW_MODES, header_template, render as render_preview
 from ..project_names import ProjectNameError, find_folder, page_part, parse_folder, rename_folder
-from ..markers import catalog as marker_catalog, format_marker, spec_for, zone_text
+from ..markers import VALUE_PATTERN, catalog as marker_catalog, format_marker, spec_for, zone_text
 from ..marker_examples import example as marker_example, kinds as example_kinds
 from ..source_map import describe_origin
 from ..review import describe_fix
@@ -33,8 +38,9 @@ from ..sql_review import (
     BLOCKING as SQL_BLOCKING, QueryExpectation, available as review_available, expectations, review_text,
 )
 from ..versions import (
-    BASE_ID, VersionError, compare_version, list_versions, pending_reason, record_compilation, restore_from_base,
-    is_generated, restore_version, save_version, text_diff, user_sql_files,
+    BASE_ID, VersionError, compare_version, delete_version, list_versions, pending_reason, record_compilation,
+    restore_from_base, is_generated, restore_version, save_version, set_version_permanent, text_diff, update_note,
+    user_sql_files, version_size,
 )
 from ..workspace import (
     PAGE_PLACEHOLDER, current_page, default_projects_root, ensure_migration_base, existing_page, files_to_replace,
@@ -49,6 +55,91 @@ PAGE_NUMBER = re.compile(r"0|[1-9][0-9]{0,5}")
 
 class ServiceError(Exception):
     """Pedido que no se puede atender; el mensaje es para el usuario."""
+
+
+_PREVIEW_TEMP_PREFIX = "compilador-reportes-preview-"
+
+
+def _preview_lock(path: Path):
+    """Bloquea una sesión temporal para no limpiar la caché de otra ventana abierta."""
+
+    handle = path.open("a+b")
+    try:
+        if path.stat().st_size == 0:
+            handle.write(b"\0")
+            handle.flush()
+        handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return handle
+    except Exception:
+        handle.close()
+        raise
+
+
+def cleanup_preview_temp() -> None:
+    """Quita restos de sesiones terminadas; respeta las ventanas que aún están abiertas."""
+
+    root = Path(tempfile.gettempdir())
+    for folder in root.glob(_PREVIEW_TEMP_PREFIX + "*"):
+        if not folder.is_dir():
+            continue
+        try:
+            lock = _preview_lock(folder / ".lock")
+        except OSError:
+            continue
+        lock.close()
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+class _PreviewTempCache:
+    """HTML de las últimas vistas, en una carpeta temporal de esta sesión."""
+
+    def __init__(self) -> None:
+        cleanup_preview_temp()
+        self.folder = Path(tempfile.mkdtemp(prefix=_PREVIEW_TEMP_PREFIX))
+        self._session_lock = _preview_lock(self.folder / ".lock")
+        self._entries: OrderedDict[tuple[Any, ...], Path] = OrderedDict()
+        self._lock = threading.RLock()
+
+    def get(self, key: tuple[Any, ...]) -> str | None:
+        with self._lock:
+            path = self._entries.get(key)
+            if path is None:
+                return None
+            try:
+                result = path.read_text(encoding="utf-8")
+            except OSError:
+                self._entries.pop(key, None)
+                return None
+            self._entries.move_to_end(key)
+            return result
+
+    def put(self, key: tuple[Any, ...], page: str) -> None:
+        with self._lock:
+            name = hashlib.sha256(repr(key).encode("utf-8")).hexdigest()[:24] + ".html"
+            path = self.folder / name
+            path.write_text(page, encoding="utf-8")
+            self._entries[key] = path
+            self._entries.move_to_end(key)
+            while len(self._entries) > 6:
+                _, oldest = self._entries.popitem(last=False)
+                oldest.unlink(missing_ok=True)
+
+    def clear(self) -> None:
+        with self._lock:
+            for path in self._entries.values():
+                path.unlink(missing_ok=True)
+            self._entries.clear()
+
+    def close(self) -> None:
+        with self._lock:
+            self._session_lock.close()
+            shutil.rmtree(self.folder, ignore_errors=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,7 +262,15 @@ def find_projects(root: Path) -> list[ProjectRef]:
 def editable_sql(project: ProjectRef) -> list[Path]:
     """SQL que escribe el usuario: las consultas y las fórmulas de Reports (no los generados)."""
 
-    return user_sql_files(project.folder)
+    files = user_sql_files(project.folder)
+    try:
+        raw = json.loads(project.report.read_text(encoding="utf-8-sig"))
+        disabled = raw.get("disabled_queries", {})
+        hidden = ({(project.generated / name).resolve() for name in disabled.values()}
+                  if isinstance(disabled, dict) else set())
+    except (OSError, ValueError):
+        hidden = set()
+    return [path for path in files if path.resolve() not in hidden]
 
 
 def _stamp(moment: float | datetime | None) -> str | None:
@@ -183,7 +282,8 @@ def _stamp(moment: float | datetime | None) -> str | None:
 
 def _version_dict(version) -> dict[str, Any]:
     return {"id": version.id, "label": version.label, "reason": version.reason, "note": version.note,
-            "valid": version.valid, "description": version.describe()}
+            "valid": version.valid, "permanent": version.permanent, "size": version_size(version),
+            "description": version.describe()}
 
 
 def diagnostics_payload(result: CompilationResult, project: ProjectRef | None = None) -> dict[str, Any]:
@@ -235,6 +335,10 @@ class Workbench:
         self._definition: dict[str, Any] | None = None
         self._definition_at = ""
         self._definition_stale = False
+        self._source_map: dict[str, dict[str, Any]] = {}
+        self._source_docx_mtime_ns = 0
+        self._preview_revision = 0
+        self._preview_cache: _PreviewTempCache | None = None
         self.word = None                    # enlace con Word (WordLink); se crea al primer uso
 
     # ------------------------------------------------------------ biblioteca
@@ -289,16 +393,35 @@ class Workbench:
         self.current = self._project(project_id)
         self._expected, self._reviewed = {}, {}
         self._definition, self._definition_at, self._definition_stale = None, "", False
+        self._source_map, self._source_docx_mtime_ns = {}, 0
+        self._preview_revision += 1
+        self.clear_preview_cache()
         return self.details()
+
+    def clear_preview_cache(self) -> None:
+        if self._preview_cache is not None:
+            self._preview_cache.clear()
+
+    def close_preview_cache(self) -> None:
+        if self._preview_cache is not None:
+            self._preview_cache.close()
+            self._preview_cache = None
 
     def details(self) -> dict[str, Any]:
         project = self._require()
+        raw = json.loads(project.report.read_text(encoding="utf-8-sig"))
+        custom = set(raw.get("custom_queries", []))
+        paths = {file: name for name, file in raw.get("queries", {}).items()}
         return {
             "id": project.id, "name": project.name, "folder": str(project.folder), **project.naming(),
             "items_page": page_part(current_page(project.report)),
             "docx": str(project.docx) if project.docx else None,
             "docx_name": project.docx.name if project.docx else None,
-            "sql": [self._sql_entry(project, path) for path in editable_sql(project)],
+            "sql": [{**self._sql_entry(project, path),
+                     "query": paths.get(path.relative_to(project.generated).as_posix()),
+                     "custom": paths.get(path.relative_to(project.generated).as_posix()) in custom}
+                    for path in editable_sql(project)],
+            "disabled_queries": self.disabled_queries(),
             "versions": self.versions()["versions"],
             "base": self.base()["base"],
         }
@@ -361,22 +484,174 @@ class Workbench:
         if result.definition is not None:
             self._expected = expectations(result.definition)
             self._definition = result.definition
+            self._source_map = result.source_map or {}
+            self._source_docx_mtime_ns = (project.docx.stat().st_mtime_ns if project.docx else 0)
             self._definition_at = datetime.now().strftime("%H:%M:%S")
+            self._preview_revision += 1
+            self.clear_preview_cache()
         self._definition_stale = result.definition is None
 
     # ------------------------------------------------------------ vista previa
-    def preview(self, mode: str = "normal") -> dict[str, Any]:
+    def preview(self, mode: str = "normal", visibility: list[int] | None = None) -> dict[str, Any]:
         """HTML de la vista previa desde el layout compilado de la última validación correcta."""
 
         project = self._require()
         if mode not in PREVIEW_MODES:
             raise ServiceError(f"Modo de vista previa desconocido: {mode}")
+        if visibility is not None and (not isinstance(visibility, list) or len(visibility) > 100
+                                       or any(type(index) is not int or index < 0 for index in visibility)):
+            raise ServiceError("Selección de visibilidad inválida.")
         if self._definition is None:
             self.validate(project)
         if self._definition is None:
             raise ServiceError("El proyecto tiene errores: corríjalos para ver la vista previa.")
+        raw = json.loads(project.report.read_text(encoding="utf-8-sig"))
+        if self._preview_cache is None:
+            self._preview_cache = _PreviewTempCache()
+        stat = project.report.stat()
+        key = (project.id, self._preview_revision, stat.st_mtime_ns, stat.st_size, mode,
+               tuple(sorted(visibility or [])))
+        page = self._preview_cache.get(key)
+        if page is None:
+            page = render_preview(self._definition, mode, title=f"Vista previa · {project.name}",
+                                  visibility=visibility, fields=raw.get("preview_fields", {}),
+                                  editor_key=project.id, source_map=self._source_map,
+                                  layout_revision=self._preview_revision)
+            self._preview_cache.put(key, page)
         return {"project": project.id, "mode": mode, "at": self._definition_at, "stale": self._definition_stale,
-                "html": render_preview(self._definition, mode, title=f"Vista previa · {project.name}")}
+                "html": page}
+
+    def set_preview_field(self, field: str, kind: str, text_style: str,
+                          number_style: str = "original", date_style: str = "original") -> dict[str, str]:
+        """Preferencias de los datos ficticios; el layout y el package APEX no cambian."""
+
+        project = self._require()
+        if self._definition is None:
+            self.validate(project)
+        if self._definition is None:
+            raise ServiceError("El proyecto tiene errores: corríjalos para editar la muestra.")
+        field = str(field or "").strip().upper()
+        if not re.fullmatch(r"[A-Z][A-Z0-9_$#]{0,29}\.[A-Z][A-Z0-9_$#]{0,29}", field):
+            raise ServiceError("Elija un campo de consulta de la Vista previa.")
+        if (kind not in {"auto", "text", "number", "date"} or text_style not in {"lorem", "wide"}
+                or number_style not in {"original", "integer", "decimal", "mixed"}
+                or date_style not in {"original", "dmy", "iso", "datetime"}):
+            raise ServiceError("Preferencia de muestra inválida.")
+        names = {match.group(2).upper() for match in VALUE_PATTERN.finditer(
+            json.dumps(self._definition.get("layout", {}), ensure_ascii=False))}
+        if field not in names:
+            raise ServiceError("Ese campo ya no está en el diseño validado.")
+        raw = json.loads(project.report.read_text(encoding="utf-8-sig"))
+        fields = raw.get("preview_fields")
+        if not isinstance(fields, dict):
+            fields = {}
+        if kind == "auto" and text_style == "lorem" and number_style == "original" and date_style == "original":
+            fields.pop(field, None)
+        else:
+            fields[field] = {"type": kind, "text": text_style, "number": number_style, "date": date_style}
+        if fields:
+            raw["preview_fields"] = fields
+        else:
+            raw.pop("preview_fields", None)
+        project.report.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+        self.clear_preview_cache()
+        return {"field": field, "type": kind, "text": text_style,
+                "number": number_style, "date": date_style}
+
+    def edit_preview_layout(self, path: str, action: str, payload: dict[str, Any],
+                            revision: int) -> dict[str, Any]:
+        """Modifica el elemento exacto del Word que produjo un control de Vista previa."""
+
+        from .preview_edit import PreviewEditError, apply_docx_edit
+
+        project = self._require()
+        docx = self._docx()
+        if type(revision) is not int or revision != self._preview_revision:
+            raise ServiceError("La Vista previa cambió: espere su actualización y vuelva a seleccionar el elemento.")
+        if docx.stat().st_mtime_ns != self._source_docx_mtime_ns:
+            raise ServiceError("El Word cambió desde la última validación; guárdelo y espere la nueva Vista previa.")
+        if not isinstance(path, str) or path not in self._source_map or not isinstance(payload, dict):
+            raise ServiceError("No se encontró el origen de este elemento en el Word.")
+        node: Any = self._definition.get("layout", {}) if self._definition else {}
+        try:
+            for part in path.strip("/").split("/"):
+                node = node[int(part)] if isinstance(node, list) else node[part]
+        except (KeyError, IndexError, ValueError, TypeError):
+            raise ServiceError("El elemento cambió desde la última validación.") from None
+        origin = dict(self._source_map[path])
+        data: dict[str, Any] = {}
+        if action == "row_mode":
+            if not isinstance(node, dict) or "cs" not in node or "/hd/" not in path:
+                raise ServiceError("Seleccione una fila de títulos o de grupo.")
+            table_path = path.split("/hd/", 1)[0]
+            table = self._layout_node(table_path)
+            if table.get("k") != "D":
+                raise ServiceError("La fila no pertenece a una tabla de datos.")
+            group = bool(node.get("g"))
+            query = str(table.get("q") or "").upper()
+            name = f"{query}.{node['g'][-1]}" if group else query
+            data = {"group": group, "name": name,
+                    "names": [f"{query}.{key}" for key in dict.fromkeys(node.get("g") or [])] if group else [],
+                    "repeat": payload.get("repeat") is True}
+        elif action == "add_label":
+            if not isinstance(node, dict) or "ps" not in node or "cell" not in origin:
+                raise ServiceError("Seleccione una celda existente.")
+            text = str(payload.get("text") or "").strip()
+            condition = str(payload.get("condition") or "").strip().upper()
+            if not text or len(text) > 120 or "{{" in text or "}}" in text or "\n" in text:
+                raise ServiceError("Escriba un rótulo de hasta 120 caracteres, sin marcadores ni saltos de línea.")
+            if condition and not re.fullmatch(r"[A-Z][A-Z0-9_$#]{0,29}\.[A-Z][A-Z0-9_$#]{0,29}", condition):
+                raise ServiceError("La condición debe ser CONSULTA.COLUMNA.")
+            data = {"text": text, "condition": condition}
+        elif action == "edit_label":
+            if not isinstance(node, dict) or "ln" not in node or "cell" not in origin:
+                raise ServiceError("Seleccione el texto de una celda.")
+            old = "".join(str(run.get("t") or "") for line in node.get("ln", []) for run in line)
+            text = str(payload.get("text") or "").strip()
+            if not old or "{{" in old or not text or len(text) > 120 or "{{" in text or "\n" in text:
+                raise ServiceError("Solo se pueden editar rótulos fijos de hasta 120 caracteres.")
+            data = {"old": old, "text": text}
+        elif action == "add_header":
+            if not isinstance(node, dict) or node.get("k") != "D":
+                raise ServiceError("Seleccione una tabla de datos.")
+            labels = payload.get("labels")
+            template_index, template_cells = header_template(node)
+            if (not isinstance(labels, list) or len(labels) != len(template_cells)
+                    or not any(str(value).strip() for value in labels)
+                    or any(not isinstance(value, str) or len(value) > 80 or "{{" in value or "\n" in value
+                           for value in labels)):
+                raise ServiceError("Indique un título por celda visible, de hasta 80 caracteres y sin marcadores.")
+            first_path = f"{path}/hd/0" if node.get("hd") else f"{path}/bd"
+            template_path = f"{path}/hd/{template_index}" if template_index >= 0 else f"{path}/bd"
+            before_row = self._source_map.get(first_path, {}).get("row")
+            format_row = self._source_map.get(template_path, {}).get("row")
+            if not before_row or not format_row:
+                raise ServiceError("No se pudo ubicar la fila de esta consulta en el Word; vuelva a validar.")
+            cells = [{"c": cell["c"], "sp": cell["sp"], "text": label.strip()}
+                     for cell, label in zip(template_cells, labels)]
+            data = {"query": str(node.get("q") or "").upper(), "cells": cells,
+                    "before_row": int(before_row), "format_row": int(format_row),
+                    "repeat": payload.get("repeat") is True}
+        else:
+            raise ServiceError("Acción de diseño desconocida.")
+        state = self.word_state()
+        if state["open"] is None:
+            raise ServiceError("No se pudo comprobar el estado del Word; ciérrelo o vuelva a intentar.")
+        save_version(project.folder, "antes de editar el diseño desde Vista previa")
+        try:
+            if state["open"]:
+                self._in_word(lambda: self._word().edit_preview(docx, origin, action, data))
+            else:
+                apply_docx_edit(docx, origin, action, data)
+        except PreviewEditError as exc:
+            raise ServiceError(str(exc)) from exc
+        return {"action": action, "path": path, "word_open": state["open"]}
+
+    def _layout_node(self, path: str) -> dict[str, Any]:
+        node: Any = self._definition.get("layout", {}) if self._definition else {}
+        for part in path.strip("/").split("/"):
+            node = node[int(part)] if isinstance(node, list) else node[part]
+        return node if isinstance(node, dict) else {}
 
     def review(self) -> dict[str, Any]:
         """Revisión de todos los SQL editables del proyecto (sintaxis y coherencia con el reporte)."""
@@ -436,6 +711,87 @@ class Workbench:
             raise ServiceError(f"«{relative}» no es un SQL editable de este proyecto.")
         return path
 
+    def disabled_queries(self) -> list[dict[str, str]]:
+        project = self._require()
+        raw = json.loads(project.report.read_text(encoding="utf-8-sig"))
+        disabled = raw.get("disabled_queries", {})
+        return [{"name": name, "path": file} for name, file in disabled.items()] if isinstance(disabled, dict) else []
+
+    def create_query(self, name: str) -> dict[str, Any]:
+        project = self._require()
+        if not is_layout_project(project.report):
+            raise ServiceError("Este proyecto no admite consultas SQL independientes.")
+        name = str(name or "").strip().upper()
+        if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,29}", name):
+            raise ServiceError("Use un nombre de 1 a 30 caracteres: letras, números y guion bajo; empiece con una letra.")
+        raw = json.loads(project.report.read_text(encoding="utf-8-sig"))
+        mapping = raw.get("queries", {})
+        disabled = raw.get("disabled_queries", {})
+        if name in mapping or name in disabled:
+            raise ServiceError(f"La consulta {name} ya existe.")
+        filename = f"q_{name.lower()}.sql"
+        path = project.generated / filename
+        if path.exists():
+            raise ServiceError(f"Ya existe {filename}; elija otro nombre.")
+        try:
+            save_version(project.folder, f"antes de agregar {name}")
+        except VersionError as exc:
+            raise ServiceError(str(exc)) from exc
+        path.write_text("select 1 as ejemplo\nfrom dual;\n", encoding="utf-8", newline="\n")
+        mapping[name] = filename
+        raw["queries"] = mapping
+        raw["custom_queries"] = sorted(set(raw.get("custom_queries", [])) | {name})
+        project.report.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+        return {"name": name, "path": filename, **self.versions()}
+
+    def remove_query(self, relative: str) -> dict[str, Any]:
+        project = self._require()
+        raw = json.loads(project.report.read_text(encoding="utf-8-sig"))
+        mapping = raw.get("queries", {})
+        match = next(((name, file) for name, file in mapping.items() if file == relative), None)
+        if match is None:
+            raise ServiceError("La consulta no está activa en este proyecto.")
+        name, file = match
+        path = (project.generated / file).resolve()
+        if path.parent != project.generated.resolve() or not path.is_file() or is_generated(path):
+            raise ServiceError("El archivo de la consulta no es editable.")
+        try:
+            save_version(project.folder, f"antes de quitar {name}")
+        except VersionError as exc:
+            raise ServiceError(str(exc)) from exc
+        del mapping[name]
+        custom = set(raw.get("custom_queries", []))
+        removed = name in custom
+        if removed:
+            path.unlink()
+            custom.remove(name)
+            raw["custom_queries"] = sorted(custom)
+        else:
+            raw.setdefault("disabled_queries", {})[name] = file
+        raw["queries"] = mapping
+        project.report.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+        return {"name": name, "removed": removed, **self.versions()}
+
+    def activate_query(self, name: str) -> dict[str, Any]:
+        project = self._require()
+        raw = json.loads(project.report.read_text(encoding="utf-8-sig"))
+        disabled = raw.get("disabled_queries", {})
+        if name not in disabled:
+            raise ServiceError("La consulta no está desactivada.")
+        file = disabled[name]
+        path = (project.generated / file).resolve()
+        if path.parent != project.generated.resolve() or not path.is_file():
+            raise ServiceError("No se encuentra el SQL de la consulta.")
+        try:
+            save_version(project.folder, f"antes de reactivar {name}")
+        except VersionError as exc:
+            raise ServiceError(str(exc)) from exc
+        raw.setdefault("queries", {})[name] = disabled.pop(name)
+        if not disabled:
+            raw.pop("disabled_queries", None)
+        project.report.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+        return {"name": name, "path": file, **self.versions()}
+
     def read_sql(self, relative: str) -> dict[str, Any]:
         path = self._sql_path(relative)
         raw = path.read_bytes()
@@ -474,10 +830,38 @@ class Workbench:
     def save_version(self, note: str = "") -> dict[str, Any]:
         project = self._require()
         try:
-            version = save_version(project.folder, "guardada a mano", note=note.strip())
+            version = save_version(project.folder, "guardada a mano", note=note.strip(), force_new=True)
         except VersionError as exc:
             raise ServiceError(str(exc)) from exc
         return {"version": _version_dict(version) if version else None, **self.versions()}
+
+    def mark_version_permanent(self, version_id: str, permanent: bool) -> dict[str, Any]:
+        project = self._require()
+        try:
+            version = set_version_permanent(project.folder, version_id, permanent)
+        except VersionError as exc:
+            raise ServiceError(str(exc)) from exc
+        return {"version": _version_dict(version), **self.versions()}
+
+    def delete_saved_version(self, version_id: str) -> dict[str, Any]:
+        project = self._require()
+        try:
+            freed = delete_version(project.folder, version_id)
+        except VersionError as exc:
+            raise ServiceError(str(exc)) from exc
+        return {"freed": freed, **self.versions()}
+
+    def describe_version(self, version_id: str, description: str) -> dict[str, Any]:
+        project = self._require()
+        if len(description.strip()) > 200:
+            raise ServiceError("La descripción puede tener hasta 200 caracteres.")
+        try:
+            version = update_note(project.folder, version_id, description)
+        except VersionError as exc:
+            raise ServiceError(str(exc)) from exc
+        if version is None:
+            raise ServiceError("No se encontró la versión seleccionada.")
+        return {"version": _version_dict(version), "base": self.base()["base"], **self.versions()}
 
     def compare(self, version_id: str) -> dict[str, Any]:
         project = self._require()
@@ -496,7 +880,9 @@ class Workbench:
             raise ServiceError(result.error)
         return {"written": result.written, "removed": result.removed,
                 "saved": _version_dict(result.saved) if result.saved else None,
-                "restored": _version_dict(result.version), **self.versions()}
+                "restored": _version_dict(result.version),
+                "restored_copy": _version_dict(result.restored_copy) if result.restored_copy else None,
+                **self.versions()}
 
     # ------------------------------------------------------------ versión base del SQL
     @staticmethod
@@ -534,10 +920,25 @@ class Workbench:
         """Vuelve un SQL (o todo el SQL) a la versión base; antes guarda una versión."""
 
         project = self._require()
+        raw = json.loads(project.report.read_text(encoding="utf-8-sig"))
+        disabled = raw.get("disabled_queries", {})
+        restoring = isinstance(disabled, dict) and any(relative is None or file == relative for file in disabled.values())
+        if restoring:
+            try:
+                save_version(project.folder, "antes de reactivar consultas de la versión base")
+            except VersionError as exc:
+                raise ServiceError(str(exc)) from exc
         files = None if relative is None else [self._in_project(relative)]
         result = restore_from_base(project.folder, files)
         if result.error:
             raise ServiceError(result.error)
+        if isinstance(disabled, dict) and disabled:
+            for name, file in list(disabled.items()):
+                if relative is None or file == relative:
+                    raw.setdefault("queries", {})[name] = disabled.pop(name)
+            if not disabled:
+                raw.pop("disabled_queries", None)
+            project.report.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
         return {"written": [path.removeprefix("generado/") for path in result.written],
                 "removed": [path.removeprefix("generado/") for path in result.removed],
                 "saved": _version_dict(result.saved) if result.saved else None, **self.versions()}
@@ -592,6 +993,31 @@ class Workbench:
                                                         page, description)
             payload["project"] = self.open(folder.relative_to(self.root).as_posix())
         return payload
+
+    def replace_word(self, docx: str, *, close_word: bool = False, save_word: bool = False) -> dict[str, Any]:
+        """Cambia solo la plantilla del proyecto abierto y conserva sus SQL y ajustes."""
+
+        from ..workspace import update_docx
+
+        project = self._require()
+        source = Path(docx).expanduser().resolve()
+        if not source.is_file() or source.suffix.lower() != ".docx":
+            raise ServiceError("Elija un archivo .docx existente.")
+        if project.docx is not None and source == project.docx.resolve():
+            raise ServiceError("El archivo elegido ya es el Word de este proyecto.")
+        reopen = False
+        if close_word and project.docx is not None and self.word_state().get("open"):
+            self._in_word(lambda: self._word().close(project.docx, save=save_word))
+            reopen = True
+        update = update_docx(project.report, source)
+        if update.docx is None:
+            errors = [item.message for item in update.diagnostics.items if item.severity == "ERROR"]
+            return {"replaced": False, "errors": errors or ["No se pudo reemplazar el Word."], "reopen": reopen}
+        details = self.open(project.id)
+        return {"replaced": True, "details": details, "reopen": reopen,
+                "version": update.version.id if update.version else None,
+                "added_queries": update.added_queries, "added_parameters": update.added_parameters,
+                "added_constants": update.added_constants}
 
     # ------------------------------------------------------------ nombre de la carpeta
     def project_name(self, description: str | None = None) -> str:
@@ -1196,6 +1622,10 @@ class Workbench:
         folder = project.report.parent
         known_files = {(folder / str(file)).resolve() for file in mapping.values()}
         known_names = {str(name).strip().upper() for name in mapping}
+        disabled = raw.get("disabled_queries", {})
+        if isinstance(disabled, dict):
+            known_files.update((folder / str(file)).resolve() for file in disabled.values())
+            known_names.update(str(name).strip().upper() for name in disabled)
         added: list[dict[str, str]] = []
         for path in sorted(folder.glob("*.sql"), key=lambda item: item.name.casefold()):
             if path.resolve() in known_files or is_generated(path) or not path.name.casefold().startswith("q_"):
@@ -1212,6 +1642,8 @@ class Workbench:
         save_version(project.folder, "antes de agregar " + ", ".join(what))
         for item in added:
             mapping[item["name"]] = item["file"]
+        if added:
+            raw["custom_queries"] = sorted(set(raw.get("custom_queries", [])) | {item["name"] for item in added})
         raw["queries"] = mapping
         if filters:
             parameters = raw.get("parameters") if isinstance(raw.get("parameters"), list) else []

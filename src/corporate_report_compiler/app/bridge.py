@@ -18,7 +18,7 @@ import threading
 import traceback
 from typing import Any, Callable
 
-from .service import ServiceError, Workbench
+from .service import ServiceError, Workbench, cleanup_preview_temp
 from .watcher import Coalescer, FileWatcher
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
@@ -204,6 +204,7 @@ class Api:
     @_guard
     def close_project(self) -> dict[str, Any]:
         self._unwatch()
+        self._workbench.clear_preview_cache()
         self._workbench.current = None
         return {}
 
@@ -352,6 +353,26 @@ class Api:
         return self._workbench.word_dock(hwnd, min(max(float(wait or 0), 0), 30))
 
     @_guard
+    def preview_window_mode(self, expanded: bool, docked: bool = False) -> dict[str, Any]:
+        """Amplía Vista previa y recupera el acoplamiento de Word al salir."""
+
+        if self._workbench.current is None:
+            return {"expanded": False, "docked": False}
+        hwnd = _panel_hwnd()
+        if hwnd is None:
+            return {"expanded": False, "docked": False}
+        if expanded:
+            if not docked and self._workbench.word_state(timeout=2).get("open") is not True:
+                return {"expanded": False, "docked": False}
+            import win32con
+            import win32gui
+
+            win32gui.ShowWindow(hwnd, win32con.SW_MAXIMIZE)
+            return {"expanded": True, "docked": False}
+        result = self._workbench.word_dock(hwnd)
+        return {"expanded": False, **result}
+
+    @_guard
     def word_state(self) -> dict[str, Any]:
         return self._workbench.word_state()
 
@@ -424,8 +445,23 @@ class Api:
 
     # ------------------------ VISTA PREVIA ------------------------
     @_guard
-    def preview(self, mode: str = "normal") -> dict[str, Any]:
-        return self._workbench.preview(mode)
+    def preview(self, mode: str = "normal", visibility: list[int] | None = None) -> dict[str, Any]:
+        return self._workbench.preview(mode, visibility)
+
+    @_guard
+    def set_preview_field(self, field: str, kind: str, text_style: str,
+                          number_style: str = "original", date_style: str = "original") -> dict[str, str]:
+        return self._workbench.set_preview_field(field, kind, text_style, number_style, date_style)
+
+    @_guard
+    def edit_preview_layout(self, path: str, action: str, payload: dict[str, Any],
+                            revision: int) -> dict[str, Any]:
+        with self._busy:
+            edited = self._workbench.edit_preview_layout(path, action, payload, revision)
+            self._rebase()
+            validated = self._workbench.validate()
+        self._validated(validated)
+        return edited
 
     @_guard
     def open_preview(self, mode: str = "normal") -> dict[str, Any]:
@@ -436,12 +472,12 @@ class Api:
         page = self._workbench.preview(mode)
         self._preview_mode = mode
         if self._preview_window is not None:
-            self._preview_window.load_html(page["html"])
+            self._load_preview_html(self._preview_window, page["html"])
             self._preview_window.show()
             return {"opened": True}
         area = _work_area() or (0, 0, 1366, 728)
         width = max(640, min(1100, area[2] - min(PANEL_WIDTH, max(460, area[2] // 3)) - 20))
-        window = webview.create_window(f"Vista previa · {self._workbench.current.name}", html=page["html"],
+        window = webview.create_window(f"Vista previa · {self._workbench.current.name}", html=page["html"], js_api=self,
                                        width=width, height=area[3], x=area[0], y=area[1], min_size=(480, 400),
                                        background_color="#E9E7E2")
         window.events.closed += self._preview_closed
@@ -456,11 +492,26 @@ class Api:
         if window is None or self._workbench.current is None:
             return
         try:
-            window.load_html(self._workbench.preview(self._preview_mode)["html"])
+            self._load_preview_html(window, self._workbench.preview(self._preview_mode)["html"])
         except ServiceError:  # pragma: no cover - proyecto con errores: queda la vista anterior
             log.debug("No se pudo actualizar la vista previa", exc_info=True)
         except Exception:  # pragma: no cover - ventana cerrándose u error inesperado
             log.warning("No se pudo actualizar la vista previa", exc_info=True)
+
+    @staticmethod
+    def _load_preview_html(window: Any, page: str) -> None:
+        """Recarga la ventana grande en el mismo punto del reporte."""
+
+        try:
+            position = window.evaluate_js("window.capturePreviewPosition?.()")
+        except Exception:
+            position = None
+        if isinstance(position, dict) and isinstance(position.get("scroll"), (int, float)):
+            saved = json.dumps(position, ensure_ascii=True)
+            restore = ("<script>window.addEventListener('load', () => "
+                       f"window.restorePreviewPosition?.({saved}), {{once:true}});</script>")
+            page = page.replace("</body>", restore + "</body>")
+        window.load_html(page)
 
     def _close_preview(self) -> None:
         window, self._preview_window = self._preview_window, None
@@ -486,6 +537,27 @@ class Api:
             self._validation.request()
         return saved
 
+    @_guard
+    def create_query(self, name: str) -> dict[str, Any]:
+        result = self._workbench.create_query(name)
+        self._rebase()
+        self._validation.request()
+        return result
+
+    @_guard
+    def remove_query(self, path: str) -> dict[str, Any]:
+        result = self._workbench.remove_query(path)
+        self._rebase()
+        self._validation.request()
+        return result
+
+    @_guard
+    def activate_query(self, name: str) -> dict[str, Any]:
+        result = self._workbench.activate_query(name)
+        self._rebase()
+        self._validation.request()
+        return result
+
     # ------------------------ VERSIONES ------------------------
     @_guard
     def versions(self) -> dict[str, Any]:
@@ -494,6 +566,18 @@ class Api:
     @_guard
     def save_version(self, note: str = "") -> dict[str, Any]:
         return self._workbench.save_version(note)
+
+    @_guard
+    def mark_version_permanent(self, version_id: str, permanent: bool) -> dict[str, Any]:
+        return self._workbench.mark_version_permanent(version_id, permanent)
+
+    @_guard
+    def delete_saved_version(self, version_id: str) -> dict[str, Any]:
+        return self._workbench.delete_saved_version(version_id)
+
+    @_guard
+    def describe_version(self, version_id: str, description: str) -> dict[str, Any]:
+        return self._workbench.describe_version(version_id, description)
 
     @_guard
     def compare(self, version_id: str) -> dict[str, Any]:
@@ -582,6 +666,21 @@ class Api:
                 self._watch()
         return created
 
+    @_guard
+    def replace_word(self, path: str, close_word: bool = False, save_word: bool = False) -> dict[str, Any]:
+        self._unwatch()
+        try:
+            with self._busy:
+                result = self._workbench.replace_word(path, close_word=bool(close_word), save_word=bool(save_word))
+        finally:
+            self._watch()
+        if result.get("reopen"):
+            try:
+                self._workbench.open_word()
+            except (OSError, ServiceError):
+                result["reopen_warning"] = "No se pudo volver a abrir Word automáticamente; use «Abrir Word»."
+        return result
+
     # ------------------------ WINDOWS ------------------------
     @_guard
     def open_word(self) -> dict[str, Any]:
@@ -668,6 +767,7 @@ def main(argv: list[str] | None = None) -> int:
 
     logging.basicConfig(filename=LOG_PATH, level=logging.INFO, encoding="utf-8",
                         format="%(asctime)s %(levelname)s %(message)s")
+    cleanup_preview_temp()
     api = Api()
     area = _work_area() or (0, 0, 1366, 728)
     width = min(PANEL_WIDTH, max(460, area[2] // 3))
@@ -690,6 +790,8 @@ def main(argv: list[str] | None = None) -> int:
         _show_error(f"No se pudo abrir la ventana ({exc}).\n\n¿Está instalado Microsoft Edge WebView2 Runtime? "
                     f"Mientras tanto puede usar la línea de comandos (apex-report-compiler).\n\nDetalle en {LOG_PATH}.")
         return 1
+    finally:
+        api._workbench.close_preview_cache()
     return 0
 
 

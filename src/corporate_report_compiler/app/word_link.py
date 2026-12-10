@@ -627,6 +627,82 @@ class WordLink:
     def insert_text(self, path: Path, text: str) -> dict[str, Any]:
         return self._call(self._insert_text, Path(path), text)
 
+    def edit_preview(self, path: Path, origin: dict[str, Any], action: str,
+                     payload: dict[str, Any]) -> dict[str, Any]:
+        """Aplica en el Word abierto el cambio hecho en la Vista previa y lo guarda."""
+
+        return self._call(self._edit_preview, Path(path), origin, action, payload)
+
+    def _edit_preview(self, path: Path, origin: dict[str, Any], action: str,
+                      payload: dict[str, Any]) -> dict[str, Any]:
+        document = self._open_document(path)
+        if document is None:
+            raise WordError("El Word se cerró; vuelva a intentar el cambio.")
+        if document.ReadOnly:
+            raise WordError("El Word está abierto en modo de solo lectura.")
+        stories = self._stories(document, str(origin.get("part") or "body"))
+        table = next((story.Tables(int(origin["table"])) for story in stories
+                      if int(story.Tables.Count) >= int(origin["table"])), None)
+        if table is None:
+            raise WordError("La tabla cambió desde la última validación; guarde y valide el Word.")
+        row_number = int(origin.get("row") or 0)
+        cell_number = int(origin.get("cell") or 0)
+        try:
+            if action == "row_mode":
+                row = table.Rows(row_number)
+                group = bool(payload["group"])
+                kind = ("GROUP_REPEAT" if payload["repeat"] else "GROUP") if group else (
+                    "TABLE_HEADER_REPEAT" if payload["repeat"] else "TABLE_HEADER")
+                marker = "{{" + kind + ":" + payload["name"] + "}}"
+                pattern = r"\{\{\s*(?:GROUP(?:_REPEAT)?|TABLE_HEADER(?:_REPEAT)?)\s*:[^{}]*\}\}"
+                existing = [match.group(0) for match in re.finditer(pattern, str(row.Range.Text), re.I)
+                            if bool(re.match(r"\{\{\s*GROUP", match.group(0), re.I)) == group]
+                if existing:
+                    for old in existing:
+                        target = self._find(row.Range, old, 0)
+                        if target is None:
+                            raise WordError("La marca de la fila cambió; guarde y valide el Word.")
+                        target.Text = marker.split(":", 1)[0] + ":" + old[2:-2].split(":", 1)[1] + "}}"
+                else:
+                    if group:
+                        marker = "".join("{{" + kind + ":" + name + "}}"
+                                         for name in payload.get("names") or [payload["name"]])
+                    table.Cell(row_number, 1).Range.Paragraphs(1).Range.InsertBefore(marker)
+            elif action == "add_label":
+                value = payload["text"]
+                if payload.get("condition"):
+                    value = "{{LABEL_IF:" + payload["condition"] + "|" + value + "}}"
+                table.Cell(row_number, cell_number).Range.Paragraphs(1).Range.InsertBefore(value + "\r")
+            elif action == "edit_label":
+                target = self._find(table.Cell(row_number, cell_number).Range, payload["old"], 0)
+                if target is None:
+                    raise WordError("El rótulo cambió; guarde y valide el Word.")
+                target.Text = payload["text"]
+            elif action == "add_header":
+                new_row = table.Rows.Add(table.Rows(int(payload["before_row"])))
+                kind = "TABLE_HEADER_REPEAT" if payload["repeat"] else "TABLE_HEADER"
+                cells = payload["cells"]
+                grid_count = max(cell["c"] + cell["sp"] for cell in cells)
+                if int(new_row.Cells.Count) > 1:
+                    new_row.Cells(1).Merge(new_row.Cells(int(new_row.Cells.Count)))
+                new_row.Cells(1).Split(1, grid_count)
+                for cell in reversed(cells):
+                    if cell["sp"] > 1:
+                        new_row.Cells(cell["c"] + 1).Merge(new_row.Cells(cell["c"] + cell["sp"]))
+                if int(new_row.Cells.Count) != len(cells):
+                    raise WordError("Word no pudo formar las celdas de la fila de títulos.")
+                for index, cell in enumerate(cells, 1):
+                    new_row.Cells(index).Range.Text = (("{{" + kind + ":" + payload["query"] + "}}\r")
+                                                       if index == 1 else "") + cell["text"]
+            else:
+                raise WordError("Acción de diseño desconocida.")
+            document.Save()
+        except WordError:
+            raise
+        except Exception as exc:
+            raise WordError(f"Word no pudo aplicar el cambio: {exc}") from exc
+        return {"saved": True}
+
     def _cursor(self, path: Path) -> tuple[Any, Any]:
         document = self._document(path)
         app = document.Application

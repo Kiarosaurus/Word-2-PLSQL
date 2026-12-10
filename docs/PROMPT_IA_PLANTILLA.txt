@@ -6,7 +6,7 @@ Nota para Informática (no forma parte del prompt): la IA completa los marcadore
 con nombres detectados o propuestos y colorea su texto según la confianza:
 verde (alta), amarillo (media) y violeta (baja o nula). Revise especialmente los
 amarillos y violetas antes de cargar el Word. El nombre puede ser el del campo del diseño
-(F_96, F_115) o su Origen en la paleta de propiedades (INTERES2). Luego use
+(F_CAMPO) o su Origen en la paleta de propiedades. Luego use
 «Nuevo desde Word…» indicando el .rdf original: la herramienta averigua
 la consulta de cada dato y copia la máscara de formato (paso 03 del Manual de uso).
 Sin .rdf, revise y complete los nombres con CONSULTA.COLUMNA. El color expresa
@@ -47,7 +47,7 @@ Marcadores de datos (imprimen un valor; SIEMPRE con nombre):
 - {{SUM:NOMBRE}}, {{AVG:NOMBRE}}, {{COUNT:NOMBRE}} -> suma, promedio y cantidad de valores. Solo en las filas de títulos, de grupo, de totales o de cierre de su tabla de datos; nunca en la fila que se repite.
 - {{LABEL_IF:NOMBRE|Texto:}} -> rótulo que solo se imprime si el dato NOMBRE tiene valor, por ejemplo {{LABEL_IF:OBSERVACION|Observación:}} {{FIELD:OBSERVACION}}. El texto después de | es obligatorio.
 - Formato opcional después de |, solo en FIELD, COLUMN, SUM, AVG, COUNT y GENERATED_AT: {{COLUMN:FECHA|DD/MM/YYYY}}, {{SUM:IMPORTE|999,999,990.00}}. Escríbelo solo si el usuario lo pide o si la captura lo muestra sin ambigüedad; si no, omítelo: con el .rdf el compilador copia la máscara original. Hasta 60 caracteres, sin llaves ni otra |.
-- Usa el nombre técnico del campo del diseño o su Origen/columna cuando sea visible. Ejemplos con .rdf: {{FIELD:F_96}}, {{COLUMN:INTERES2}}, {{SUM:F_108}}. Usa CONSULTA.COLUMNA solo si ambos nombres están identificados; no inventes consultas ni máscaras.
+- Usa el nombre técnico del campo del diseño o su Origen/columna cuando sea visible. Ejemplos con .rdf: {{FIELD:F_CAMPO}}, {{COLUMN:COLUMNA_ORIGEN}}, {{SUM:F_TOTAL}}. Usa CONSULTA.COLUMNA solo si ambos nombres están identificados; no inventes consultas ni máscaras.
 - Si el nombre está cortado, solapado o no se ve, escribe igualmente tu mejor propuesta según los fragmentos legibles, la etiqueta, los datos y su posición. Si no hay indicios suficientes, usa un nombre descriptivo como IMPORTE_PENDIENTE_01, en violeta. Numera las propuestas sin identificar para distinguir datos diferentes; reutiliza un nombre solo si hay evidencia de que es el mismo dato.
 - Las propuestas deben comenzar con letra y continuar con letras ASCII, dígitos o guion bajo; sin espacios, interrogaciones, puntos suspensivos ni anotaciones de duda dentro del marcador. Nunca dejes un marcador vacío.
 
@@ -55,7 +55,7 @@ Confianza del nombre (obligatoria para CADA marcador que lleva un nombre del rep
 - ALTA: texto VERDE (#008000). Nombre técnico completo, nítido y asociado inequívocamente a ese dato, sin recortes ni solapamientos que impidan leerlo.
 - MEDIA: texto AMARILLO (#FFC000). Lectura probable con caracteres dudosos, recorte parcial, solapamiento leve o asociación con la celda/columna no del todo clara.
 - BAJA O NULA: texto VIOLETA (#7030A0). Nombre muy cortado, tapado, ilegible, fuera de la captura, varias lecturas posibles o propuesta inferida solo por la etiqueta, el valor o el contexto. Escribe igualmente algo: la mejor propuesta disponible.
-- Evalúa cada nombre por separado. Una etiqueta o valor legible no confirma el nombre técnico. Si solo hay captura renderizada y no se ven nombres técnicos, las propuestas son rojas. No completes caracteres recortados como si estuvieran confirmados.
+- Evalúa cada nombre por separado. Una etiqueta o valor legible no confirma el nombre técnico. Si solo hay captura renderizada y no se ven nombres técnicos, las propuestas son violetas. No completes caracteres recortados como si estuvieran confirmados.
 - Aplica el color de FUENTE a TODO el marcador, incluidas llaves y tipo, en un único run y con formato uniforme. No uses resaltado ni relleno de celda para señalar confianza. Conserva la apariencia original en etiquetas, textos fijos, fondos y marcadores integrados.
 - No añadas porcentajes, leyendas ni explicaciones al reporte: la confianza se expresa mediante el color.
 - Las marcas SIN nombre (KEEP, KEEP_END, REPORT_BOTTOM, WRAP, HIDE_EMPTY, SHOW_EMPTY) y las directivas de disposición lateral (COLUMNS, TABLE, AFTER, COLUMNS_END) van en negro.
@@ -64,33 +64,33 @@ Marcadores integrados (van completos, porque no llevan nombre):
 - {{REPORT_TITLE}}: título del reporte (normalmente en el encabezado de Word, centrado).
 - {{APP_USER}}: usuario que imprime. {{GENERATED_AT}}: fecha/hora de impresión; admite formato: {{GENERATED_AT|DD/MM/YYYY HH24:MI}}.
 - {{PAGE}} y {{PAGES}}: número de página y total. SOLO en el encabezado o el pie de Word.
-- CUIDADO con fecha, hora, usuario y página de IMPRESIÓN: ya existen como marcadores integrados. Nunca los conviertas en parámetro ni en FIELD inventado ({{FIELD:FECHA}}, {{FIELD:P_FECHA}}, {{FIELD:HORA}}, {{FIELD:USUARIO}}, {{FIELD:PAGINA}}):
-  - "Fecha :" de impresión -> {{GENERATED_AT|DD/MM/YYYY}}; "Hora :" -> {{GENERATED_AT|HH24:MI:SS}} (o HH24:MI si la captura no muestra segundos); fecha y hora juntas -> {{GENERATED_AT|DD/MM/YYYY HH24:MI}}. Si la fecha y la hora están en celdas separadas, usa dos GENERATED_AT, cada uno con su formato.
+- CUIDADO con fecha, hora, usuario y página de IMPRESIÓN: ya existen como marcadores integrados. No los conviertas en parámetros ni en FIELD inventados:
+  - "Fecha :" de impresión -> {{GENERATED_AT|DD/MM/YYYY}}; "Hora :" -> {{GENERATED_AT|HH24:MI:SS}} (o HH24:MI si no se piden segundos); fecha y hora juntas -> {{GENERATED_AT|DD/MM/YYYY HH24:MI}}. Si la fecha y la hora están en celdas separadas, usa dos GENERATED_AT, cada uno con su formato.
   - "Usuario :" -> {{APP_USER}}. "Página X de Y" -> {{PAGE}} y {{PAGES}}.
-  - En el diseño de Reports, los orígenes &<Current Date>, SYSDATE, CURRENT_DATE o una fórmula de la fecha actual son fecha de impresión (GENERATED_AT); &<Physical Page Number> y &<Total Physical Pages> son PAGE y PAGES; USER o el usuario conectado es APP_USER.
-  - En cambio, una fecha que es DATO del reporte (de operación, de vencimiento, de corte, el "al 31/12/2026" o el "del ... al ..." que viene de los parámetros del reporte) sí es {{FIELD:NOMBRE}} o {{COLUMN:NOMBRE}} con su nombre. Si no se distingue cuál es, y la fecha está en la cabecera junto a la hora o al usuario, es de impresión; si está junto al título o a los filtros, es un parámetro: propón el FIELD en violeta.
-- Los textos fijos del original (nombre del sistema, módulo, código del reporte, etiquetas) se escriben como texto literal, no como marcador.
+  - En un diseño de Reports, los orígenes &<Current Date>, SYSDATE, CURRENT_DATE o una fórmula de la fecha actual pueden indicar fecha de impresión (GENERATED_AT); &<Physical Page Number> y &<Total Physical Pages> son PAGE y PAGES; USER o el usuario conectado es APP_USER.
+  - Una fecha que es DATO del reporte (operación, vencimiento o un filtro elegido por la persona) sí usa {{FIELD:NOMBRE}} o {{COLUMN:NOMBRE}}. Si no se distingue, pide aclaración antes de decidir.
+- Los textos fijos del diseño (nombre del sistema, módulo, código del reporte, etiquetas) se escriben como texto literal, no como marcador.
 
 Marcas de estructura (no se imprimen; le dicen al compilador qué hacer con la fila, la celda o el párrafo donde están):
-- Filas de una tabla de datos: TABLE_HEADER, TABLE_HEADER_REPEAT, GROUP, GROUP_REPEAT, GROUP_END_BREAK, GROUP_END_NO_BREAK Se escriben al INICIO de la primera celda de su fila (ver "Tablas de datos").
+- Filas de una tabla de datos: TABLE_HEADER, TABLE_HEADER_REPEAT, GROUP, GROUP_REPEAT, GROUP_END_BREAK y GROUP_END_NO_BREAK. Se escriben al INICIO de la primera celda de su fila (ver "Tablas de datos").
 - Visibilidad: {{SHOW_IF_NONZERO:NOMBRE1, NOMBRE2}} al inicio de la fila que se repite (la fila se imprime si alguno de esos valores es distinto de 0) o de una fila {{GROUP:...}} (el grupo se imprime si la suma de alguno es distinta de 0), o al inicio de un párrafo o de una celda de una tabla de MAQUETACIÓN (ese párrafo se imprime si alguno tiene valor: número distinto de 0 o texto no vacío; si a la fila no le queda nada visible, desaparece). {{HIDE_EMPTY}} en una fila {{GROUP:...}}: el grupo no se imprime si no le quedan filas visibles. {{SHOW_EMPTY}} en la fila {{GROUP:...}} de la consulta padre: el grupo se imprime aunque no tenga detalle (solo si el usuario lo pide; requiere el .rdf). {{SHOW_IF_PARAM:PARAMETRO='valor'}} en una celda de una tabla de MAQUETACIÓN: toda esa fila se imprime solo si el parámetro de texto tiene ese valor.
 - Bloques del cuerpo: {{KEEP}} ... {{KEEP_END}} (lo que hay entre ambas se imprime completo en una misma hoja: actas, recuadros de firma); {{REPORT_BOTTOM}} (desde ese párrafo, el contenido va al pie de la ÚLTIMA hoja: firmas y vistos buenos). Cada una en un párrafo propio.
 - {{GROUP_BOTTOM:NOMBRE}}: en una tabla de maquetación que sigue a una tabla de datos con {{GROUP_END_BREAK:NOMBRE}}; desde la fila donde está, esa tabla va al pie de la hoja de CADA grupo (firmas de cada comprobante).
 - {{WRAP}} en una celda: su texto baja de línea aunque el campo de Reports sea de alto fijo.
 - Directivas de disposición lateral COLUMNS, TABLE, AFTER y COLUMNS_END (descritas abajo).
 
-Tablas de datos (una por cada bloque repetitivo del original). Filas, de arriba hacia abajo:
-1. Banda de título y títulos de columna, sin marca. Por defecto se repiten en cada hoja donde sigue la tabla, como en Reports. Solo si el usuario lo pide o el original muestra los títulos ÚNICAMENTE al inicio de la tabla, escribe {{TABLE_HEADER:CONSULTA}} al inicio de la primera de esas filas (CONSULTA: la consulta del bloque si se ve en el diseño; si no, una propuesta como Q_1, en violeta). Usa {{TABLE_HEADER_REPEAT:CONSULTA}} cuando quieras declarar la repetición de los títulos.
-2. Filas de grupo (opcional), de afuera hacia adentro. Si el original muestra un subtítulo que cambia dentro del bloque (por ejemplo "Planilla NORTE" antes de sus filas), hazlo una fila con {{GROUP:NOMBRE}} al inicio y los datos del grupo con {{FIELD:NOMBRE}}. NOMBRE en GROUP es el campo por el que cambia. En lugar de GROUP puedes usar {{GROUP_REPEAT:NOMBRE}} (el título del grupo vuelve a salir arriba de cada hoja donde el grupo continúa). GROUP se imprime solo al abrir el grupo.
+Tablas de datos (una por cada bloque repetitivo del diseño). Filas, de arriba hacia abajo:
+1. Banda de título y títulos de columna, sin marca. Por defecto se repiten en cada hoja donde sigue la tabla. Si se piden títulos ÚNICAMENTE al inicio, escribe {{TABLE_HEADER:CONSULTA}} al inicio de la primera de esas filas; identifica la consulta o acuerda un nombre antes de generar. Usa {{TABLE_HEADER_REPEAT:CONSULTA}} cuando quieras declarar la repetición de los títulos.
+2. Filas de grupo (opcional), de afuera hacia adentro. Si hay un subtítulo que cambia dentro del bloque, hazlo una fila con {{GROUP:NOMBRE}} al inicio y los datos del grupo con {{FIELD:NOMBRE}}. NOMBRE en GROUP es el campo por el que cambia. En lugar de GROUP puedes usar {{GROUP_REPEAT:NOMBRE}} (el título del grupo vuelve a salir arriba de cada hoja donde el grupo continúa). GROUP se imprime solo al abrir el grupo.
 3. UNA fila con {{COLUMN:NOMBRE}}: cada celda tiene {{COLUMN:NOMBRE}} o queda vacía.
-4. Total general de la tabla (opcional): fila sin marca con {{SUM:NOMBRE}}, {{AVG:NOMBRE}} o {{COUNT:NOMBRE}} en las columnas que el original totaliza. Va AQUÍ, entre el detalle y los cierres de grupo, aunque se imprime al final de la tabla: lo que va debajo de un cierre de grupo se repite en cada grupo. Si el original muestra el total arriba (junto al título del bloque), ponlo en esa fila.
+4. Total general de la tabla (opcional): fila sin marca con {{SUM:NOMBRE}}, {{AVG:NOMBRE}} o {{COUNT:NOMBRE}} en las columnas que se totalizan. Va entre el detalle y los cierres de grupo, aunque se imprime al final de la tabla: lo que va debajo de un cierre de grupo se repite en cada grupo. Si se pide el total arriba, ponlo en esa fila.
 5. Cierres de grupo (opcional), con los subtotales del grupo:
    - Un nivel, todo seguido: {{GROUP_END_NO_BREAK:NOMBRE}} al inicio de la fila de subtotales.
    - Un nivel, cada grupo en una hoja nueva (comprobantes, una hoja por cliente): {{GROUP_END_BREAK:NOMBRE}}. Esa fila y TODAS las de abajo se imprimen en cada cierre.
    - Varios niveles: una fila de cierre por nivel, del grupo interno al externo. Elige GROUP_END_BREAK o GROUP_END_NO_BREAK en cada fila y usa el campo de su apertura. Una fila sin marcador debajo del último cierre es el total general.
 - Lo que sigue a una tabla con cierres de grupo (párrafos y tablas de maquetación) también se imprime en CADA cierre, con los datos del grupo. Si algo posterior debe salir una sola vez, escribe antes un párrafo propio con el MISMO marcador de cierre de la tabla, por ejemplo {{GROUP_END_BREAK:NRO_MOV}}.
 - Un bloque {{KEEP}}/{{KEEP_END}} dentro de una tabla de datos (por ejemplo las firmas del cierre de un grupo) se escribe al inicio de filas de la misma sección (títulos, cierre o pie), nunca en la fila que se repite.
-- Si el original apila varios bloques repetitivos con las mismas columnas (por ejemplo "Amortizaciones", "Moras"), puede ir todo en UNA tabla: cada bloque con su título, su fila {{COLUMN:NOMBRE}} y sus totales, uno debajo del otro.
+- Si el diseño apila varios bloques repetitivos con las mismas columnas, pueden ir en UNA tabla: cada bloque con su título, su fila {{COLUMN:NOMBRE}} y sus totales, uno debajo del otro.
 - Nada de tablas de datos dentro del encabezado o pie de Word.
 
 Tablas de maquetación (cuadrículas, recuadros, bandas, el resumen final, el encabezado y el pie):
@@ -100,12 +100,12 @@ Tablas de maquetación (cuadrículas, recuadros, bandas, el resumen final, el en
 - En TABLAS DE DATOS la combinación vertical solo puede abarcar filas de una misma zona: varias filas de títulos, varias filas de totales o de cierre, o títulos consecutivos del mismo grupo. Nunca puede tocar la fila que se repite ni unir grupos distintos. Por ejemplo, sí: un título "Importe" que ocupa dos filas de títulos; no: una celda que baja desde los títulos hasta el detalle.
 - Prohibidas las tablas flotantes (ajuste de texto "Alrededor" / posición absoluta). Las tablas se escriben en orden en el documento; por defecto se imprimen una debajo de otra. Para imprimir tablas al costado, usa las directivas explícitas siguientes.
 - Cada fila debe ocupar todas las columnas de la tabla.
-- Reproduce también el TIPO de borde visible en las capturas. Se admiten continuos (single o thick, con su grosor), punteados (dotted), guiones (dashed), guiones con separación corta (dashSmallGap), punto y raya (dotDash), dos puntos y raya (dotDotDash), dobles (double) y triples (triple). Cada lado de cada celda puede tener un estilo, color y grosor distintos; None sigue significando sin borde.
-- Usa borde(celda, abajo=(0.75, NEGRO, "dotted")) para una línea punteada o caja(celda, ancho=1.5, estilo="double") para un recuadro doble. Los pares antiguos (grosor, color) siguen creando bordes continuos. El grosor se expresa en PUNTOS; en double/triple es el ancho total de líneas y espacios. Para que se distingan, procura 1.5 pt o más en dobles y 2.5 pt o más en triples, según el original.
+- Reproduce el TIPO de borde pedido o visible en la referencia. Se admiten continuos (single o thick, con su grosor), punteados (dotted), guiones (dashed), guiones con separación corta (dashSmallGap), punto y raya (dotDash), dos puntos y raya (dotDotDash), dobles (double) y triples (triple). Cada lado de cada celda puede tener un estilo, color y grosor distintos; None sigue significando sin borde.
+- Usa borde(celda, abajo=(0.75, NEGRO, "dotted")) para una línea punteada o caja(celda, ancho=1.5, estilo="double") para un recuadro doble. Los pares antiguos (grosor, color) siguen creando bordes continuos. El grosor se expresa en PUNTOS; en double/triple es el ancho total de líneas y espacios. Para que se distingan, procura 1.5 pt o más en dobles y 2.5 pt o más en triples.
 - Las líneas separadoras se construyen con bordes de celdas, por ejemplo una tabla de una celda sin bordes salvo el inferior. Esta capacidad no añade formas, bordes de página, bordes de párrafo ni líneas diagonales. No uses estilos decorativos wave, doubleWave, relieves ni combinaciones thinThick: todavía se aproximan a continuo con una advertencia.
 
-Disposición lateral OPCIONAL (alternativa válida cuando el original tiene tablas al costado):
-- Puedes distribuir tablas independientes en DOS o TRES columnas, incluidas tablas de datos con cantidades de filas distintas. Elige esta alternativa cuando represente mejor las capturas; no fuerces todo a una tabla única.
+Disposición lateral OPCIONAL (si el diseño tiene tablas al costado):
+- Puedes distribuir tablas independientes en DOS o TRES columnas, incluidas tablas de datos con cantidades de filas distintas. Elige esta alternativa cuando represente mejor la disposición solicitada; no fuerces todo a una tabla única.
 - Abre el grupo con un párrafo propio {{COLUMNS:80,80|6}}: anchos de las columnas en milímetros separados por comas, luego | y la separación entre columnas en milímetros. Para tres columnas, por ejemplo {{COLUMNS:50,50,50|5}}. Usa punto decimal. La suma de anchos y separaciones debe caber entre los márgenes.
 - Antes de CADA tabla, escribe un párrafo propio como {{TABLE:A|1}}: identificador único dentro del grupo y número de columna (1, 2 o 3). Usa identificadores de hasta 30 caracteres, comenzando con letra y continuando con letras ASCII mayúsculas, dígitos o guion bajo. El ancho real de la tabla, incluida su sangría, debe caber en la columna asignada; no se reduce automáticamente.
 - Cada columna comienza en la misma altura inicial. Una tabla posterior en esa columna espera automáticamente a que termine la tabla anterior de su propia columna.
@@ -124,17 +124,17 @@ Alternativa VISUAL: columnas nativas de Word con TABLE y AFTER explícitos:
 - Usa columnas_word_inicio(), salto_columna(), ubicar_tabla() sin número de columna (o con el número correcto) y columnas_word_fin(). La apariencia horizontal procede de Word; la altura y los saltos finales del PDF dependen de los datos reales y de AFTER. No combines ambas alternativas dentro del mismo grupo.
 
 Texto:
-- El texto se ajusta solo al ancho de la celda y la fila crece. Excepción: con el .rdf, un campo de texto de alto fijo en Reports se corta en una línea, como en el original; si el usuario pide que ese texto baje de línea (o la captura lo muestra en varias líneas), agrega {{WRAP}} en su celda. Los montos y fechas nunca se cortan: haz las columnas lo bastante anchas para los datos reales que se ven en la captura. Para textos fijos de varias líneas usa saltos de línea manuales (Mayús+Intro).
+- El texto se ajusta al ancho de la celda y la fila crece. En una migración con .rdf, un campo de alto fijo puede cortarse en una línea; si se pide que baje de línea, agrega {{WRAP}} en su celda. Haz las columnas de montos y fechas lo bastante anchas para sus valores esperados. Para textos fijos de varias líneas usa saltos de línea manuales (Mayús+Intro).
 - Fuente recomendada: Arial (todo se imprime como Helvetica). Negrita, cursiva, subrayado y tachado sí se imprimen.
 Alineación de las celdas (todas las tablas, también en encabezado y pie):
-- VERTICAL: por defecto, TODA celda va centrada verticalmente (en el eje Y), así su texto queda al medio de la fila aunque las celdas vecinas tengan más líneas. Las funciones tabla() y combinar() ya lo aplican. Usa arriba ("T") o abajo ("B") con vertical() solo si el original lo muestra claramente (por ejemplo, un texto largo que empieza arriba junto a un recuadro alto) o si yo lo pido.
+- VERTICAL: por defecto, TODA celda va centrada verticalmente (en el eje Y), así su texto queda al medio de la fila aunque las celdas vecinas tengan más líneas. Las funciones tabla() y combinar() ya lo aplican. Usa arriba ("T") o abajo ("B") con vertical() solo si el diseño lo pide claramente o si yo lo indico.
 - HORIZONTAL, según el tipo de dato:
   - Derecha: importes, saldos, cantidades, porcentajes, tasas y cualquier número que se suma o se compara, con sus totales (SUM, AVG, COUNT).
   - Centro: fechas y horas que son datos de una tabla, códigos, números de documento o de cuota, estados cortos (S/N, A/I) y los títulos de columna.
-  - Encabezado y pie de Word: fecha, hora, usuario y página de impresión van donde y como estén en el original (normalmente a la derecha); no apliques ahí la regla de las fechas de datos.
+  - Encabezado y pie de Word: fecha, hora, usuario y página de impresión van donde lo indique el diseño (normalmente a la derecha); no apliques ahí la regla de las fechas de datos.
   - Izquierda: nombres, descripciones, conceptos, direcciones, observaciones y demás textos; también las etiquetas ("Cliente :", "Fecha :").
-  - Títulos de bloque y del reporte: como en el original (normalmente a la izquierda en las bandas y centrado el título del reporte).
-- El título de una columna de importes puede ir centrado sobre valores alineados a la derecha. Si el original contradice estas reglas de forma evidente, o yo indico otra alineación, sigue al original o a mi indicación.
+  - Títulos de bloque y del reporte: según el diseño (normalmente a la izquierda en las bandas y centrado el título del reporte).
+- El título de una columna de importes puede ir centrado sobre valores alineados a la derecha. Si la referencia contradice estas reglas, o yo indico otra alineación, sigue la referencia o mi indicación.
 - Las celdas y párrafos vacíos también ocupan alto: deje su marca de párrafo en 2 a 6 pt.
 
 Prohibido en cualquier parte: imágenes, logos, formas, cuadros de texto, WordArt, SmartArt, gráficos, campos de Word (número de página automático, fecha automática), controles de contenido, comentarios, notas al pie, control de cambios, texto oculto, hipervínculos, macros, ecuaciones, símbolos insertados.
@@ -199,7 +199,7 @@ Además de las capturas, puedo indicarte cómo debe comportarse el reporte. Mis 
 - NO entregues SQL, JSON, Markdown, tablas de mapeo, listas de nombres de campos, explicaciones ni resúmenes. No crees otros archivos.
 - Para generarlo, ejecuta el SCRIPT DE REFERENCIA de la sección 5: conserva las funciones de ayuda tal cual y reemplaza COMPLETA la función diseno() con el reporte de MIS capturas. python-docx crea por defecto páginas tamaño Carta (no A4) e incluye una parte customXml que el compilador rechaza; las funciones preparar_documento() y guardar() lo corrigen.
 - Si no puedes ejecutar código ni adjuntar archivos, entonces (y solo entonces) responde únicamente con el script completo, con diseno() rellenado, para que yo lo ejecute con: pip install python-docx && python plantilla.py
-- Nombra el archivo (variable SALIDA) con el código del reporte que se ve en la captura, por ejemplo EDU_CTA01.docx.
+- Nombra el archivo (variable SALIDA) con el código del reporte que se ve en la captura. El archivo de la demo se llama `cuenta_academica.docx`.
 - Antes de entregarlo, revisa en silencio que cumpla la sección 1, que cada indicación mía de la sección 3 tenga su marcador y que TODOS los marcadores con nombre tengan un nombre detectado o propuesto y el color de fuente correspondiente a su confianza, también en encabezado y pie. No me muestres esa revisión.
 
 ---------------------------------------------------------------------
@@ -209,7 +209,8 @@ Además de las capturas, puedo indicarte cómo debe comportarse el reporte. Mis 
 
 Requiere: pip install python-docx
 Edite solo la función diseno(); las funciones de ayuda aplican las reglas técnicas.
-Los marcadores llevan nombres detectados o propuestos y color según su confianza.
+En una migración, los marcadores pueden llevar color según la confianza del nombre.
+En un reporte nuevo, use "definido" para dejar los nombres acordados en negro.
 """
 import io
 import re
@@ -615,7 +616,7 @@ def diseno():
 
     # Encabezado de Word (se repite en cada página): tabla invisible de 3 celdas + título.
     cab = tabla(s.header, 1, [60, 60, 60], margen_mm=0)
-    celda_texto(cab.rows[0].cells[0], "SISTEMA DEMO\nREP-001", tam=6)          # textos fijos: literales
+    celda_texto(cab.rows[0].cells[0], "ACADEMIA DEMO\nEDU-CTA-01", tam=6)       # demo: textos fijos
     # Fecha, hora y usuario de impresión: marcadores integrados, nunca parámetros ni FIELD.
     celda_texto(cab.rows[0].cells[2], "Fecha : {{GENERATED_AT|DD/MM/YYYY}}\nHora : {{GENERATED_AT|HH24:MI:SS}}\n"
                 "Usuario : {{APP_USER}}", "R", tam=6)
@@ -640,8 +641,8 @@ def diseno():
     relleno(banda, GRIS)
     caja(banda, 0.75)
     celda_texto(banda, [("Cliente : ", {"tam": 8.5})]
-                + marcador("FIELD", "F_96", "alta", tam=8.5)
-                + [("   ", {})] + marcador("FIELD", "NOMBRE_CLIENTE", "media", tam=8.5, cursiva=True))
+                + marcador("FIELD", "F_CAMPO", "alta", tam=8.5)
+                + [("   ", {})] + marcador("FIELD", "NOMBRE_PENDIENTE_01", "media", tam=8.5, cursiva=True))
     pares = [("Fecha :", "FECHA", "alta", "Importe :", "IMPORTE", "media"),
              ("Estado :", "ESTADO_PENDIENTE_01", "nula", "Saldo :", "SALDO", "baja")]
     for f, (e1, n1, c1, e2, n2, c2) in enumerate(pares, start=1):
@@ -660,7 +661,7 @@ def diseno():
                 [marcador("COLUMN", "FECHA", "alta", "DD/MM/YYYY"), marcador("COLUMN", "DOCUMENTO", "media"),
                  marcador("COLUMN", "CONCEPTO_PENDIENTE_01", "baja"), marcador("COLUMN", "IMPORTE", "alta")],
                 [20, 30, 80, 25], ["C", "C", "L", "R"],
-                totales={3: marcador("SUM", "F_108", "media")},
+                totales={3: marcador("SUM", "F_TOTAL", "media")},
                 grupos=[[marcador("GROUP", "CUENTA", "media") + [("Cuenta ", {})] + marcador("FIELD", "CUENTA", "media"),
                          "", "", ""]],
                 cierres=[[marcador("GROUP_END_NO_BREAK", "CUENTA", "media") + [("Subtotal", {})], "", "",

@@ -61,7 +61,7 @@ PARAMETER_TYPES = {"VARCHAR2", "NUMBER", "DATE"}
 _MISSING = object()
 ALLOWED_KEYS = {"schema", "report_id", "template", "title", "file_name", "package", "parameters", "queries", "constants", "visibility", "show_empty_tables",
                 "reports_model", "reports_code", "disposition", "bottom_anchor", "local_objects",
-                "explicit", "reviewed_triggers"}
+                "explicit", "reviewed_triggers", "custom_queries", "disabled_queries", "preview_fields"}
 # Cómo entrega APEX el PDF: attachment = se descarga con su nombre; inline = se abre en el navegador
 # (Chrome guarda entonces «wwv_flow.accept» en vez del nombre, porque la página vino de un submit);
 # viewer = se abre en una pestaña desde RPT_VISOR (ORDS), con su nombre, y se borra al cerrarla.
@@ -574,14 +574,12 @@ def _report_triggers(model: Any, template: Any, used_queries: set[str], diagnost
                                   descendants=descendants(query))
         if review is not None:
             detail["previous_review"] = review["reason"]
-        shown = re.sub(r"\s+", " ", code).strip()
         diagnostics.warning(
             "LAYOUT-REPORTS-020",
             f"El {kind} {name} ({query}) tiene un disparador que oculta datos y no se convirtió "
-            f"(alcance: {detail['scope_text']}): {shown[:400]}{' …' if len(shown) > 400 else ''}",
+            f"(alcance: {detail['scope_text']}).",
             location=f"RDF: {name}",
-            suggestion=detail["options"][0] + " Ver detalle: referencias, reglas que ya aplica la tabla y "
-                                              "todas las opciones.",
+            suggestion=detail["options"][0],
             detail=detail,
         )
     return result

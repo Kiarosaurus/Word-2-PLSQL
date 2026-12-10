@@ -29,7 +29,7 @@ SCOPE_TEXT = {
     TOTAL: "total de la consulta",
     GROUP: "grupo",
     ROW: "fila",
-    OTHER: "otro",
+    OTHER: "no determinado",
 }
 _MAX_DEPTH = 6
 
@@ -43,9 +43,9 @@ _IGNORED = {
     OTHER: "La condición usa referencias sin equivalente directo (ver Referencias).",
 }
 
-_SHOW_IF_LIMIT = ("{{{{SHOW_IF_NONZERO}}}} solo admite columnas de {query} y solo prueba <> 0: para otra "
-                  "comparación, agregue al final del SELECT una columna CASE WHEN <condición> THEN 1 "
-                  "ELSE 0 END y use SHOW_IF_NONZERO sobre ella.")
+_SHOW_IF_LIMIT = ("{{{{SHOW_IF_NONZERO}}}} solo comprueba si una columna de {query} es distinta de 0. "
+                  "Si necesita otra comparación, agregue al final del SELECT una columna "
+                  "CASE WHEN <condición> THEN 1 ELSE 0 END y aplique SHOW_IF_NONZERO a esa columna.")
 _OPTIONS = {
     CONSTANT: [
         "Filtrar en el WHERE de {query} con una condición equivalente (parámetros, funciones de la base, "
@@ -55,8 +55,8 @@ _OPTIONS = {
     ],
     TOTAL: [
         "{empty_total}",
-        "Exacto: en el SQL de {query}, calcule el total con una función analítica (SUM(col) OVER ()) "
-        "en una columna nueva al final del SELECT y filtre sobre ella en una consulta exterior. "
+        "Para conservar la condición aun cuando la consulta tenga filas, calcule el total en el SQL de "
+        "{query} con SUM(col) OVER () en una columna nueva y filtre por ella en una consulta exterior. "
         "Lleve el ORDER BY a la consulta exterior.",
     ],
     GROUP: [
@@ -82,9 +82,8 @@ _OPTIONS = {
         "Reports formatea: revise el código antes de elegir.",
     ],
 }
-_REVIEWED = ("Si ya lo trasladó o la diferencia no aplica a este reporte: «Marcar revisado» "
-             "(reviewed_triggers en el .report.json, con el motivo). Si el código del disparador cambia "
-             "en el RDF, el aviso vuelve.")
+_REVIEWED = ("Si ya resolvió esta diferencia o comprobó que no afecta al reporte, puede marcar el aviso "
+             "como revisado y escribir el motivo. Volverá a aparecer si cambia el disparador del RDF.")
 
 
 def fingerprint(code: str) -> str:
@@ -209,21 +208,23 @@ class _Resolver:
 
 
 def _table_rules(block: dict[str, Any]) -> list[str]:
-    rules = [("sin filas → la tabla no se imprime" if block.get("he") else
-              "sin filas → la tabla se imprime vacía (show_empty_tables)")]
+    rules = [("Si no hay filas, la tabla no se imprime." if block.get("he") else
+              "Si no hay filas, la tabla se imprime vacía (show_empty_tables).")]
     for columns in block.get("vis", []):
-        rules.append("fila: se imprime si alguna de " + ", ".join(columns) + " <> 0 (SHOW_IF_NONZERO / visibility)")
+        rules.append("Cada fila se imprime si alguna de estas columnas es distinta de 0: "
+                     + ", ".join(columns) + " (SHOW_IF_NONZERO / visibility).")
     for rule in block.get("gt", []):
         keys = ", ".join(rule.get("g", [])) or "?"
         if "ss" in rule:
-            rules.append(f"grupo ({keys}): se imprime si alguna suma de " + ", ".join(rule["ss"]) + " <> 0 (SHOW_IF_NONZERO)")
+            rules.append(f"El grupo ({keys}) se imprime si alguna de estas sumas es distinta de 0: "
+                         + ", ".join(rule["ss"]) + " (SHOW_IF_NONZERO).")
         else:
-            rules.append(f"grupo ({keys}): se imprime si SUM({rule.get('s')}) {rule.get('op')} {rule.get('v')} "
-                         "(disparador convertido)")
+            rules.append(f"El grupo ({keys}) se imprime si SUM({rule.get('s')}) {rule.get('op')} {rule.get('v')} "
+                         "(disparador ya convertido).")
     if block.get("vg"):
-        rules.append("grupos sin filas visibles → no se imprimen (HIDE_EMPTY / hide_empty_groups)")
+        rules.append("Los grupos sin filas visibles no se imprimen (HIDE_EMPTY / hide_empty_groups).")
     if not block.get("vis") and not block.get("gt"):
-        rules.append("SHOW_IF_NONZERO y reglas de grupo: ninguna")
+        rules.append("No hay condiciones SHOW_IF_NONZERO ni reglas de grupo.")
     return rules
 
 
@@ -243,10 +244,9 @@ def describe_trigger(model: Any, tables: dict[str, dict[str, Any]], *, kind: str
                        + (", ".join(shown) if shown else "sus consultas hijas") + ".")
     for table in shown:
         applied += [f"{table}: {rule}" for rule in _table_rules(tables[table])]
-    applied.append("Se ignora: la condición del disparador (no se evalúa).")
     empty = all(tables[table].get("he") for table in shown) if shown else False
     target = shown[0] if len(shown) == 1 else query
-    ignored = _IGNORED[scope]
+    ignored = "El Word no evalúa este disparador de Reports. " + _IGNORED[scope]
     if scope in (CONSTANT, TOTAL):
         ignored += (" Coincide con Reports cuando la consulta no devuelve filas; difiere cuando devuelve "
                     "filas y la condición es falsa." if empty else
@@ -288,9 +288,9 @@ def detail_lines(detail: dict[str, Any], indent: str = "  ") -> list[str]:
         lines += [pad + indent + line for line in item.get("code", "").splitlines() if line.strip()]
     if detail["externals"]:
         lines.append(f"{indent}Funciones de la base: " + ", ".join(detail["externals"]))
-    lines.append("Lo que el compilador aplica hoy:")
+    lines.append("Reglas y apariciones en el Word:")
     lines += [indent + "· " + text for text in detail["applied"]]
-    lines.append("Diferencia con Reports: " + detail["ignored"])
-    lines.append(f"Opciones (alcance {detail['scope_text']}):")
+    lines.append("Qué puede cambiar en el PDF: " + detail["ignored"])
+    lines.append("Qué puede hacer:")
     lines += [indent + "· " + text for text in detail["options"]]
     return lines

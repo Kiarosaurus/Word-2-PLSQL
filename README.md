@@ -4,7 +4,7 @@ Convierte plantillas Word y consultas Oracle en reportes PDF para ejecutar en AP
 
 | ¿Qué quiere hacer? | Dónde empezar |
 |---|---|
-| Crear o migrar un reporte y publicarlo en APEX | [Manual de uso](docs/Manual_de_uso.md) |
+| Crear o migrar un reporte y publicarlo en APEX | [Manual de uso](docs/Manual_de_uso.md) · [Versión Word ilustrada](docs/Manual_de_uso.docx) |
 | Dar a una IA el contexto del compilador para consultarla o pedirle cambios | [Guía para IA](docs/Guia_IA.md) |
 | Instalar los motores en la base de datos | [sql/README.md](sql/README.md) |
 | Ver un reporte de ejemplo que usa todos los marcadores | [demo](demo/README.md) |

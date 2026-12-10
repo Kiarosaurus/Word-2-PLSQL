@@ -33,17 +33,26 @@
 
   <section id="project" class="view" hidden>
     <header class="bar project-bar">
-      <div class="row">
-        <button id="back" class="back" title="Volver a la lista de proyectos">‹ Proyectos</button>
-        <div class="actions">
+      <button id="back" class="back" title="Volver a la lista de proyectos">‹ Proyectos</button>
+      <div class="title">
+        <span id="p-sheet" class="sheet-mark sheet-pending" role="img"><span class="paper"></span></span>
+        <div class="title-text"><h1 id="p-name"></h1><span id="p-desc" hidden></span></div>
+      </div>
+      <div class="actions">
+        <div class="word-actions">
           <button id="dock-word" class="icon" title="Pone el Word a la izquierda de esta ventana, sin hueco ni encimarse">⇤ Word</button>
           <button id="open-word">Abrir Word</button>
-          <button id="compile" class="primary">Compilar</button>
+          <button id="replace-word">Reemplazar Word</button>
         </div>
-      </div>
-      <div class="title">
-        <span id="p-sheet" class="sheet-mark empty" aria-hidden="true"><span class="paper"></span></span>
-        <div class="title-text"><h1 id="p-name"></h1><span id="p-desc" hidden></span><span id="p-mode"></span></div>
+        <details class="word-menu">
+          <summary>Word <span aria-hidden="true">▾</span></summary>
+          <div class="word-menu-panel">
+            <button type="button" data-word-action="dock-word">⇤ Acomodar Word</button>
+            <button type="button" data-word-action="open-word">Abrir Word</button>
+            <button type="button" data-word-action="replace-word">Reemplazar Word…</button>
+          </div>
+        </details>
+        <button id="compile" class="primary">Compilar</button>
       </div>
     </header>
     <div id="status" class="status"></div>
@@ -54,6 +63,7 @@
       <button data-tab="markers" title="Marcadores y tablas para insertar en el Word">Insertar</button>
       <button data-tab="versions">Versiones</button>
       <button data-tab="project">Proyecto</button>
+      <button data-tab="settings" title="Opciones de ventana, vista previa y contacto">⚙ Ajustes</button>
     </nav>
 
     <div id="tab-problems" class="tab scroll"></div>
@@ -61,9 +71,16 @@
     <div id="tab-sql" class="tab sql" hidden>
       <div class="sql-bar">
         <select id="sql-file" title="Archivo SQL"></select>
+        <button id="sql-new" title="Añadir consulta SQL">+ Consulta</button>
+        <button id="sql-remove" class="danger" title="Quitar consulta">Quitar</button>
         <span id="sql-state" class="muted"></span>
         <button id="sql-revert">Descartar cambios</button>
         <button id="sql-save" class="primary" title="Ctrl+S">Guardar</button>
+      </div>
+      <div id="sql-disabled" class="sql-base" hidden>
+        <span>Consultas desactivadas:</span>
+        <select id="sql-disabled-file" title="Consulta desactivada"></select>
+        <button id="sql-activate">Reactivar</button>
       </div>
       <div id="sql-base" class="sql-base"></div>
       <div class="editor">
@@ -81,13 +98,16 @@
       <div class="preview-bar">
         <div class="segmented" role="group" aria-label="Datos de ejemplo">
           <button data-mode="normal" class="active" title="Pocas filas y textos cortos">Normal</button>
-          <button data-mode="estres" title="Muchas filas, textos largos y números enormes">Estrés</button>
-          <button data-mode="extremo" title="Ultra compresión: 200 filas, palabras sin espacios, máximos dígitos">Extremo</button>
+          <button data-mode="estres" title="100 filas; textos cerca del ancho disponible e importes según su formato">Estrés</button>
+          <button data-mode="extremo" title="200 filas; textos de hasta dos líneas e importes según su formato">Extremo</button>
         </div>
         <button id="preview-open" title="Abre la vista previa en una ventana grande, a la izquierda">Abrir en grande</button>
       </div>
       <span id="preview-state" class="muted"></span>
-      <iframe id="preview-frame" title="Vista previa del reporte"></iframe>
+      <div class="preview-frame-wrap">
+        <iframe id="preview-frame" title="Vista previa del reporte"></iframe>
+        <div id="preview-busy" hidden aria-hidden="true"></div>
+      </div>
     </div>
 
     <div id="tab-markers" class="tab scroll" hidden>
@@ -95,12 +115,20 @@
       <div class="pick">
         <label>Consulta <select id="mk-query"></select></label>
         <label>Columna <select id="mk-column"></select></label>
-        <label>Formato <input id="mk-mask" type="text" placeholder="opcional: 999,990.00" autocomplete="off"></label>
+        <label>Tipo de formato <select id="mk-format-type">
+          <option value="">Sin formato</option><option value="number">Número</option>
+          <option value="date">Fecha</option><option value="datetime">Fecha y hora</option>
+          <option value="custom">Personalizado</option>
+        </select></label>
+        <label id="mk-format-choice-label" hidden>Formato <select id="mk-format-choice"></select></label>
+        <label id="mk-custom-label" hidden>Formato propio <input id="mk-custom-mask" type="text"
+          placeholder="Por ejemplo: 999,990.00" autocomplete="off"></label>
+        <input id="mk-mask" type="hidden">
       </div>
       <div id="mk-list"></div>
-      <h3 class="section-title">Tabla de datos lista para usar</h3>
-      <p class="hint">Una tabla de la consulta elegida arriba: títulos, una fila por registro y, si quiere, grupo y totales.
-        Ponga el cursor en un párrafo vacío fuera de las tablas.</p>
+      <h3 class="section-title">Insertar una tabla de datos</h3>
+      <p class="hint">Sitúe el cursor en un párrafo vacío del Word, fuera de cualquier tabla. Se insertará una tabla
+        de la consulta seleccionada, con títulos y una fila por cada registro. Puede añadir grupos y totales abajo.</p>
       <div class="block-form">
         <label>Agrupar por <select id="mk-group"></select></label>
         <label class="check"><input id="mk-totals" type="checkbox"> Totales de los importes</label>
@@ -110,12 +138,13 @@
 
     <div id="tab-versions" class="tab scroll" hidden>
       <div class="save-version">
-        <input id="note" type="text" maxlength="200" placeholder="Nota opcional, por ejemplo: antes de cambiar los totales">
+        <input id="note" type="text" maxlength="200" placeholder="Descripción opcional, por ejemplo: antes de cambiar los totales">
         <button id="save-version">Guardar versión</button>
       </div>
-      <p class="hint">Una versión es una copia del proyecto completo (Word, SQL y lo generado). Se guarda sola antes
-        de que la herramienta cambie archivos y al compilar sin errores. Se conservan las 3 más recientes, sin
-        borrar nunca la última válida.</p>
+      <p class="hint">Una versión guarda el proyecto completo (Word, SQL y archivos generados). La herramienta crea
+        copias antes de cambiar archivos y al compilar sin errores. La limpieza automática conserva las 3 copias
+        recientes, las permanentes y la última válida. Puede editar la descripción y eliminar manualmente las copias
+        no permanentes.</p>
       <div id="base-card"></div>
       <div id="versions"></div>
     </div>
@@ -148,12 +177,29 @@
           <button id="apex-guide">Paso a paso para APEX</button>
         </div>
       </section>
-      <section class="card">
+    </div>
+
+    <div id="tab-settings" class="tab scroll" hidden>
+      <section class="card settings-card">
         <h2>Ventana</h2>
-        <p class="lead">Cómo se acomodan esta ventana y Word.</p>
-        <label class="check"><input type="checkbox" id="dock-auto"> Al abrir Word, ponerlo a la izquierda de esta
-          ventana (sin hueco ni encimarse)</label>
-        <p class="hint">También con el botón «⇤ Word» de arriba, cuando quiera.</p>
+        <label class="check"><input type="checkbox" id="dock-auto"> Al abrir Word, ponerlo a la izquierda del compilador</label>
+        <label class="check"><input type="checkbox" id="preview-maximize"> Maximizar Vista previa cuando Word está abierto</label>
+        <p class="hint">También puede acomodar ambas ventanas con «⇤ Word».</p>
+      </section>
+      <section class="card settings-card">
+        <h2>Vista previa</h2>
+        <label>Modo inicial al abrir un proyecto
+          <select id="preview-default-mode"><option value="normal">Normal</option>
+            <option value="estres">Estrés</option><option value="extremo">Extremo</option></select>
+        </label>
+        <p class="hint">Puede cambiar de modo en cualquier momento dentro de Vista previa.</p>
+      </section>
+      <section class="card settings-card contact-card">
+        <h2>Consultas</h2>
+        <p>Kiara Alexandra Balcázar Santa Cruz</p>
+        <a href="mailto:balcazarkia@gmail.com">balcazarkia@gmail.com</a>
+        <a href="tel:+51934695273">+51 934 695 273</a>
+        <p class="hint">Datos de contacto verificados en 2026.</p>
       </section>
     </div>
   </section>
