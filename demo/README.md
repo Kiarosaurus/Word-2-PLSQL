@@ -1,6 +1,10 @@
 # Demo: cuenta_academica
 
-Estado de cuenta ficticio de una alumna de una academia de demostración. Es el reporte de ejemplo del compilador: usa todos los marcadores de un reporte hecho en Word (solo faltan AUTO, SHOW_EMPTY y WRAP, propios de los reportes importados de Oracle Reports), y los ejemplos (?) de la paleta son recortes suyos.
+Estado de cuenta ficticio de una alumna de una academia de demostración. Es el **reporte de ejemplo** del compilador.
+
+> 📌 **RECUERDA ·** Usa todos los marcadores de un reporte hecho en Word (solo faltan `AUTO`, `SHOW_EMPTY` y `WRAP`, propios de los reportes importados de Oracle Reports), y los ejemplos **?** de la paleta son recortes suyos.
+
+## El mapa de archivos
 
 | Archivo | Qué es |
 |---|---|
@@ -10,10 +14,15 @@ Estado de cuenta ficticio de una alumna de una academia de demostración. Es el 
 | `apex_process.sql` | El proceso de descarga de la página 71 (items `P71_COD_ALUMNO` y `P71_CON_MORA`). |
 | `datos_prueba.sql` | Las tablas de prueba `PRUEBAP_ALUMNO*`: las crea solo si no existen y nunca borra datos. |
 
-La ventana del compilador muestra una copia de trabajo de esta carpeta en `proyectos/demo/cuenta_academica`. Esa copia se renueva sola mientras no se modifique.
+> 👁 **OJO ·** La ventana del compilador muestra una copia de trabajo de esta carpeta en `proyectos/demo/cuenta_academica`. Esa copia se renueva sola mientras no se modifique.
 
-Puede descargar el PDF de la demo después de instalarla y ejecutarla en APEX.
+## Pruébala y recompílala
 
-Después de cambiar el Word o las consultas, recompile con `python -m corporate_report_compiler compilar --project demo/generado/cuenta_academica.report.json` y confirme los archivos generados.
+1. Puedes descargar el PDF de la demo después de instalarla y ejecutarla en APEX.
+2. Después de cambiar el Word o las consultas, recompila y confirma los archivos generados:
 
-Para preparar su propio reporte, consulte el [manual ilustrado](../docs/Manual_de_uso.md).
+```
+python -m corporate_report_compiler compilar --project demo/generado/cuenta_academica.report.json
+```
+
+> 💡 **CONSEJO ·** Para preparar tu propio reporte, consulta el [manual ilustrado](../docs/Manual_de_uso.md).
