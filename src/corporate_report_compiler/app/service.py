@@ -51,6 +51,7 @@ from ..workspace import (
 from .watcher import Signature, signature
 
 PROJECT_SUFFIX = ".report.json"
+BORDER_VERSION_GAP = 600      # segundos: cambios de bordes seguidos comparten la versión guardada antes
 PAGE_NUMBER = re.compile(r"0|[1-9][0-9]{0,5}")
 
 
@@ -337,6 +338,7 @@ class Workbench:
         self._definition_at = ""
         self._definition_stale = False
         self._source_map: dict[str, dict[str, Any]] = {}
+        self._border_versions: dict[str, float] = {}         # proyecto -> cuándo se guardó la versión de bordes
         self._source_docx_mtime_ns = 0
         self._preview_revision = 0
         self._preview_cache: _PreviewTempCache | None = None
@@ -700,7 +702,11 @@ class Workbench:
                 raise ServiceError("No se pudo comprobar el estado del Word; ciérrelo o vuelva a intentar.")
         if not data and not fixed:
             return {"data": 0, "word": 0}
-        save_version(project.folder, "antes de cambiar bordes desde Vista previa")
+        # Los cambios de bordes se aplican al momento: una versión por tanda, no una por clic.
+        last = self._border_versions.get(project.id)
+        if last is None or time.monotonic() - last > BORDER_VERSION_GAP:
+            save_version(project.folder, "antes de cambiar bordes desde Vista previa")
+            self._border_versions[project.id] = time.monotonic()
         if data:
             raw = json.loads(project.report.read_text(encoding="utf-8-sig"))
             entries = border_overrides.parse(raw.get("border_overrides"))

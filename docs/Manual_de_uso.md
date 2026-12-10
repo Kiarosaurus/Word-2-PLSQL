@@ -44,9 +44,22 @@ Las capturas usan la demo de una cuenta académica, con datos inventados. En tu 
 <!-- word:parte 1 · Empieza aquí · Elige tu camino y consigue tu plantilla Word. -->
 ## 01 · Elige por dónde empezar
 
-<!-- word:capitulo Abrir el compilador y encontrar la ayuda | Elegir entre migrar un reporte o crear uno nuevo | Saber a qué capítulo saltar -->
+<!-- word:capitulo Saber qué hay en la carpeta de la herramienta | Abrir el compilador con `Abrir compilador.bat` | Elegir entre migrar un reporte o crear uno nuevo -->
 
-Abre `Abrir compilador.bat` desde la carpeta de la herramienta. En **Proyectos**, pulsa **?** al lado de **Nuevo desde Word…**: ahí está la ayuda y el prompt que te toca copiar.
+**Desde dónde partes.** Todo empieza en la **carpeta de la herramienta**: la carpeta que te pasaron y que copiaste o descomprimiste en tu equipo, por ejemplo `D:\Compilador`. Ahí está el archivo que abre el compilador y ahí se guardan tus reportes. No hay que instalar un programa aparte.
+
+![Figura 1. La carpeta de la herramienta: empiezas por Abrir compilador.bat y tus reportes quedan en proyectos, uno por carpeta.](capturas_manual/carpeta-herramienta.png)
+
+*Figura 1. Empiezas por Abrir compilador.bat. Tus reportes se guardan en proyectos, cada uno en su carpeta; lo gris es interno y no se toca.*
+
+**Abre el compilador.**
+
+1. Abre la carpeta de la herramienta en el Explorador de archivos de Windows.
+2. Haz doble clic en `Abrir compilador.bat`. Es el archivo con ícono de engranaje y tipo «Archivo por lotes de Windows». Si tu Windows oculta las extensiones, lo ves como `Abrir compilador`. No lo abras con el Bloc de notas ni con **Editar**: así solo verías su texto.
+3. La primera vez en un equipo se abre una ventana negra que dice «Preparando el compilador en este equipo (solo la primera vez)...». Espera: instala lo que hace falta y puede tardar unos minutos. Si avisa que falta Python, sigue [11 · Instala el compilador en otro equipo](#11--instala-el-compilador-en-otro-equipo). Las siguientes veces la ventana del compilador se abre directo.
+4. Se abre la ventana **Proyectos**. Pulsa **?** al lado de **Nuevo desde Word…**: ahí está la ayuda y el prompt que te toca copiar.
+
+> **OJO ·** Tus reportes no se guardan donde tenías el Word ni el `.rdf`. Con **Nuevo desde Word…** el compilador copia el Word a `proyectos`, en una carpeta nueva, e importa las consultas del `.rdf` si lo eliges. Desde ahí trabajas siempre en esa copia.
 
 ```mermaid
 flowchart TD
@@ -58,11 +71,11 @@ flowchart TD
     D --> E["Compilar<br/>Paso a paso para APEX<br/>Ejecutar la página"]
 ```
 
-*Figura 1. Los dos caminos llegan al mismo proyecto y de ahí siguen juntos hasta APEX.*
+*Figura 2. Los dos caminos llegan al mismo proyecto y de ahí siguen juntos hasta APEX.*
 
-![Figura 2. El botón ? te muestra los dos caminos. Con Nuevo desde Word creas el proyecto cuando ya tienes el .docx.](capturas_manual/biblioteca.png)
+![Figura 3. El botón ? te muestra los dos caminos. Con Nuevo desde Word creas el proyecto cuando ya tienes el .docx.](capturas_manual/biblioteca.png)
 
-*Figura 2. El botón ? te muestra los dos caminos. Con Nuevo desde Word creas el proyecto cuando ya tienes el .docx.*
+*Figura 3. El botón ? te muestra los dos caminos. Con Nuevo desde Word creas el proyecto cuando ya tienes el .docx.*
 
 **¿Ya tienes tu Word?** Ve a [03 · Carga el Word](#03--carga-el-word-y-abre-el-proyecto). ¿Vas a retocar un proyecto que ya existe? Empieza en [05 · Ajusta el Word en la misma conversación](#05--ajusta-el-word-en-la-misma-conversación).
 
@@ -73,9 +86,9 @@ flowchart TD
 
 ### 02.A · Migra un reporte de Oracle Reports
 
-![Figura 3. En la ayuda, elige Tengo el reporte en Oracle Reports.](capturas_manual/ayuda.png)
+![Figura 4. En la ayuda, elige Tengo el reporte en Oracle Reports.](capturas_manual/ayuda.png)
 
-*Figura 3. En la ayuda, elige Tengo el reporte en Oracle Reports.*
+*Figura 4. En la ayuda, elige Tengo el reporte en Oracle Reports.*
 
 1. En Reports Builder, abre el `.rdf` y entra a **Paper Layout**. Toma capturas de los encabezados, el detalle y los totales, con zoom suficiente para leer los nombres técnicos (como `F_CODIGO`). Si el diseño no entra en una pantalla, toma varias.
 2. Ejecuta el reporte antiguo o abre su PDF y captura cómo sale impreso con datos: la primera página, una de continuación y la de firmas, si cambian. Tapa los datos que la IA no necesita ver.
@@ -88,9 +101,9 @@ flowchart TD
 
 ### 02.B · Crea un reporte desde una idea
 
-![Figura 4. Es un reporte nuevo trae un prompt que hace que la IA aclare el objetivo antes de generar archivos.](capturas_manual/ruta-nueva.png)
+![Figura 5. Es un reporte nuevo trae un prompt que hace que la IA aclare el objetivo antes de generar archivos.](capturas_manual/ruta-nueva.png)
 
-*Figura 4. Es un reporte nuevo trae un prompt que hace que la IA aclare el objetivo antes de generar archivos.*
+*Figura 5. Es un reporte nuevo trae un prompt que hace que la IA aclare el objetivo antes de generar archivos.*
 
 1. Ten listo el objetivo en una frase, quién lo va a usar, los filtros, las columnas, el orden y las sumas. Comparte la estructura de las tablas: un `DESCRIBE` o un `SELECT` de ejemplo. Si tienes un boceto de la hoja o un ejemplo con datos inventados, súmalo.
 2. Pulsa **Copiar el prompt** de **Es un reporte nuevo**, pégalo y escribe tu pedido al final. Para practicar con la demo: «Quiero un estado de cuenta de alumnos con cuotas, importes y el filtro de código de alumno».
@@ -118,40 +131,40 @@ Cada selector recuerda su última carpeta: **Nuevo desde Word…**, **Reporte or
 
 **Ordenar la lista.** En **Proyectos**, **Ordenar por** ordena los proyectos de cada carpeta por página, nombre (código del reporte), última modificación o estado. El botón de al lado le da la vuelta al orden: **A → Z** o **Z → A**, **Más recientes primero** o **Más antiguos primero**. La ventana recuerda lo que elijas.
 
-**Borrar un proyecto.** Pulsa el botón rojo **Borrar**, entre **Word** y **Compilar**. También puedes hacerlo desde la lista: pasa el ratón por la fila del proyecto y pulsa **Borrar**. La ventana te pide confirmarlo dos veces: primero te muestra lo que se va (el Word, el SQL, los archivos generados y las versiones) y luego te pide escribir el código del reporte. La carpeta va a la Papelera de reciclaje de Windows, así que puedes recuperarla de ahí. Si el Word del proyecto está abierto, se cierra sin guardar. El ejemplo de referencia no se puede borrar.
+**Borrar un proyecto.** Pulsa el botón rojo **Borrar**, entre **Word** y **Compilar**. También puedes hacerlo desde la lista: pasa el ratón por la fila del proyecto y pulsa **Borrar**. La ventana te pide confirmarlo dos veces: primero te muestra lo que se va (el Word, el SQL, los archivos generados y las versiones) y luego te pide escribir el código del reporte. La carpeta va a la Papelera de reciclaje de Windows, así que puedes recuperarla de ahí. Si el Word del proyecto está abierto, se cierra sin guardar. El ejemplo de referencia no se puede borrar: ahí el botón también aparece, pero solo te avisa que es la demo.
 
 > **ANTES DE SEGUIR ·** Guarda y cierra el Word que vas a reemplazar. Así, cuando salga el aviso, eliges con calma qué versión te quedas.
 
-![Figura 5. Arriba ves el estado, las pestañas y los botones de Word y de compilación.](capturas_manual/proyecto.png)
+![Figura 6. Arriba ves el estado, las pestañas y los botones de Word y de compilación.](capturas_manual/proyecto.png)
 
-*Figura 5. Arriba ves el estado, las pestañas y los botones de Word y de compilación.*
+*Figura 6. Arriba ves el estado, las pestañas y los botones de Word y de compilación.*
 
 En la carpeta del proyecto está el Word y, cuando compilas, el package del reporte y `apex_process.sql`. Dentro de `generado/` están el `.report.json`, los `q_*.sql` que puedes editar y los archivos que arma el compilador.
 
 <!-- word:pagina -->
 ## 04 · Escribe o ajusta las consultas SQL
 
-<!-- word:capitulo Ajustar las consultas que vinieron de Reports | Agregar, desactivar y recuperar consultas | Unir cada alias del SQL con su marcador del Word -->
+<!-- word:capitulo Ajustar las consultas importadas del `.rdf` | Agregar, desactivar y recuperar consultas | Unir cada alias del SQL con su marcador del Word -->
 
 Abre **SQL**, elige un `q_*.sql` de la lista y edita su `SELECT`. Para guardar, pulsa **Guardar** o **Ctrl+S** dentro del editor.
 
 ### 04.A · Ajusta las consultas importadas
 
-Parte de las consultas que vinieron de Oracle Reports. Revisa joins, filtros, parámetros y orden. Si está disponible, compáralas con la versión base de la migración.
+Si migras, el compilador ya importó las consultas del `.rdf` (o del XML exportado) que elegiste en **Reporte original** al crear el proyecto: son los `q_*.sql` que ves en la lista. Revisa joins, filtros, parámetros y orden. Si está disponible, compáralas con la versión base: el SQL tal como salió del `.rdf`.
 
 ### 04.B · Agrega consultas nuevas
 
 Pulsa **+ Consulta**, ponle un nombre y escribe el SQL en la misma ventana. La consulta aparece en el selector y en la paleta **Insertar**. Cambia el ejemplo provisional por tu `SELECT` y guárdalo. También puedes copiar archivos `q_*.sql` a `generado/` desde **Proyecto → Abrir la carpeta**.
 
-¿Quieres quitar una consulta que agregaste? Selecciónala y pulsa **Eliminar**. En una consulta original el botón dice **Desactivar**: la saca del reporte pero guarda su SQL, y la recuperas con **Reactivar** en la lista de consultas desactivadas. Antes de cada cambio, el compilador guarda una versión del proyecto.
+¿Quieres quitar una consulta que agregaste? Selecciónala y pulsa **Eliminar**. En una consulta importada del `.rdf` el botón dice **Desactivar**: la saca del reporte pero guarda su SQL, y la recuperas con **Reactivar** en la lista de consultas desactivadas. Antes de cada cambio, el compilador guarda una versión del proyecto.
 
 ### Prueba tus consultas
 
 Mira las observaciones del editor y **Problemas**. Prueba la consulta en Oracle con filtros de ejemplo: fíjate cuántas filas devuelve y a qué nivel pertenece cada una.
 
-![Figura 6. En la pestaña SQL eliges, agregas, desactivas y editas consultas sin salir de la aplicación.](capturas_manual/sql.png)
+![Figura 7. En la pestaña SQL eliges, agregas, desactivas y editas consultas sin salir de la aplicación.](capturas_manual/sql.png)
 
-*Figura 6. En la pestaña SQL eliges, agregas, desactivas y editas consultas sin salir de la aplicación.*
+*Figura 7. En la pestaña SQL eliges, agregas, desactivas y editas consultas sin salir de la aplicación.*
 
 **Del alias al Word.** En la demo, `q_cuotas.sql` es la consulta `CUOTAS`. Si el SQL devuelve `NRO_CUOTA`, la celda del detalle lleva `{{COLUMN:CUOTAS.NRO_CUOTA}}`. El nombre tiene que ser el mismo en el SQL y en el Word. Deja un solo `SELECT` (o `WITH … SELECT`) por archivo, con `ORDER BY` si el orden importa. Los filtros los confirmas en **Proyecto → Page Items**.
 
@@ -199,9 +212,9 @@ y qué archivo SQL corresponden. Entrega el Word revisado para validarlo.
 
 <!-- word:capitulo Leer las tarjetas de Problemas | Probar el diseño con datos inventados | Editar títulos y bordes desde la Vista previa -->
 
-![Figura 7. Vista previa de la demo con los tres modos y las opciones para resaltar datos, márgenes y tablas.](capturas_manual/vista-previa.png)
+![Figura 8. Vista previa de la demo con los tres modos, las opciones para resaltar datos, márgenes y tablas, y el modo Bordes.](capturas_manual/vista-previa.png)
 
-*Figura 7. Vista previa de la demo con los tres modos y las opciones para resaltar datos, márgenes y tablas.*
+*Figura 8. Vista previa de la demo con los tres modos, las opciones para resaltar datos, márgenes y tablas, y el modo Bordes.*
 
 **Problemas** junta los errores del Word y la revisión del SQL. Abre el detalle de una tarjeta para ver qué encontró, dónde y cómo arreglarlo. Un aviso de inferencia te cuenta algo que el compilador dedujo por su cuenta. Las correcciones propuestas solo se aplican si tú las aceptas.
 
@@ -214,22 +227,26 @@ Para revisar el diseño sin pasar por Oracle:
 
 Si Word está abierto y en **Ajustes** activaste la maximización, el compilador se agranda al entrar a Vista previa y vuelve junto a Word al salir. Los importes inventados respetan las máscaras numéricas, así no ves cifras raras ni `####`.
 
-![Figura 8. Contornos de las tablas lógicas y editor de una fila existente.](capturas_manual/vista-previa-logica.png)
+![Figura 9. Contornos de las tablas lógicas y editor de una fila existente.](capturas_manual/vista-previa-logica.png)
 
-*Figura 8. Los contornos punteados separan los grupos lógicos; en el recuadro editas la fila seleccionada.*
+*Figura 9. Los contornos punteados separan los grupos lógicos; en el recuadro editas la fila seleccionada.*
 
 **Editar desde Vista previa.** Pulsa el lápiz de una fila de títulos o de grupo para elegir si se repite cuando la tabla sigue en otra página. También puedes pulsar un título fijo para cambiar su texto, o abrir **Añadir rótulo en una celda de esta fila**. Con el botón **+** de una tabla de datos eliges un rótulo existente o abres **Crear otra fila de títulos**: revisa las celdas propuestas, cambia sus textos y decide si la fila se repite. Al pulsar **Aplicar al Word**, se guarda una versión, se cambia el documento y se actualiza la Vista previa. Si tienes el Word abierto, ahí también ves el cambio.
 
 **Ajustar bordes.** Cuando una fila se repite, la línea entre dos repeticiones no existe en el Word: sale de juntar el borde de abajo de una fila con el de arriba de la siguiente. Para elegirla tú, marca **Bordes** en la barra de Vista previa:
 
 1. Pulsa una celda. Si haces clic cerca de un lado, se marca solo ese lado; si haces clic en el centro, los cuatro. Con **Ctrl+clic** agregas más celdas, y **Toda la fila** o **Toda la columna** las eligen de una vez.
-2. Elige el ancho, el tipo y el color. **Transparente** quita la línea.
+2. Elige el ancho, el tipo o el color. El cambio se aplica al momento y la Vista previa se actualiza sola. Con **0 pt** la línea desaparece.
 3. Deja marcado **También la celda vecina que comparte la línea**: así la línea desaparece o cambia de verdad, y no queda la de la celda de al lado.
-4. Pulsa **Aplicar**. Se guarda una versión y la Vista previa se actualiza.
+4. ¿No te convenció? Pulsa **Revertir cambio**: los lados marcados vuelven a ser como en el Word.
+
+![Figura 10. Modo Bordes: la línea entre las filas de la columna Pensión ya está ajustada y Revertir cambio la devuelve a la del Word.](capturas_manual/vista-previa-bordes.png)
+
+*Figura 10. La celda elegida se marca en azul y su lado en naranja; las celdas ajustadas llevan un punteado naranja.*
 
 Con **Copiar bordes** guardas los de una celda y con **Pegar bordes** los pones en otras.
 
-En las tablas de datos, el ajuste se guarda en el proyecto, no en el Word, y llega igual al PDF de APEX. Las celdas ajustadas se ven con un punteado naranja y el número junto a **Bordes** dice cuántas hay. **Como en el Word** quita el ajuste. En las tablas fijas (encabezados, firmas), el cambio se escribe directamente en el Word.
+En las tablas de datos, el ajuste se guarda en el proyecto, no en el Word, y llega igual al PDF de APEX. El número junto a **Bordes** dice cuántas celdas ajustadas hay. En las tablas fijas (encabezados, firmas), el cambio se escribe directamente en el Word: ahí **Revertir cambio** no está disponible, y para deshacerlo usas Word o **Versiones**. Antes del primer cambio de una tanda se guarda una versión del proyecto.
 
 > **OJO ·** Si cambias el texto de una celda ajustada en el Word, el ajuste ya no la encuentra: no se aplica y **Problemas** te avisa. Vuelve a elegir el borde en Vista previa.
 
@@ -244,9 +261,9 @@ Los datos, las fórmulas, las condiciones y los permisos reales se prueban al ej
 
 <!-- word:capitulo Poner marcadores sin escribirlos a mano | Cerrar grupos y ubicar el total general | Agregar logos, firmas y sellos -->
 
-![Figura 9. Elige consulta y columna. Cada tarjeta te muestra el marcador, dónde va y qué hace.](capturas_manual/insertar.png)
+![Figura 11. Elige consulta y columna. Cada tarjeta te muestra el marcador, dónde va y qué hace.](capturas_manual/insertar.png)
 
-*Figura 9. Elige consulta y columna. Cada tarjeta te muestra el marcador, dónde va y qué hace.*
+*Figura 11. Elige consulta y columna. Cada tarjeta te muestra el marcador, dónde va y qué hace.*
 
 1. Pulsa **Abrir Word** y pon el cursor en el párrafo o la celda donde irá el marcador. En **Insertar**, elige **Consulta** y **Columna**. Si necesitas una máscara, elige el **Tipo de formato** (número, fecha o fecha y hora) y luego una opción. Con **Personalizado** escribes tu propia máscara.
 2. Pulsa **Insertar** o **Copiar**. `FIELD` es para un valor suelto y `COLUMN` para la fila de detalle que se repite. Si tienes dudas sobre dónde va o qué abarca, abre la ayuda de la categoría.
@@ -269,21 +286,21 @@ Los datos, las fórmulas, las condiciones y los permisos reales se prueban al ej
 
 <!-- word:capitulo Guardar puntos de regreso | Revisar Page Items, tablas y funciones | Dejar la ventana a tu gusto -->
 
-![Figura 10. Mira el tamaño y la descripción de cada versión; puedes dejarla como permanente o eliminarla.](capturas_manual/versiones.png)
+![Figura 12. Mira el tamaño y la descripción de cada versión; puedes dejarla como permanente o eliminarla.](capturas_manual/versiones.png)
 
-*Figura 10. Mira el tamaño y la descripción de cada versión; puedes dejarla como permanente o eliminarla.*
+*Figura 12. Mira el tamaño y la descripción de cada versión; puedes dejarla como permanente o eliminarla.*
 
-**Versiones.** Guarda un punto de regreso antes de cambiar el Word o los filtros. Cada copia muestra su tamaño y una descripción que puedes editar para reconocerla. Si marcas una copia como **Permanente**, nunca se borra sola; las demás las puedes eliminar después de confirmar. Cuando restauras una versión, el resultado se guarda como versión nueva con la fecha de hoy y la copia original no cambia. El compilador también guarda versiones solo: cuando reemplaza archivos y cuando compila sin errores. Los proyectos migrados pueden tener una versión base permanente para comparar el SQL.
+**Versiones.** Guarda un punto de regreso antes de cambiar el Word o los filtros. Cada copia muestra su tamaño y una descripción que puedes editar para reconocerla. Si marcas una copia como **Permanente**, nunca se borra sola; las demás las puedes eliminar después de confirmar. Cuando restauras una versión, el resultado se guarda como versión nueva con la fecha de hoy y la copia original no cambia. El compilador también guarda versiones solo: cuando reemplaza archivos y cuando compila sin errores. Los proyectos migrados tienen una versión base permanente con el SQL importado del `.rdf`, para comparar.
 
-![Figura 11. En Proyecto cambias la descripción y revisas los Page Items del reporte.](capturas_manual/configuracion.png)
+![Figura 13. En Proyecto cambias la descripción y revisas los Page Items del reporte.](capturas_manual/configuracion.png)
 
-*Figura 11. En Proyecto cambias la descripción y revisas los Page Items del reporte.*
+*Figura 13. En Proyecto cambias la descripción y revisas los Page Items del reporte.*
 
 **Proyecto.** Aquí confirmas el nombre de la carpeta, la página de los filtros y sus **Page Items**. Las secciones de tablas, funciones, objetos locales y disparadores aparecen según lo que tenga tu proyecto. En **Tablas y funciones**, escribe el esquema y el DB link, marca los objetos (o pulsa **Seleccionar todas**) y luego **Aplicar a seleccionadas**. Si dejas un campo vacío, el nombre queda sin esa parte; antes de cambiar el SQL te muestra un ejemplo. **Seleccionar todas** salta los objetos locales; esos los marcas uno por uno. En **Archivos y APEX** abres la carpeta, copias el proceso o vuelves a la guía para APEX.
 
-![Figura 12. En Ajustes eliges cómo se acomodan las ventanas, con qué modo abre Vista previa y ves los datos de contacto.](capturas_manual/ajustes.png)
+![Figura 14. En Ajustes eliges cómo se acomodan las ventanas, con qué modo abre Vista previa y ves los datos de contacto.](capturas_manual/ajustes.png)
 
-*Figura 12. En Ajustes eliges cómo se acomodan las ventanas, con qué modo abre Vista previa y ves los datos de contacto.*
+*Figura 14. En Ajustes eliges cómo se acomodan las ventanas, con qué modo abre Vista previa y ves los datos de contacto.*
 
 **Ajustes.** Decide si Word se acomoda al lado del compilador, si Vista previa se agranda cuando Word está abierto y con qué datos inventados abre cada proyecto. Estos ajustes se guardan en tu equipo. Aquí también están los datos de contacto por si tienes dudas.
 
@@ -297,9 +314,9 @@ Los datos, las fórmulas, las condiciones y los permisos reales se prueban al ej
 2. Confirma que diga **Compilado sin errores**. El archivo `rpt_<reporte>.sql` lleva el diseño y las consultas que corren en Oracle; `apex_process.sql`, el código de la página. Los dos se arman en tu equipo.
 3. Pulsa **Paso a paso para APEX**. El asistente te dice qué instalar, qué copiar y qué revisar para ese proyecto.
 
-![Figura 13. Al compilar ves la lista de archivos y el acceso a la guía de APEX de ese proyecto.](capturas_manual/compilar.png)
+![Figura 15. Al compilar ves la lista de archivos y el acceso a la guía de APEX de ese proyecto.](capturas_manual/compilar.png)
 
-*Figura 13. Al compilar ves la lista de archivos y el acceso a la guía de APEX de ese proyecto.*
+*Figura 15. Al compilar ves la lista de archivos y el acceso a la guía de APEX de ese proyecto.*
 
 **Prepara el esquema (solo la primera vez).** Pregúntale a quien administra APEX cuál es el *parsing schema* de la aplicación. Instala ahí `RPT_PDF` y `RPT_LAYOUT` en el orden de la guía. Con SQLcl o SQL Developer puedes usar `sql/install.sql`. En **SQL Workshop → SQL Scripts**, sube y ejecuta los archivos que te indica la guía. Para abrir el PDF en otra pestaña, la guía también te pide `rpt_visor.sql` y ORDS habilitado.
 
@@ -314,9 +331,9 @@ Los datos, las fórmulas, las condiciones y los permisos reales se prueban al ej
 
 <!-- word:capitulo Crear los Page Items y el botón | Elegir cómo se entrega el PDF | Probar el resultado -->
 
-![Figura 14. El selector del asistente cambia las instrucciones según cómo se abrirá o descargará el PDF.](capturas_manual/apex.png)
+![Figura 16. El selector del asistente cambia las instrucciones según cómo se abrirá o descargará el PDF.](capturas_manual/apex.png)
 
-*Figura 14. El selector del asistente cambia las instrucciones según cómo se abrirá o descargará el PDF.*
+*Figura 16. El selector del asistente cambia las instrucciones según cómo se abrirá o descargará el PDF.*
 
 Abre la página en **Page Designer** y crea los **Page Items** que te lista el asistente, con los nombres exactos. Revisa los permisos de la página y del proceso. Luego elige en el asistente cómo quieres entregar el PDF.
 
@@ -401,7 +418,7 @@ Todo lo que haces en la ventana también se puede hacer desde la terminal, por e
 | Te llegó un Word completo nuevo para un proyecto abierto | [05 · Ajusta el Word](#05--ajusta-el-word-en-la-misma-conversación) | Pulsa **Reemplazar Word**. El selector recuerda su carpeta. |
 | Aparece un error o un aviso | [06 · Revisa Problemas](#06--revisa-problemas-y-vista-previa) | Abre la tarjeta y lee dónde está y qué te sugiere. |
 | El diseño no entra en la hoja | [06 · Revisa Vista previa](#06--revisa-problemas-y-vista-previa) | Prueba **Estrés**, **Márgenes** y **Resaltar tablas (Word)**. |
-| Sale una línea que no quieres entre filas, o en celdas vacías | [06 · Revisa Vista previa](#06--revisa-problemas-y-vista-previa) | Marca **Bordes**, pulsa la celda y elige **Transparente**. |
+| Sale una línea que no quieres entre filas, o en celdas vacías | [06 · Revisa Vista previa](#06--revisa-problemas-y-vista-previa) | Marca **Bordes**, pulsa la celda y elige **0 pt** en **Ancho**. |
 | El total general se repite en cada grupo | [07 · Usa Insertar](#07--usa-insertar-para-colocar-marcadores) | Mueve su fila debajo de la fila `{{GROUP_END_…}}`. |
 | Falta un dato o una consulta | [04 · Ajusta el SQL](#04--escribe-o-ajusta-las-consultas-sql) | Compara el alias del `SELECT` con el marcador del Word. |
 | Ya compilaste y el PDF de APEX no cambia | [09 · Prepara la instalación](#09--compila-y-prepara-la-instalación) | Vuelve a ejecutar `rpt_<reporte>.sql` en el esquema correcto. |
@@ -424,7 +441,7 @@ Lo esencial en una hoja. Imprímela o tenla a mano mientras trabajas.
 | Guardar un punto de regreso | **Versiones** → **Guardar versión** |
 | Generar el package | **Compilar** → **Paso a paso para APEX** |
 | Borrar un proyecto | Botón rojo **Borrar** (pide confirmarlo dos veces) |
-| Quitar o cambiar una línea de una tabla | **Vista previa** → **Bordes** → clic en la celda → **Aplicar** |
+| Quitar o cambiar una línea de una tabla | **Vista previa** → **Bordes** → clic en la celda → elige ancho, tipo o color (se aplica solo) |
 
 | Marcador | Para qué | Ejemplo |
 |---|---|---|

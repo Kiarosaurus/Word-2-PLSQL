@@ -255,6 +255,14 @@ function projectItem(item) {
 
 // Borrar un proyecto: dos confirmaciones (la segunda pide escribir el código del reporte).
 async function deleteProject(id) {
+  if (state.project?.id === id && state.project.demo) {
+    // El botón está también en el ejemplo, para que se vea como en cualquier proyecto; pero no se borra.
+    await ask({ title: "El ejemplo no se puede borrar",
+                body: [el("p", {}, "Este es el proyecto de demostración: sirve de referencia y se vuelve a crear solo. "
+                                   + "En tus proyectos, este botón los envía a la Papelera de reciclaje.")],
+                buttons: [{ label: "Entendido", value: true, primary: true }] });
+    return;
+  }
   const info = await call("delete_info", id);
   const word = info.word || {};
   const first = await ask({
@@ -350,7 +358,6 @@ async function openProject(id) {
 
 function enterProject(details) {
   state.project = details;
-  $("delete-project").hidden = Boolean(details.demo);   // el ejemplo se vuelve a crear solo: no se borra
   state.validation = null;
   state.failure = null;
   state.compiled = null;
@@ -1392,7 +1399,11 @@ window.addEventListener("message", event => {
         ? message.position : (Number.isFinite(message.scroll) ? message.scroll : null);
       try {
         await call("set_borders", message.edits, message.revision);
-      } catch (error) { setPreviewBusy(false); throw error; }
+      } catch (error) {
+        setPreviewBusy(false);
+        loadPreview(true).catch(() => {});      // la página vuelve a quedar editable
+        throw error;
+      }
     });
   } else if (message?.type === "preview-layout-edit") {
     run(async () => {

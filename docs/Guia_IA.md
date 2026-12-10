@@ -49,8 +49,8 @@ Ejemplo de la demo. `demo/generado/q_cuotas.sql` devuelve `NRO_CUOTA`; una celda
 1. Nombra la consulta y el archivo de manera consistente. En la demo, `CUOTAS` corresponde a `q_cuotas.sql`. Los alias del `SELECT` deben coincidir con las columnas que menciona Word. En el proyecto, revisa la sección `queries` del `.report.json` y el archivo que indica.
 2. Escribe una sola consulta `SELECT` o `WITH … SELECT` por archivo. Da alias a las expresiones, aplica filtros con binds y agrega `ORDER BY` cuando importe la secuencia. Antes de sumar, comprueba que un join no duplique el nivel de detalle.
 3. Un filtro como el `:P_COD_ALUMNO` de la demo debe corresponder a un parámetro del proyecto y a un **Page Item** como `P71_COD_ALUMNO`. Confirma nombre, tipo y obligatoriedad. Si el filtro es opcional, contempla el nulo. Usa formatos explícitos al convertir fechas.
-4. Cambia las consultas en **SQL** o en `generado/q_*.sql`. **+ Consulta** crea una nueva; **Eliminar** quita una creada después y borra su SQL; **Desactivar** conserva el SQL de una consulta original para recuperarla con **Reactivar**. El compilador también puede reconocer archivos `q_*.sql` y binds nuevos al guardar. Confirma los filtros detectados en **Proyecto → Page Items**.
-5. En una migración, compara el SQL importado con el original antes de tocar joins o totales. Algunas fórmulas o disparadores de Reports necesitan ajuste. Lee el detalle de la tarjeta y conserva el comportamiento esperado antes de aceptar una corrección.
+4. Cambia las consultas en **SQL** o en `generado/q_*.sql`. **+ Consulta** crea una nueva; **Eliminar** quita una creada después y borra su SQL; **Desactivar** conserva el SQL de una consulta importada del `.rdf` para recuperarla con **Reactivar**. El compilador también puede reconocer archivos `q_*.sql` y binds nuevos al guardar. Confirma los filtros detectados en **Proyecto → Page Items**.
+5. En una migración, compara el SQL actual con la versión base (el SQL tal como se importó del `.rdf`) antes de tocar joins o totales. Algunas fórmulas o disparadores de Reports necesitan ajuste. Lee el detalle de la tarjeta y conserva el comportamiento esperado antes de aceptar una corrección.
 6. Verifica que las tablas y funciones estén disponibles en el esquema que ejecuta la app. Ajusta origen o declara un objeto local solo si corresponde. Para revisar la consulta fuera del compilador, usa valores de prueba en el entorno autorizado.
 
 Fragmento de la consulta `CUOTAS` de la demo:
@@ -79,7 +79,7 @@ El `.report.json` se crea solo al cargar el Word y es JSON estricto: sin comenta
 | `queries` | Cada consulta y su archivo; en la demo, `"CUOTAS": "q_cuotas.sql"` |
 | `parameters` | Un filtro por cada `:BIND` que no es columna de otra consulta: `name`, `item` (Page Item `P<página>_NOMBRE`), `type` (`VARCHAR2`, `NUMBER` o `DATE`), `required`, `format_mask` (obligatoria en `DATE`) y `default` |
 | `constants` | Textos fijos de `{{FIELD:NOMBRE}}` que no son parámetro ni columna; en la demo, `"SISTEMA": "ACADEMIA DEMO"`. No declares `APP_USER` ni `GENERATED_AT` |
-| `custom_queries` y `disabled_queries` | Consultas creadas desde la aplicación y consultas originales desactivadas, respectivamente. Para editarlas, usa **SQL**. |
+| `custom_queries` y `disabled_queries` | Consultas creadas desde la aplicación y consultas importadas del `.rdf` que se desactivaron, respectivamente. Para editarlas, usa **SQL**. |
 | `preview_fields` | Preferencias de datos ficticios de Vista previa. No cambian el SQL ni el PDF compilado. |
 | `border_overrides` | Bordes de celdas de tablas de datos elegidos en **Vista previa → Bordes** (`null` = sin línea). Sí llegan al PDF. Cada ajuste apunta a una celda del Word por su ubicación y su texto; si la celda cambia, no se aplica y sale `LAYOUT-BORDER-003`. |
 | `disposition` | Cómo entrega APEX el PDF: `attachment` (descarga), `inline` (misma pestaña) o `viewer` (pestaña nueva con `RPT_VISOR`) |
@@ -124,7 +124,7 @@ Cada mensaje tiene un código `FAMILIA-NNN`. Los **errores** detienen la compila
 ## Dónde actuar en el programa
 
 - **Problemas** reúne diagnósticos del Word y observaciones de SQL. Usa **Ir al lugar en Word** cuando la tarjeta tenga origen. Revisa una propuesta antes de aplicarla.
-- **SQL** permite seleccionar la consulta, editarla, guardar con **Ctrl+S** y leer observaciones. Los proyectos migrados pueden mostrar comparación con la base.
+- **SQL** permite seleccionar la consulta, editarla, guardar con **Ctrl+S** y leer observaciones. Los proyectos migrados pueden mostrar comparación con la versión base (el SQL importado del `.rdf`).
 - **Vista previa** enseña datos ficticios en **Normal**, **Estrés** y **Extremo**. Permite resaltar datos, márgenes, tablas físicas del Word y tablas lógicas; simular reglas de visibilidad; cambiar la muestra de un campo; editar filas o rótulos del Word desde sus controles; y, con **Bordes**, elegir ancho, tipo y color (o quitar) las líneas de las celdas, copiarlas y pegarlas. Para verificar datos, filtros y fórmulas usa Oracle/APEX. Si Word está abierto y la opción está activada en **Ajustes**, la ventana se maximiza al entrar.
 - **Insertar** muestra marcadores según la consulta y columna. Elige **Tipo de formato** y una máscara predefinida o **Personalizado**. Puedes copiar, insertar en el cursor de Word y preparar una tabla de datos. Los grupos se resaltan por nivel al guardar con Word abierto.
 - **Versiones** permite guardar, describir, comparar, restaurar, marcar como permanente o eliminar una copia no permanente. Antes de una modificación grande, guarda una versión con descripción. Para sustituir solo la plantilla del proyecto abierto, usa **Reemplazar Word**.

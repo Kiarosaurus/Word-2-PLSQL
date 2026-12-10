@@ -1891,7 +1891,9 @@ _PAGE = """<!doctype html>
   #border-editor .be-row { display: flex; gap: 6px; flex-wrap: wrap; }
   #border-editor button:not(#border-close) { margin: 4px 0; padding: 5px 8px; border: 1px solid #adb8c4; border-radius: 4px;
                                              background: #f7f9fb; color: inherit; cursor: pointer; }
-  #border-editor button.primary { background: #304b74; color: #fff; border-color: #304b74; width: 100%; }
+  #border-editor button.primary:not(#border-close) { background: #304b74; color: #fff; border-color: #304b74; width: 100%;
+                                                    font-weight: 600; padding: 7px 8px; }
+  #border-editor button.primary:not(#border-close):disabled { background: #e8edf2; color: #7b8794; border-color: #c9d2db; }
   #border-editor button:disabled { opacity: .5; cursor: default; }
   #border-editor .be-colors { display: flex; gap: 4px; align-items: center; margin-top: 4px; }
   #border-editor .be-colors button { width: 22px; height: 22px; padding: 0 !important; margin: 0 !important; }
@@ -1980,7 +1982,7 @@ _PAGE = """<!doctype html>
     </div>
     <div class="be-row"><button id="border-box" type="button">Contorno</button><button id="border-row" type="button">Toda la fila</button>
       <button id="border-col" type="button">Toda la columna</button></div>
-    <label>Ancho<select id="border-width"><option value="0.25">0,25 pt</option><option value="0.5">0,5 pt</option>
+    <label>Ancho<select id="border-width"><option value="0">0 pt (sin línea)</option><option value="0.25">0,25 pt</option><option value="0.5">0,5 pt</option>
       <option value="0.75">0,75 pt</option><option value="1">1 pt</option><option value="1.5">1,5 pt</option>
       <option value="2.25">2,25 pt</option><option value="3">3 pt</option><option value="4.5">4,5 pt</option><option value="6">6 pt</option></select></label>
     <label>Tipo<select id="border-style"><option value="single">Continuo</option><option value="dotted">Punteado</option>
@@ -1992,11 +1994,10 @@ _PAGE = """<!doctype html>
       <button type="button" data-color="BFBFBF" title="Gris claro" style="background:#bfbfbf"></button>
       <button type="button" data-color="D9D9D9" title="Gris muy claro" style="background:#d9d9d9"></button>
       <button type="button" data-color="FFFFFF" title="Blanco" style="background:#fff"></button></span></label>
-    <label class="check"><input type="checkbox" id="border-none"> Transparente (sin línea)</label>
     <label class="check"><input type="checkbox" id="border-shared" checked> También la celda vecina que comparte la línea</label>
-    <button id="border-apply" class="primary" type="button">Aplicar</button>
-    <div class="be-row"><button id="border-word" type="button" title="Quita el ajuste de los lados marcados en las tablas de datos">Como en el Word</button>
-      <button id="border-copy" type="button">Copiar bordes</button><button id="border-paste" type="button">Pegar bordes</button></div>
+    <p class="hint">Cada cambio se aplica al momento.</p>
+    <button id="border-word" class="primary" type="button" title="Vuelve los lados marcados al borde que tienen en el Word">Revertir cambio</button>
+    <div class="be-row"><button id="border-copy" type="button">Copiar bordes</button><button id="border-paste" type="button">Pegar bordes</button></div>
     <p id="border-note" class="hint"></p>
   </div>
 </aside>
@@ -2509,17 +2510,21 @@ _PAGE = """<!doctype html>
     const first = bCells[bSelected[0]], adjusted = bSet[bPaths[first.i]] || [];
     document.getElementById("border-current").textContent = bSelected.length > 1 ? "" :
       ["t", "b", "l", "r"].map(side => `${SIDE_NAMES[side]}: ${bDescribe(first.b[side])}${adjusted.includes(side) ? " (ajustado)" : ""}`).join("\\n");
-    document.getElementById("border-word").disabled = data === 0;
+    // «Revertir cambio» quita los ajustes de las tablas de datos; en las fijas el cambio ya está en el Word.
+    const revert = document.getElementById("border-word");
+    revert.disabled = !bSelected.some(index => bCells[index].d && (bSet[bPaths[bCells[index].i]] || []).length);
+    revert.title = data ? "Vuelve los lados marcados al borde que tienen en el Word"
+                        : "En las tablas fijas el cambio ya está en el Word: deshágalo en Word o con Versiones";
     document.getElementById("border-paste").disabled = !bRead("preview.borderClipboard");
     document.getElementById("border-note").textContent = fixed
-      ? "Antes de escribir en el Word se guarda una versión del proyecto." : "Antes de guardar se guarda una versión del proyecto.";
+      ? "Se escribe en el Word. Antes del primer cambio se guarda una versión del proyecto."
+      : "Antes del primer cambio se guarda una versión del proyecto.";
     const spec = first.b[bSides()[0] || "t"];
+    document.getElementById("border-width").value = spec ? String(spec[0]) : "0";
     if (spec) {
-      document.getElementById("border-width").value = String(spec[0]);
       document.getElementById("border-style").value = spec[2] || "single";
       document.getElementById("border-color").value = "#" + spec[1].toLowerCase();
     }
-    document.getElementById("border-none").checked = false;
     bDraw();
   }
   function bChooseSides(sides) {
@@ -2570,7 +2575,7 @@ _PAGE = """<!doctype html>
     (a, b) => a.p === b.p && a.tb === b.tb && a.c === b.c && Math.abs(a.w - b.w) < .05));
   for (const swatch of borderEditor.querySelectorAll("[data-color]")) swatch.addEventListener("click", () => {
     document.getElementById("border-color").value = "#" + swatch.dataset.color.toLowerCase();
-    document.getElementById("border-none").checked = false;
+    bAuto(true);
   });
   function bEdits(values) {
     // Primero las vecinas y después las celdas elegidas: si chocan, manda la celda elegida.
@@ -2584,8 +2589,10 @@ _PAGE = """<!doctype html>
     for (const index of bSelected) for (const [side, border] of Object.entries(values)) put(index, side, border);
     return [...edits.values()];
   }
+  let bBusy = false, bTimer = null;
   async function bSubmit(edits) {
-    if (!edits.length) return;
+    if (!edits.length || bBusy) return;
+    bBusy = true;
     bWrite(bKey, {cells: bSelected.map(index => ({path: bPaths[bCells[index].i], p: bCells[index].p, y: bCells[index].y})),
                   sides: bSides()});
     const position = capturePreviewPosition();
@@ -2594,27 +2601,35 @@ _PAGE = """<!doctype html>
       window.parent.postMessage({type: "preview-borders", edits, revision: layoutRevision, position}, "*");
     } else if (window.pywebview?.api) {
       const changed = await window.pywebview.api.set_borders(edits, layoutRevision);
-      if (changed.error) { alert(changed.error); pages.style.opacity = "1"; return; }
+      if (changed.error) { alert(changed.error); pages.style.opacity = "1"; bBusy = false; return; }
       const next = await window.pywebview.api.preview(previewMode, [...activeVisibility]);
-      if (next.error) { alert(next.error); pages.style.opacity = "1"; return; }
+      if (next.error) { alert(next.error); pages.style.opacity = "1"; bBusy = false; return; }
       document.open(); document.write(next.html); document.close();
       requestAnimationFrame(() => window.restorePreviewPosition?.(position));
     }
   }
   function bChosen() {
-    if (document.getElementById("border-none").checked) return null;
-    return [parseFloat(document.getElementById("border-width").value),
-            document.getElementById("border-color").value.slice(1).toUpperCase(),
+    const width = parseFloat(document.getElementById("border-width").value);
+    if (!width) return null;                                   // 0 pt: sin línea
+    return [width, document.getElementById("border-color").value.slice(1).toUpperCase(),
             document.getElementById("border-style").value];
   }
-  document.getElementById("border-apply").addEventListener("click", () => {
-    const sides = bSides(), border = bChosen();
-    if (!sides.length) { alert("Marque al menos un lado."); return; }
-    bSubmit(bEdits(Object.fromEntries(sides.map(side => [side, border]))));
-  });
-  document.getElementById("border-word").addEventListener("click", () => {
+  function bAuto(wantsLine = false) {
+    // Elegir un tipo o un color con 0 pt quiere decir «quiero una línea»: se usa 0,5 pt.
+    const width = document.getElementById("border-width");
+    if (wantsLine && width.value === "0") width.value = "0.5";
     const sides = bSides();
-    if (!sides.length) { alert("Marque al menos un lado."); return; }
+    if (!bSelected.length) return;
+    if (!sides.length) { document.getElementById("border-note").textContent = "Marque al menos un lado."; return; }
+    clearTimeout(bTimer);
+    bTimer = setTimeout(() => bSubmit(bEdits(Object.fromEntries(sides.map(side => [side, bChosen()])))), 250);
+  }
+  document.getElementById("border-width").addEventListener("change", () => bAuto(false));
+  document.getElementById("border-style").addEventListener("change", () => bAuto(true));
+  document.getElementById("border-color").addEventListener("change", () => bAuto(true));
+
+  document.getElementById("border-word").addEventListener("click", () => {
+    const sides = bSides().length ? bSides() : ["t", "b", "l", "r"];
     bSubmit(bEdits(Object.fromEntries(sides.map(side => [side, "word"]))).filter(edit =>
       bCells.some(cell => cell.d && bPaths[cell.i] === edit.path)));
   });
