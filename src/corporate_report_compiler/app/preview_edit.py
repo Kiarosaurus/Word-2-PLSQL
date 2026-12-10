@@ -198,3 +198,84 @@ def apply_docx_edit(path: Path, origin: dict[str, Any], action: str, payload: di
     else:
         raise PreviewEditError("Acción de diseño desconocida.")
     document.save(str(path))
+
+
+# ------------------------ BORDES (modo «Bordes» de la Vista previa) ------------------------
+# Orden de los hijos según el esquema de Word: tcBorders va después de estos y antes del resto.
+_BEFORE_BORDERS = ("w:cnfStyle", "w:tcW", "w:gridSpan", "w:hMerge", "w:vMerge")
+_SIDE_TAGS = {"t": ("top",), "l": ("left", "start"), "b": ("bottom",), "r": ("right", "end")}
+_SIDE_ORDER = ("top", "left", "start", "bottom", "right", "end", "insideH", "insideV", "tl2br", "tr2bl")
+
+
+def _cell_of(document: Any, origin: dict[str, Any]) -> Any:
+    """La celda (w:tc) del origen, comprobando que sigue siendo la misma (su primer párrafo).
+
+    Una celda de una tabla dentro de otra tiene la fila y la celda de la tabla interna: no coincide
+    con su párrafo y se rechaza en lugar de cambiar otra celda.
+    """
+
+    _table, _row, cell = _place(document, origin)
+    if cell is None:
+        raise PreviewEditError("Seleccione una celda del Word.")
+    first = next((child for child in cell if child.tag == qn("w:p")), None)
+    root = _root(document, str(origin.get("part") or ""))
+    root = root.getroottree().getroot()
+    index = next((i for i, p in enumerate(root.iter(qn("w:p"))) if p is first), None)
+    if "paragraph" in origin and index != origin["paragraph"]:
+        raise PreviewEditError("Esa celda está dentro de otra tabla o cambió desde la última validación: "
+                               "cambie su borde directamente en Word.")
+    return cell
+
+
+def check_cells(path: Path, origins: list[dict[str, Any]]) -> None:
+    """Comprueba en el .docx guardado que todas las celdas siguen donde dice su origen."""
+
+    document = Document(str(path))
+    for origin in origins:
+        _cell_of(document, origin)
+
+
+def _set_border(cell: Any, side: str, border: list[Any] | None) -> None:
+    props = cell.find(qn("w:tcPr"))
+    if props is None:
+        props = OxmlElement("w:tcPr")
+        cell.insert(0, props)
+    borders = props.find(qn("w:tcBorders"))
+    if borders is None:
+        borders = OxmlElement("w:tcBorders")
+        anchor = None
+        for child in props:
+            if child.tag in {qn(tag) for tag in _BEFORE_BORDERS}:
+                anchor = child
+        if anchor is None:
+            props.insert(0, borders)
+        else:
+            anchor.addnext(borders)
+    names = _SIDE_TAGS[side]
+    for old in [child for child in borders if child.tag in {qn(f"w:{name}") for name in names}]:
+        borders.remove(old)
+    node = OxmlElement(f"w:{names[0]}")
+    if border is None:
+        node.set(qn("w:val"), "nil")
+    else:
+        node.set(qn("w:val"), border[2] if len(border) == 3 else "single")
+        node.set(qn("w:sz"), str(round(float(border[0]) * 8)))
+        node.set(qn("w:space"), "0")
+        node.set(qn("w:color"), str(border[1]).upper())
+    position = _SIDE_ORDER.index(names[0])
+    after = next((child for child in borders if child.tag.rsplit("}", 1)[-1] in _SIDE_ORDER
+                  and _SIDE_ORDER.index(child.tag.rsplit("}", 1)[-1]) > position), None)
+    if after is None:
+        borders.append(node)
+    else:
+        after.addprevious(node)
+
+
+def apply_docx_borders(path: Path, edits: list[dict[str, Any]]) -> None:
+    """Escribe en el .docx cerrado los bordes de celdas de tablas fijas: ``{origin, side, border}``."""
+
+    document = Document(str(path))
+    cells = [(_cell_of(document, edit["origin"]), edit) for edit in edits]
+    for cell, edit in cells:
+        _set_border(cell, edit["side"], edit["border"])
+    document.save(str(path))

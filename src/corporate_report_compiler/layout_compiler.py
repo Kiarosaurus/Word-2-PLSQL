@@ -33,7 +33,7 @@ import shutil
 import tempfile
 from typing import Any
 
-from . import __version__
+from . import __version__, border_overrides
 from .diagnostics import Diagnostics
 from .messages import explain_error, explain_oserror
 from .emitter import COMPILER_NAME, canonical_json, oracle_expression, write_text
@@ -61,7 +61,8 @@ PARAMETER_TYPES = {"VARCHAR2", "NUMBER", "DATE"}
 _MISSING = object()
 ALLOWED_KEYS = {"schema", "report_id", "template", "title", "file_name", "package", "parameters", "queries", "constants", "visibility", "show_empty_tables",
                 "reports_model", "reports_code", "disposition", "bottom_anchor", "local_objects",
-                "explicit", "reviewed_triggers", "custom_queries", "disabled_queries", "preview_fields"}
+                "explicit", "reviewed_triggers", "custom_queries", "disabled_queries", "preview_fields",
+                "border_overrides"}
 # Cómo entrega APEX el PDF: attachment = se descarga con su nombre; inline = se abre en el navegador
 # (Chrome guarda entonces «wwv_flow.accept» en vez del nombre, porque la página vino de un submit);
 # viewer = se abre en una pestaña desde RPT_VISOR (ORDS), con su nombre, y se borra al cerrarla.
@@ -309,6 +310,15 @@ def load_layout_project(path: Path, diagnostics: Diagnostics) -> tuple[LayoutPro
                 item.code, item.message, location=item.location, suggestion=item.suggestion, origin=item.origin)
         diagnostics.marker_issues.extend(template_diagnostics.marker_issues)
         diagnostics.group_levels = template_diagnostics.group_levels
+        if template is not None and raw.get("border_overrides") is not None:
+            # Bordes elegidos en la Vista previa (modo «Bordes») para las tablas de datos.
+            entries = border_overrides.parse(raw["border_overrides"], lambda message: diagnostics.warning(
+                "LAYOUT-BORDER-004", message, location=str(path),
+                suggestion="Corríjalo o vuelva a elegir el borde en la Vista previa (modo «Bordes»)."))
+            border_overrides.apply(entries, template.origins, lambda message, origin: diagnostics.warning(
+                "LAYOUT-BORDER-003", message, origin=origin,
+                suggestion="Elija de nuevo el borde en la Vista previa (modo «Bordes»); el ajuste viejo se "
+                           "quita con «Como en el Word» o editando border_overrides en el .report.json."))
     visibility: dict[str, dict[str, Any]] = {}
     raw_visibility = raw.get("visibility") or {}
     if not isinstance(raw_visibility, dict):

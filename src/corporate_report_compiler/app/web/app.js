@@ -179,10 +179,28 @@ const SORTS = {
   state: (a, b) => STATE_ORDER.indexOf(a.state) - STATE_ORDER.indexOf(b.state) || byPage(a, b),
 };
 const STATE_ORDER = ["changed", "new", "valid"];       // primero lo que tiene trabajo pendiente
+// El botón junto al orden lo invierte; dice el orden que hay ahora (normal, invertido).
+const SORT_LABELS = {
+  page: ["Página 1 → 9", "Página 9 → 1"],
+  name: ["A → Z", "Z → A"],
+  recent: ["Más recientes primero", "Más antiguos primero"],
+  state: ["Pendientes primero", "Válidos primero"],
+};
+function sortReversed() {
+  try { return localStorage.getItem("library.sortReverse") === "1"; } catch (error) { return false; }
+}
+
+function renderSortDirection() {
+  const labels = SORT_LABELS[$("sort").value] || SORT_LABELS.page;
+  const reversed = sortReversed();
+  $("sort-dir").textContent = labels[reversed ? 1 : 0];
+  $("sort-dir").title = `Cambiar a: ${labels[reversed ? 0 : 1]}`;
+}
 
 function renderLibrary() {
   const query = plain($("filter").value.trim());
-  const sort = SORTS[$("sort").value] || byPage;
+  const order = SORTS[$("sort").value] || byPage;
+  const sort = sortReversed() ? (a, b) => order(b, a) : order;
   const matches = state.projects.filter((item) => !query || plain(item.id).includes(query));
   const demo = matches.filter((item) => item.demo);
   const list = matches.filter((item) => !item.demo);
@@ -222,13 +240,64 @@ function projectTitle(item) {
 }
 
 function projectItem(item) {
-  return el("button", { class: `project-item${item.demo ? " demo" : ""}`, title: item.id,
-                        onclick: () => run(() => openProject(item.id)) },
+  const open = el("button", { class: `project-item${item.demo ? " demo" : ""}`, title: item.id,
+                              onclick: () => run(() => openProject(item.id)) },
     el("span", { class: `dot ${item.state}` }),
     el("span", { class: "name" }, ...projectTitle(item), item.demo ? el("span", { class: "demo-tag" }, "Demo") : null),
     el("span", { class: "state" }, sentence(item.state_text) + "." + (item.modified ? ` Modificado el ${item.modified}.` : "")
       + (item.has_word ? "" : " Falta el Word.")),
     item.page_mismatch ? el("span", { class: "state mismatch" }, item.page_mismatch) : null);
+  if (item.demo) return open;                       // el ejemplo se vuelve a crear solo: no se borra
+  return el("div", { class: "project-row" }, open,
+    el("button", { class: "row-delete", title: `Borrar ${item.name}`, "aria-label": `Borrar ${item.name}`,
+                   onclick: () => run(() => deleteProject(item.id)) }, "Borrar"));
+}
+
+// Borrar un proyecto: dos confirmaciones (la segunda pide escribir el código del reporte).
+async function deleteProject(id) {
+  const info = await call("delete_info", id);
+  const word = info.word || {};
+  const first = await ask({
+    title: "Borrar el proyecto",
+    body: [
+      el("p", {}, `Se borrará la carpeta «${info.name}» con todo lo que contiene: el Word, el SQL, los archivos ` +
+        `generados y ${plural(info.versions, "versión guardada", "versiones guardadas")} ` +
+        `(${plural(info.files, "archivo", "archivos")}, ${versionSize(info.size)}).`),
+      el("p", { class: "muted" }, info.folder),
+      word.open ? el("p", { class: "dt-warn" }, `${word.name} está abierto en Word: se cerrará` +
+        (word.unsaved ? " sin guardar sus cambios." : ".")) : null,
+      el("p", {}, "La carpeta va a la Papelera de reciclaje de Windows: se puede recuperar de ahí mientras no se vacíe."),
+    ],
+    buttons: [{ label: "Cancelar", value: null }, { label: "Sí, borrar…", value: true, danger: true }],
+  });
+  if (!first) return;
+  const input = el("input", { type: "text", autocomplete: "off", spellcheck: "false", class: "confirm-code" });
+  const second = ask({
+    title: "Confirmar el borrado",
+    body: [el("p", {}, "Para confirmar, escriba el código del reporte: ", el("strong", {}, info.code)), input],
+    buttons: [{ label: "Cancelar", value: null }, { label: "Borrar el proyecto", value: true, danger: true }],
+  });
+  const confirm = $("modal-buttons").lastElementChild;
+  confirm.classList.add("delete-project");
+  confirm.disabled = true;
+  input.addEventListener("input", () => { confirm.disabled = plain(input.value.trim()) !== plain(info.code); });
+  input.addEventListener("keydown", (event) => { if (event.key === "Enter" && !confirm.disabled) confirm.click(); });
+  if (!(await second)) return;
+
+  const inside = state.project && state.project.id === id;
+  if (inside && state.tab === "preview") await previewWindowMode(false);
+  const done = busy("Borrar el proyecto", `Borrando «${info.name}»…`);
+  let result;
+  try {
+    result = await call("delete_project", id, true);
+  } finally { done(); }
+  if (localStorage.getItem("last") === id) localStorage.removeItem("last");
+  if (inside) {
+    state.project = null;                           // ya no existe: volver sin preguntar por el Word ni el SQL
+    state.sql = { path: null, saved: "", stamp: null, outside: false };
+  }
+  await showLibrary();
+  toast(result.recycled ? `«${result.name}» se envió a la Papelera de reciclaje.` : `«${result.name}» se borró.`);
 }
 
 // Por número de página; los que no la tienen, al final; y después por código.
@@ -281,6 +350,7 @@ async function openProject(id) {
 
 function enterProject(details) {
   state.project = details;
+  $("delete-project").hidden = Boolean(details.demo);   // el ejemplo se vuelve a crear solo: no se borra
   state.validation = null;
   state.failure = null;
   state.compiled = null;
@@ -1223,7 +1293,9 @@ function groupEndHelp() {
     ["GROUP_BOTTOM", "En la tabla que sigue, con el cierre de grupo: esa tabla va al pie de la hoja de cada grupo.", "Firmas al pie de cada comprobante."],
   ], "La marca va en la primera fila después del detalle, junto al texto de esa fila (por ejemplo " +
      "«{{GROUP_END_NO_BREAK:Q.CTA}}Subtotal»). Los SUM de esas filas suman solo el grupo que termina. " +
-     "En grupos anidados, cierre del más interno al más externo.");
+     "En grupos anidados, cierre del más interno al más externo. El total general va en una fila sin marca " +
+     "debajo del último cierre y sale una vez, al final; con un solo GROUP_END_BREAK, lo de abajo se repite " +
+     "en cada grupo, así que ahí va entre el detalle y el cierre.");
 }
 
 function headerRowsHelp() {
@@ -1312,6 +1384,15 @@ window.addEventListener("message", event => {
       state.preview.scroll = message.position && Number.isFinite(message.position.scroll)
         ? message.position : (Number.isFinite(message.scroll) ? message.scroll : null);
       await loadPreview(true);
+    });
+  } else if (message?.type === "preview-borders") {
+    run(async () => {
+      setPreviewBusy(true);
+      state.preview.scroll = message.position && Number.isFinite(message.position.scroll)
+        ? message.position : (Number.isFinite(message.scroll) ? message.scroll : null);
+      try {
+        await call("set_borders", message.edits, message.revision);
+      } catch (error) { setPreviewBusy(false); throw error; }
     });
   } else if (message?.type === "preview-layout-edit") {
     run(async () => {
@@ -2701,8 +2782,16 @@ function bind() {
   try { $("sort").value = localStorage.getItem("library.sort") || "page"; } catch (error) { /* sin almacenamiento */ }
   $("sort").addEventListener("change", () => {
     try { localStorage.setItem("library.sort", $("sort").value); } catch (error) { /* sin almacenamiento */ }
+    renderSortDirection();
     renderLibrary();
   });
+  renderSortDirection();
+  $("sort-dir").addEventListener("click", () => {
+    try { localStorage.setItem("library.sortReverse", sortReversed() ? "0" : "1"); } catch (error) { /* sin almacenamiento */ }
+    renderSortDirection();
+    renderLibrary();
+  });
+  $("delete-project").addEventListener("click", () => run(() => deleteProject(state.project.id)));
   $("new-docx").addEventListener("click", () => run(newFromDocx));
   $("new-help").addEventListener("click", () => run(() => showWordHelp()));
   $("back").addEventListener("click", () => run(showLibrary));

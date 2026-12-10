@@ -664,3 +664,28 @@ code.inline { font: 12px var(--mono); background: var(--canvas); padding: 1px 5p
 .dialog .body .dt-formula { margin: 5px 0 8px; }
 .dialog .body .dt-formula summary { color: var(--accent); cursor: pointer; }
 .dialog .body .dt-warn { color: #8a5a00; font-weight: 600; }
+
+/* --------------------------------------------------------------- borrar un proyecto */
+/* Rojo de corrector lleno: el único botón rojo de la ventana, entre Word y Compilar. */
+button.delete-project, .modal button.delete-project {
+  background: var(--error); border-color: var(--error); color: #fff; font-weight: 600;
+}
+button.delete-project:hover, .modal button.delete-project:hover {
+  background: #8e1d17; border-color: #8e1d17; color: #fff;
+}
+button.delete-project:disabled, button.delete-project:disabled:hover {
+  background: var(--error); border-color: var(--error); color: #fff;
+}
+.confirm-code { width: 100%; margin-top: 4px; font: 600 15px/1.3 var(--display); letter-spacing: .02em; }
+/* En la lista: el botón Borrar aparece al pasar por la fila (o al llegar con Tab). */
+.project-row { position: relative; }
+.project-row .project-item { padding-right: 84px; }
+.project-row .row-delete {
+  position: absolute; top: 50%; right: 12px; transform: translateY(-50%);
+  padding: 3px 10px; font-size: 12px; color: var(--error); border-color: var(--rule-strong);
+  opacity: 0; pointer-events: none;
+}
+.project-row:hover .row-delete, .project-row:focus-within .row-delete { opacity: 1; pointer-events: auto; }
+.project-row .row-delete:hover { background: var(--error); border-color: var(--error); color: #fff; }
+.group-title + .project-row .project-item { border-top: 1px solid var(--rule); }
+.sort-dir { padding: 4px 10px; font-size: 12px; color: var(--muted); }

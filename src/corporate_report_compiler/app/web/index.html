@@ -24,7 +24,8 @@
           <option value="name">Nombre</option>
           <option value="recent">Última modificación</option>
           <option value="state">Estado</option>
-        </select></label></div>
+        </select></label>
+      <button id="sort-dir" type="button" class="sort-dir"></button></div>
     <div id="projects" class="scroll"></div>
     <footer class="foot">
       <span id="root" class="muted"></span>
@@ -52,6 +53,7 @@
             <button type="button" data-word-action="replace-word">Reemplazar Word…</button>
           </div>
         </details>
+        <button id="delete-project" class="delete-project" title="Borrar este proyecto (pide confirmación dos veces)">Borrar</button>
         <button id="compile" class="primary">Compilar</button>
       </div>
     </header>

@@ -38,6 +38,7 @@ import json
 import re
 from typing import Any
 
+from .border_overrides import in_data_table
 from .markers import VALUE_PATTERN
 
 
@@ -565,6 +566,12 @@ class _Engine:
                     if isinstance(child, (dict, list)):
                         paths(child, f"{path}/{index}")
         paths(definition.get("layout") or {})
+        # Modo «Bordes»: cada celda dibujada, con sus vecinas en la hoja (la misma línea).
+        self.cell_hits: list[dict[str, Any]] = []
+        self.path_index: dict[str, int] = {}
+        self._table_index: dict[int, int] = {}
+        self._data_paths: dict[str, bool] = {}
+        self._row_tail: dict[tuple[int, int], tuple[float, list[int]]] = {}
         self.visibility_tables = _visibility_tables(definition.get("layout") or {})
         self.table_ids = {id(table): index for index, table in enumerate(self.visibility_tables)}
         self.active_visibility = active_visibility or set()
@@ -1131,7 +1138,55 @@ class _Engine:
                 spec = borders.get(key)
                 if isinstance(spec, list) and len(spec) in (2, 3):
                     self.line(x1, y1, x2, y2, _num(spec[0], 0.5), str(spec[1]), spec[2] if len(spec) == 3 else "single")
+        self._hit_cells(table, cells, places, y, total, mode != CELL)
         return total
+
+    def _hit_cells(self, table: dict[str, Any], cells: list[dict[str, Any]], places: list[tuple[float, float]],
+                   y: float, height: float, stacked: bool) -> None:
+        """Anota las celdas dibujadas para el modo «Bordes»: lugar, bordes y vecinas que comparten línea."""
+
+        ids: list[int] = []
+        table_number = self._table_index.setdefault(id(table), len(self._table_index))
+        for item, (left, width) in zip(cells, places):
+            path = self.node_paths.get(id(item))
+            if not path:
+                continue
+            if path not in self._data_paths:
+                self._data_paths[path] = in_data_table(self.definition.get("layout") or {}, path)
+            borders = item.get("b") if isinstance(item.get("b"), dict) else {}
+            ids.append(len(self.cell_hits))
+            self.cell_hits.append({"p": self.current, "x": round(left, 3), "y": round(y, 3), "w": round(width, 3),
+                                   "h": round(height, 3), "i": self.path_index.setdefault(path, len(self.path_index)),
+                                   "tb": table_number, "c": int(_num(item.get("c"))),
+                                   "d": int(self._data_paths[path]),
+                                   "b": {side: borders[side] for side in "tblr" if borders.get(side)},
+                                   "n": {"t": [], "b": [], "l": [], "r": []}})
+        ordered = sorted(ids, key=lambda index: self.cell_hits[index]["x"])
+        for first, second in zip(ordered, ordered[1:]):
+            a, b = self.cell_hits[first], self.cell_hits[second]
+            if abs(a["x"] + a["w"] - b["x"]) < 0.05:
+                a["n"]["r"].append(second)
+                b["n"]["l"].append(first)
+        if not stacked:
+            return
+        key = (self.current, table_number)
+        tail = self._row_tail.get(key)
+        if tail is not None and abs(tail[0] - y) < 0.05:
+            for upper in tail[1]:
+                a = self.cell_hits[upper]
+                for lower in ids:
+                    b = self.cell_hits[lower]
+                    if min(a["x"] + a["w"], b["x"] + b["w"]) - max(a["x"], b["x"]) > 0.1:
+                        a["n"]["b"].append(lower)
+                        b["n"]["t"].append(upper)
+        if ids:
+            self._row_tail[key] = (y + height, ids)
+
+    def border_cells(self) -> dict[str, Any]:
+        """Lo que necesita el modo «Bordes» de la página: rutas y celdas dibujadas."""
+
+        paths = sorted(self.path_index, key=self.path_index.__getitem__)
+        return {"paths": paths, "cells": self.cell_hits}
 
     def _extent(self, table: dict[str, Any], y: float, height: float) -> None:
         key = (self.current, id(table))
@@ -1633,7 +1688,7 @@ def header_template(table: dict[str, Any]) -> tuple[int, list[dict[str, Any]]]:
 def render(definition: dict[str, Any], mode: str = "normal", *, title: str = "",
            visibility: list[int] | None = None, fields: dict[str, Any] | None = None,
            editor_key: str = "", source_map: dict[str, dict[str, Any]] | None = None,
-           layout_revision: int = 0) -> str:
+           layout_revision: int = 0, border_paths: dict[str, list[str]] | None = None) -> str:
     """HTML completo de la vista previa (sin recursos externos)."""
 
     if mode not in MODES:
@@ -1708,6 +1763,9 @@ def render(definition: dict[str, Any], mode: str = "normal", *, title: str = "",
                                                         for query, columns in engine.field_options.items()
                                                         for column, option in columns.items()}))
             .replace("__INFERRED_TYPES__", json.dumps(inferred))
+            .replace("__BORDER_CELLS__", json.dumps({**engine.border_cells(), "set": border_paths or {}},
+                                                    ensure_ascii=False, separators=(",", ":"))
+                     .replace("<", "\\u003c"))
             .replace("__PROJECT_KEY__", json.dumps(editor_key or title or "Vista previa", ensure_ascii=False)
                      .replace("<", "\\u003c"))
             .replace("__SHEETS__", "".join(sheets)))
@@ -1810,6 +1868,36 @@ _PAGE = """<!doctype html>
   #layout-editor .layout-hint { color: #687684; margin: 5px 0; }
   #layout-close { margin-left: auto; border: 0; background: transparent; color: #5a6877; cursor: pointer; font-size: 18px; }
   #layout-editor hr { border: 0; border-top: 1px solid #e2e6eb; margin: 10px 0; }
+  .borders-toggle span { color: #a65e00; font-weight: 600; margin-left: 3px; }
+  body.borders .sheet { cursor: crosshair; }
+  body.borders .layout-row-control, body.borders .layout-table-control, body.borders .vis-icon { display: none; }
+  .bhit { position: absolute; z-index: 2; pointer-events: none; box-sizing: border-box; }
+  .bhit.hover { outline: 1px dashed #2f6fb2; background: rgba(47, 111, 178, .06); }
+  .bhit.sel { outline: 1.5px solid #2f6fb2; background: rgba(47, 111, 178, .12); }
+  .bhit.set { outline: 1px dotted #c27c0e; }
+  .bside { position: absolute; z-index: 3; pointer-events: none; background: #f08c00; opacity: .85; }
+  #border-editor { position: fixed; z-index: 6; right: 12px; top: 84px; width: 270px; max-height: calc(100vh - 96px);
+                   overflow: auto; padding: 0 12px 12px; border: 1px solid #bdc7d2; border-radius: 9px; background: #fff;
+                   box-shadow: 0 7px 22px rgba(22, 36, 52, .25); font: 12px "Segoe UI", Arial, sans-serif; color: #26323d; }
+  #border-editor[hidden], #border-editor [hidden] { display: none; }
+  #border-editor .be-head { display: flex; align-items: center; margin: 0 -12px 8px; padding: 9px 12px;
+                            border-bottom: 1px solid #e2e6eb; font-weight: 700; }
+  #border-close { margin-left: auto; border: 0; background: transparent; color: #5a6877; cursor: pointer; font-size: 18px; }
+  #border-editor label { display: block; margin: 7px 0; }
+  #border-editor label.check { display: flex; gap: 6px; align-items: flex-start; }
+  #border-editor select { display: block; width: 100%; margin-top: 4px; padding: 5px; border: 1px solid #adb8c4; border-radius: 4px; }
+  #border-editor .be-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 0 8px; }
+  #border-editor .be-sides label { margin: 3px 0; }
+  #border-editor .be-row { display: flex; gap: 6px; flex-wrap: wrap; }
+  #border-editor button:not(#border-close) { margin: 4px 0; padding: 5px 8px; border: 1px solid #adb8c4; border-radius: 4px;
+                                             background: #f7f9fb; color: inherit; cursor: pointer; }
+  #border-editor button.primary { background: #304b74; color: #fff; border-color: #304b74; width: 100%; }
+  #border-editor button:disabled { opacity: .5; cursor: default; }
+  #border-editor .be-colors { display: flex; gap: 4px; align-items: center; margin-top: 4px; }
+  #border-editor .be-colors button { width: 22px; height: 22px; padding: 0 !important; margin: 0 !important; }
+  #border-editor input[type=color] { width: 34px; height: 24px; padding: 0; border: 1px solid #adb8c4; }
+  #border-editor .hint { color: #687684; margin: 6px 0; line-height: 1.35; }
+  #border-current { white-space: pre-line; }
   #field-reset { margin-top: 6px; padding: 6px 8px; border: 1px solid #adb8c4; border-radius: 4px;
                  background: #f7f9fb; color: inherit; cursor: pointer; }
   #field-editor small { display: block; margin-top: 8px; color: #687684; }
@@ -1824,6 +1912,7 @@ _PAGE = """<!doctype html>
   <label title="Los márgenes de la hoja del Word; arriba y abajo, donde empieza y termina el cuerpo entre el encabezado y el pie"><input type="checkbox" id="guides"> Márgenes</label>
   <label title="Recuadra cada tabla física del Word: verde las de datos, naranja las fijas"><input type="checkbox" id="tables"> Resaltar tablas (Word)</label>
   <label title="Muestra las consultas y sus grupos anidados, independientemente de los bordes del Word"><input type="checkbox" id="logical"> Resaltar tablas (lógico)</label>
+  <label class="borders-toggle" title="Elija ancho, tipo y color de las líneas de las tablas. En las tablas de datos se guarda en el proyecto; en las fijas, en el Word"><input type="checkbox" id="borders-mode"> Bordes<span id="borders-count"></span></label>
   <span class="margins">__MARGINS__</span>
   __ERRORS__<span class="note">__NOTE__</span></div>
 <div id="pages">__SHEETS__</div>
@@ -1879,6 +1968,39 @@ _PAGE = """<!doctype html>
     <button id="layout-add-label" type="button">Añadir rótulo al Word</button>
   </details>
 </aside>
+<aside id="border-editor" hidden aria-label="Bordes de las tablas">
+  <div class="be-head">Bordes<button id="border-close" type="button" aria-label="Salir del modo Bordes">×</button></div>
+  <p id="border-help" class="hint">Haga clic en una celda; cerca de un lado elige solo ese lado. Ctrl+clic agrega celdas.</p>
+  <div id="border-body" hidden>
+    <p id="border-where" class="hint"></p>
+    <p id="border-current" class="hint"></p>
+    <div class="be-sides">
+      <label><input type="checkbox" data-side="t"> Arriba</label><label><input type="checkbox" data-side="b"> Abajo</label>
+      <label><input type="checkbox" data-side="l"> Izquierda</label><label><input type="checkbox" data-side="r"> Derecha</label>
+    </div>
+    <div class="be-row"><button id="border-box" type="button">Contorno</button><button id="border-row" type="button">Toda la fila</button>
+      <button id="border-col" type="button">Toda la columna</button></div>
+    <label>Ancho<select id="border-width"><option value="0.25">0,25 pt</option><option value="0.5">0,5 pt</option>
+      <option value="0.75">0,75 pt</option><option value="1">1 pt</option><option value="1.5">1,5 pt</option>
+      <option value="2.25">2,25 pt</option><option value="3">3 pt</option><option value="4.5">4,5 pt</option><option value="6">6 pt</option></select></label>
+    <label>Tipo<select id="border-style"><option value="single">Continuo</option><option value="dotted">Punteado</option>
+      <option value="dashSmallGap">Guiones cortos</option><option value="dashed">Guiones</option><option value="dotDash">Raya y punto</option>
+      <option value="dotDotDash">Raya y dos puntos</option><option value="double">Doble</option><option value="triple">Triple</option></select></label>
+    <label>Color<span class="be-colors"><input type="color" id="border-color" value="#000000">
+      <button type="button" data-color="000000" title="Negro" style="background:#000"></button>
+      <button type="button" data-color="808080" title="Gris" style="background:#808080"></button>
+      <button type="button" data-color="BFBFBF" title="Gris claro" style="background:#bfbfbf"></button>
+      <button type="button" data-color="D9D9D9" title="Gris muy claro" style="background:#d9d9d9"></button>
+      <button type="button" data-color="FFFFFF" title="Blanco" style="background:#fff"></button></span></label>
+    <label class="check"><input type="checkbox" id="border-none"> Transparente (sin línea)</label>
+    <label class="check"><input type="checkbox" id="border-shared" checked> También la celda vecina que comparte la línea</label>
+    <button id="border-apply" class="primary" type="button">Aplicar</button>
+    <div class="be-row"><button id="border-word" type="button" title="Quita el ajuste de los lados marcados en las tablas de datos">Como en el Word</button>
+      <button id="border-copy" type="button">Copiar bordes</button><button id="border-paste" type="button">Pegar bordes</button></div>
+    <p id="border-note" class="hint"></p>
+  </div>
+</aside>
+<script type="application/json" id="border-cells">__BORDER_CELLS__</script>
 <script>
 (function () {
   const pages = document.getElementById("pages");
@@ -2319,6 +2441,207 @@ _PAGE = """<!doctype html>
     });
     if (word) showEditor(word, savedEditor.field);
   }
+  // ------------------------ MODO «BORDES» ------------------------
+  const borderData = JSON.parse(document.getElementById("border-cells").textContent || "{}");
+  const bPaths = borderData.paths || [], bCells = borderData.cells || [], bSet = borderData.set || {};
+  const sheets = [...document.querySelectorAll(".sheet")];
+  const borderEditor = document.getElementById("border-editor");
+  const bModeBox = document.getElementById("borders-mode");
+  const OPPOSITE = {t: "b", b: "t", l: "r", r: "l"};
+  const SIDE_NAMES = {t: "Arriba", b: "Abajo", l: "Izquierda", r: "Derecha"};
+  const STYLE_NAMES = {single: "continuo", dotted: "punteado", dashSmallGap: "guiones cortos", dashed: "guiones",
+                       dotDash: "raya y punto", dotDotDash: "raya y dos puntos", double: "doble", triple: "triple"};
+  const bStore = (() => { try { return window.localStorage; } catch (error) { return null; } })();
+  const bKey = editorKey + ".borders";
+  let bSelected = [], bHover = null;
+  const setCount = Object.keys(bSet).length;
+  if (setCount) document.getElementById("borders-count").textContent = "(" + setCount + ")";
+  function bRead(key) { try { return JSON.parse(bStore?.getItem(key) || "null"); } catch (error) { return null; } }
+  function bWrite(key, value) { try { bStore?.setItem(key, JSON.stringify(value)); } catch (error) { /* sin almacenamiento */ } }
+  function bPoint(event) {
+    const sheet = event.target instanceof Element ? event.target.closest(".sheet") : null;
+    if (!sheet) return null;
+    const rect = sheet.getBoundingClientRect(), mm = rect.width / parseFloat(sheet.style.width);   // px por mm, con zoom
+    return {p: sheets.indexOf(sheet), x: (event.clientX - rect.left) / mm, y: (event.clientY - rect.top) / mm, mm};
+  }
+  function bAt(point) {
+    let best = null;
+    bCells.forEach((cell, index) => {
+      if (cell.p !== point.p || point.x < cell.x || point.x > cell.x + cell.w || point.y < cell.y || point.y > cell.y + cell.h) return;
+      if (best === null || cell.w * cell.h < bCells[best].w * bCells[best].h) best = index;
+    });
+    return best;
+  }
+  function bBox(index, cls) {
+    const cell = bCells[index], node = document.createElement("div");
+    node.className = "bhit " + cls;
+    Object.assign(node.style, {left: cell.x + "mm", top: cell.y + "mm", width: cell.w + "mm", height: cell.h + "mm"});
+    sheets[cell.p]?.append(node);
+  }
+  function bSideBar(index, side) {
+    const cell = bCells[index], node = document.createElement("div"), t = .7;
+    node.className = "bside";
+    const box = {t: [cell.x, cell.y - t / 2, cell.w, t], b: [cell.x, cell.y + cell.h - t / 2, cell.w, t],
+                 l: [cell.x - t / 2, cell.y, t, cell.h], r: [cell.x + cell.w - t / 2, cell.y, t, cell.h]}[side];
+    Object.assign(node.style, {left: box[0] + "mm", top: box[1] + "mm", width: box[2] + "mm", height: box[3] + "mm"});
+    sheets[cell.p]?.append(node);
+  }
+  const bSides = () => [...borderEditor.querySelectorAll("[data-side]")].filter(box => box.checked).map(box => box.dataset.side);
+  function bDraw() {
+    for (const node of document.querySelectorAll(".bhit, .bside")) node.remove();
+    if (!document.body.classList.contains("borders")) return;
+    bCells.forEach((cell, index) => { if (bSet[bPaths[cell.i]]) bBox(index, "set"); });
+    if (bHover !== null && !bSelected.includes(bHover)) bBox(bHover, "hover");
+    const sides = bSides();
+    for (const index of bSelected) { bBox(index, "sel"); for (const side of sides) bSideBar(index, side); }
+  }
+  const bDescribe = spec => !spec ? "sin línea" : `${String(spec[0]).replace(".", ",")} pt ${STYLE_NAMES[spec[2] || "single"] || spec[2]} #${spec[1]}`;
+  function bPanel() {
+    const body = document.getElementById("border-body");
+    body.hidden = bSelected.length === 0;
+    document.getElementById("border-help").hidden = bSelected.length > 0;
+    if (!bSelected.length) { bDraw(); return; }
+    const data = bSelected.filter(index => bCells[index].d).length, fixed = bSelected.length - data;
+    document.getElementById("border-where").textContent =
+      (bSelected.length === 1 ? "1 celda" : bSelected.length + " celdas") + " · " +
+      (fixed && data ? "tablas de datos (se guarda en el proyecto) y fijas (se escribe en el Word)"
+       : fixed ? "tabla fija: el cambio se escribe en el Word" : "tabla de datos: el cambio se guarda en el proyecto, no en el Word");
+    const first = bCells[bSelected[0]], adjusted = bSet[bPaths[first.i]] || [];
+    document.getElementById("border-current").textContent = bSelected.length > 1 ? "" :
+      ["t", "b", "l", "r"].map(side => `${SIDE_NAMES[side]}: ${bDescribe(first.b[side])}${adjusted.includes(side) ? " (ajustado)" : ""}`).join("\\n");
+    document.getElementById("border-word").disabled = data === 0;
+    document.getElementById("border-paste").disabled = !bRead("preview.borderClipboard");
+    document.getElementById("border-note").textContent = fixed
+      ? "Antes de escribir en el Word se guarda una versión del proyecto." : "Antes de guardar se guarda una versión del proyecto.";
+    const spec = first.b[bSides()[0] || "t"];
+    if (spec) {
+      document.getElementById("border-width").value = String(spec[0]);
+      document.getElementById("border-style").value = spec[2] || "single";
+      document.getElementById("border-color").value = "#" + spec[1].toLowerCase();
+    }
+    document.getElementById("border-none").checked = false;
+    bDraw();
+  }
+  function bChooseSides(sides) {
+    for (const box of borderEditor.querySelectorAll("[data-side]")) box.checked = sides.includes(box.dataset.side);
+  }
+  function bMode(on) {
+    document.body.classList.toggle("borders", on);
+    borderEditor.hidden = !on;
+    bModeBox.checked = on;
+    try { bStore?.setItem("preview.bordersMode", on ? "1" : "0"); } catch (error) { /* sin almacenamiento */ }
+    if (on) { closeLayoutEditor(); closeEditor(); }
+    bPanel();
+  }
+  bModeBox.addEventListener("change", () => bMode(bModeBox.checked));
+  document.getElementById("border-close").addEventListener("click", () => bMode(false));
+  pages.addEventListener("mousemove", event => {
+    if (!document.body.classList.contains("borders")) return;
+    const point = bPoint(event), index = point ? bAt(point) : null;
+    if (index !== bHover) { bHover = index; bDraw(); }
+  });
+  pages.addEventListener("click", event => {
+    if (!document.body.classList.contains("borders")) return;
+    event.preventDefault(); event.stopPropagation();
+    const point = bPoint(event), index = point ? bAt(point) : null;
+    if (index === null) return;
+    if (event.ctrlKey || event.shiftKey || event.metaKey) {
+      bSelected = bSelected.includes(index) ? bSelected.filter(item => item !== index) : [...bSelected, index];
+    } else {
+      bSelected = [index];
+      const cell = bCells[index], near = 1.3;
+      const gaps = {t: point.y - cell.y, b: cell.y + cell.h - point.y, l: point.x - cell.x, r: cell.x + cell.w - point.x};
+      const side = Object.keys(gaps).sort((a, b) => gaps[a] - gaps[b])[0];
+      bChooseSides(gaps[side] <= near ? [side] : ["t", "b", "l", "r"]);
+    }
+    bPanel();
+  }, true);
+  for (const box of borderEditor.querySelectorAll("[data-side]")) box.addEventListener("change", bPanel);
+  document.getElementById("border-box").addEventListener("click", () => { bChooseSides(["t", "b", "l", "r"]); bPanel(); });
+  function bExtend(same) {
+    if (!bSelected.length) return;
+    const pick = bCells[bSelected[0]];
+    bSelected = bCells.map((cell, index) => [cell, index]).filter(([cell]) => same(pick, cell)).map(([, index]) => index);
+    bPanel();
+  }
+  document.getElementById("border-row").addEventListener("click", () => bExtend(
+    (a, b) => a.p === b.p && a.tb === b.tb && Math.abs(a.y - b.y) < .05));
+  document.getElementById("border-col").addEventListener("click", () => bExtend(
+    (a, b) => a.p === b.p && a.tb === b.tb && a.c === b.c && Math.abs(a.w - b.w) < .05));
+  for (const swatch of borderEditor.querySelectorAll("[data-color]")) swatch.addEventListener("click", () => {
+    document.getElementById("border-color").value = "#" + swatch.dataset.color.toLowerCase();
+    document.getElementById("border-none").checked = false;
+  });
+  function bEdits(values) {
+    // Primero las vecinas y después las celdas elegidas: si chocan, manda la celda elegida.
+    const edits = new Map(), shared = document.getElementById("border-shared").checked;
+    const put = (index, side, border) => {
+      const path = bPaths[bCells[index].i];
+      edits.set(path + "|" + side, {path, side, border});
+    };
+    if (shared) for (const index of bSelected) for (const [side, border] of Object.entries(values))
+      for (const other of bCells[index].n[side]) put(other, OPPOSITE[side], border);
+    for (const index of bSelected) for (const [side, border] of Object.entries(values)) put(index, side, border);
+    return [...edits.values()];
+  }
+  async function bSubmit(edits) {
+    if (!edits.length) return;
+    bWrite(bKey, {cells: bSelected.map(index => ({path: bPaths[bCells[index].i], p: bCells[index].p, y: bCells[index].y})),
+                  sides: bSides()});
+    const position = capturePreviewPosition();
+    pages.style.opacity = ".6";
+    if (window.parent !== window) {
+      window.parent.postMessage({type: "preview-borders", edits, revision: layoutRevision, position}, "*");
+    } else if (window.pywebview?.api) {
+      const changed = await window.pywebview.api.set_borders(edits, layoutRevision);
+      if (changed.error) { alert(changed.error); pages.style.opacity = "1"; return; }
+      const next = await window.pywebview.api.preview(previewMode, [...activeVisibility]);
+      if (next.error) { alert(next.error); pages.style.opacity = "1"; return; }
+      document.open(); document.write(next.html); document.close();
+      requestAnimationFrame(() => window.restorePreviewPosition?.(position));
+    }
+  }
+  function bChosen() {
+    if (document.getElementById("border-none").checked) return null;
+    return [parseFloat(document.getElementById("border-width").value),
+            document.getElementById("border-color").value.slice(1).toUpperCase(),
+            document.getElementById("border-style").value];
+  }
+  document.getElementById("border-apply").addEventListener("click", () => {
+    const sides = bSides(), border = bChosen();
+    if (!sides.length) { alert("Marque al menos un lado."); return; }
+    bSubmit(bEdits(Object.fromEntries(sides.map(side => [side, border]))));
+  });
+  document.getElementById("border-word").addEventListener("click", () => {
+    const sides = bSides();
+    if (!sides.length) { alert("Marque al menos un lado."); return; }
+    bSubmit(bEdits(Object.fromEntries(sides.map(side => [side, "word"]))).filter(edit =>
+      bCells.some(cell => cell.d && bPaths[cell.i] === edit.path)));
+  });
+  document.getElementById("border-copy").addEventListener("click", () => {
+    if (!bSelected.length) return;
+    const cell = bCells[bSelected[0]];
+    bWrite("preview.borderClipboard", Object.fromEntries(["t", "b", "l", "r"].map(side => [side, cell.b[side] || null])));
+    document.getElementById("border-paste").disabled = false;
+    document.getElementById("border-note").textContent = "Bordes copiados: elija otras celdas y pulse «Pegar bordes».";
+  });
+  document.getElementById("border-paste").addEventListener("click", () => {
+    const copied = bRead("preview.borderClipboard");
+    if (!copied || !bSelected.length) return;
+    const sides = bSides().length ? bSides() : ["t", "b", "l", "r"];
+    bSubmit(bEdits(Object.fromEntries(sides.map(side => [side, copied[side] ?? null]))));
+  });
+  const bSaved = bRead(bKey);
+  if (bSaved?.cells?.length) {
+    bSelected = bSaved.cells.map(saved => {
+      const matches = bCells.map((cell, index) => [cell, index]).filter(([cell]) => bPaths[cell.i] === saved.path);
+      const same = matches.find(([cell]) => cell.p === saved.p && Math.abs(cell.y - saved.y) < .05) || matches[0];
+      return same ? same[1] : null;
+    }).filter(index => index !== null);
+    bChooseSides(bSaved.sides || []);
+  }
+  bMode((() => { try { return bStore?.getItem("preview.bordersMode") === "1"; } catch (error) { return false; } })());
+
   // Las casillas se recuerdan: la vista previa se rehace cada vez que se guarda el Word.
   const store = (() => { try { return window.localStorage; } catch (error) { return null; } })();
   for (const id of ["marks", "guides", "tables", "logical"]) {

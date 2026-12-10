@@ -14,13 +14,13 @@ En la biblioteca del compilador, el botón **?** da acceso al manual, a la guía
 - [Migrar un reporte con capturas de Oracle Reports](docs/PROMPT_IA_PLANTILLA.txt)
 - [Crear un reporte desde una idea](docs/PROMPT_IA_NUEVO_REPORTE.txt)
 
-Para instalar en un equipo sin conexión, consulte [Instale sin Internet](docs/Manual_de_uso.md#11b--instale-sin-internet).
+Para instalar en un equipo sin conexión, consulte [Instalar sin Internet](docs/Manual_de_uso.md#11b--sin-internet).
 
 ## Estructura del repositorio
 
 | Ruta | Contenido |
 |---|---|
-| `src/corporate_report_compiler/` | Compilador, línea de comandos y aplicación de escritorio. |
+| `src/corporate_report_compiler/` | Compilador, línea de comandos y aplicación de escritorio. Qué hace cada archivo y por dónde empezar a depurar: [src/README.md](src/README.md). |
 | `scripts/` | Lanzadores portables y preparación de dependencias para Windows. |
 | `sql/` | Motores reutilizables de Oracle y guía de instalación. |
 | `docs/` | Manual, guía para IA, prompts y capturas. |

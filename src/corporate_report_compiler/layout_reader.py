@@ -1549,13 +1549,37 @@ class _Reader:
                         )
                 report_close = any(i > end_markers[-1][0] for i in footer_indexes)
             if end_markers:
-                first, _, group_keys = end_markers[0]
+                first, first_kind, group_keys = end_markers[0]
                 if len(end_markers) == 1:
-                    group_footer = [rows[i] for i in footer_indexes if i >= first]
-                    footer = [rows[i] for i in footer_indexes if i < first]
+                    # GROUP_END_NO_BREAK: como con varios cierres, la primera fila con contenido debajo
+                    # del cierre y las que siguen son el total del reporte (una vez, al final). Las filas
+                    # vacías justo debajo del cierre son la separación entre grupos: van con cada cierre.
+                    # GROUP_END_BREAK: el cierre y todas las filas de abajo se imprimen en cada grupo.
+                    report_rows: set[int] = set()
+                    if first_kind.upper() == "GROUP_END_NO_BREAK":
+                        below = [i for i in footer_indexes if i > first]
+                        while below and self._empty_row(rows_xml[below[0]]):
+                            below.pop(0)
+                        report_rows = set(below)
+                    report_close = bool(report_rows)
+                    group_footer = [rows[i] for i in footer_indexes if i >= first and i not in report_rows]
+                    footer = [rows[i] for i in footer_indexes if i < first or i in report_rows]
                 else:
                     marked_rows = {i for i, _, _keys in end_markers}
                     footer = [rows[i] for i in footer_indexes if i not in marked_rows]
+                # Una fila de totales entre el detalle y el cierre no es el subtotal de cada grupo: se
+                # imprime una sola vez, al final de la tabla. Con un solo GROUP_END_BREAK no hay otro
+                # lugar para el total del reporte (lo de abajo se repite con cada grupo): no se avisa.
+                if len(end_markers) > 1 or first_kind.upper() == "GROUP_END_NO_BREAK":
+                    for i in footer_indexes:
+                        if i < first and sums_in([rows[i]]):
+                            self.diagnostics.warning(
+                                "LAYOUT-TABLE-010",
+                                "Esta fila de totales está entre el detalle y el cierre del grupo: se imprime una sola "
+                                "vez, al final de la tabla, con el total del reporte; no en cada grupo.",
+                                location=location, origin=self.locator.locate(rows_xml[i]),
+                                suggestion="Si es el total del reporte, muévala debajo de la fila {{GROUP_END_…}}; "
+                                           "si es el subtotal de cada grupo, escriba en ella el marcador de cierre.")
             data = {"k": "D", "q": query, **block, "hd": header, "bd": body, "ft": footer,
                     "sm": sorted(sums_in(header + footer + group_footer)),
                     **({"_rc": True} if report_close else {})}
@@ -1746,6 +1770,14 @@ class _Reader:
             if parsed:
                 names.append(parsed.group(1).strip().upper())
         return names
+
+    @staticmethod
+    def _empty_row(row_xml: Any) -> bool:
+        """Fila sin texto ni imágenes (una separación): bordes y sombreado no cuentan como contenido."""
+
+        return (not "".join(t.text or "" for t in row_xml.iter(qn("w:t"))).strip()
+                and next(row_xml.iter(qn("w:drawing")), None) is None
+                and next(row_xml.iter(qn("w:pict")), None) is None)
 
     def _repeats_on_each_page(self, row_xml: Any) -> bool:
         """Fila de grupo cuyos campos Reports imprime en cada página del grupo («allPage»)."""
@@ -2356,7 +2388,16 @@ class _Reader:
             location = f"{label}, después de la tabla de datos {block['q']}"
             if end < len(blocks) and "_ge" in blocks[end]:
                 used_ends.add(end)
-                if not closes or block.get("_rc"):
+                if closes and block.get("_rc"):
+                    self.diagnostics.error(
+                        "LAYOUT-TABLE-008",
+                        "El {{GROUP_END_…:...}} fuera de la tabla sobra: la tabla de datos anterior termina con el "
+                        "total del reporte (una fila con contenido debajo del cierre), así que lo que sigue a la tabla "
+                        "ya se imprime una sola vez.", location=location, origin=self._origin_of(blocks[end]),
+                        suggestion="Borre ese párrafo. Si lo de después de la tabla debe repetirse con cada grupo, "
+                                   "suba la fila del total del reporte encima de la fila {{GROUP_END_…}}.")
+                    continue
+                if not closes:
                     self.diagnostics.error(
                         "LAYOUT-TABLE-008",
                         "El {{GROUP_END_…:...}} fuera de la tabla no cierra nada: la tabla de datos anterior no tiene "

@@ -85,12 +85,12 @@ Tablas de datos (una por cada bloque repetitivo del diseño). Filas, de arriba h
    - Títulos de columna por grupo: si los títulos deben salir debajo de cada fila de grupo (y no una sola vez arriba de la tabla), colócalos DESPUÉS de la fila {{GROUP:...}} y antes de la fila {{COLUMN:...}}, sin marca. Esas filas sin marca se imprimen al abrir cada grupo y se repiten arriba de cada hoja donde ese grupo continúa.
    - Varias filas entre la apertura y el detalle: cada fila decide por sí misma. Sin marca o con {{GROUP_REPEAT:NOMBRE}} al inicio, se repite al continuar el grupo en otra hoja; con {{GROUP:NOMBRE}} al inicio (el mismo NOMBRE de la apertura), sale solo al abrir el grupo. Puedes mezclarlas en el orden que pida el diseño, pero no combines verticalmente una celda entre filas de distinto comportamiento.
 3. UNA fila con {{COLUMN:NOMBRE}}: cada celda tiene {{COLUMN:NOMBRE}} o queda vacía.
-4. Total general de la tabla (opcional): fila sin marca con {{SUM:NOMBRE}}, {{AVG:NOMBRE}} o {{COUNT:NOMBRE}} en las columnas que se totalizan. Va entre el detalle y los cierres de grupo, aunque se imprime al final de la tabla: lo que va debajo de un cierre de grupo se repite en cada grupo. Si se pide el total arriba, ponlo en esa fila.
-5. Cierres de grupo (opcional), con los subtotales del grupo:
-   - Un nivel, todo seguido: {{GROUP_END_NO_BREAK:NOMBRE}} al inicio de la fila de subtotales.
+4. Cierres de grupo (opcional), con los subtotales del grupo:
+   - Un nivel, todo seguido: {{GROUP_END_NO_BREAK:NOMBRE}} al inicio de la fila de subtotales. Una fila VACÍA justo debajo del cierre es la separación entre grupos y sale en cada cierre.
    - Un nivel, cada grupo en una hoja nueva (comprobantes, una hoja por cliente): {{GROUP_END_BREAK:NOMBRE}}. Esa fila y TODAS las de abajo se imprimen en cada cierre.
-   - Varios niveles: una fila de cierre por nivel, del grupo interno al externo. Elige GROUP_END_BREAK o GROUP_END_NO_BREAK en cada fila y usa el campo de su apertura. Una fila sin marcador debajo del último cierre es el total general.
-- Lo que sigue a una tabla con cierres de grupo (párrafos y tablas de maquetación) también se imprime en CADA cierre, con los datos del grupo. Si algo posterior debe salir una sola vez, escribe antes un párrafo propio con el MISMO marcador de cierre de la tabla, por ejemplo {{GROUP_END_BREAK:NRO_MOV}}.
+   - Varios niveles: una fila de cierre por nivel, del grupo interno al externo. Elige GROUP_END_BREAK o GROUP_END_NO_BREAK en cada fila y usa el campo de su apertura.
+5. Total general de la tabla (opcional): fila sin marca con {{SUM:NOMBRE}}, {{AVG:NOMBRE}} o {{COUNT:NOMBRE}} en las columnas que se totalizan. Va al final de la tabla, debajo del detalle y de los cierres de grupo (y de la fila vacía de separación, si la hay), y se imprime una sola vez. Única excepción: con un solo cierre {{GROUP_END_BREAK:NOMBRE}}, lo de abajo se repite en cada grupo, así que ahí el total general va entre el detalle y el cierre (igual se imprime al final). Si se pide el total arriba de las filas, pon esos marcadores en una fila de títulos.
+- Lo que sigue a una tabla con cierres de grupo (párrafos y tablas de maquetación) también se imprime en CADA cierre, con los datos del grupo, salvo que la tabla termine con el total general debajo de los cierres: entonces lo que sigue ya sale una sola vez y NO lleva párrafo de cierre. Si algo posterior debe salir una sola vez y la tabla no termina con el total general, escribe antes un párrafo propio con el MISMO marcador de cierre de la tabla, por ejemplo {{GROUP_END_BREAK:NRO_MOV}}.
 - Un bloque {{KEEP}}/{{KEEP_END}} dentro de una tabla de datos (por ejemplo las firmas del cierre de un grupo) se escribe al inicio de filas de la misma sección (títulos, cierre o pie), nunca en la fila que se repite.
 - Si el diseño apila varios bloques repetitivos con las mismas columnas, pueden ir en UNA tabla: cada bloque con su título, su fila {{COLUMN:NOMBRE}} y sus totales, uno debajo del otro.
 - Nada de tablas de datos dentro del encabezado o pie de Word.
@@ -185,7 +185,7 @@ Además de las capturas, puedo indicarte cómo debe comportarse el reporte. Mis 
 - "Subtotal por X", "total por grupo, todo seguido" -> Fila {{GROUP_END_NO_BREAK:X}} con {{SUM:...}}
 - "Una hoja por X", "cada comprobante/cliente en hoja nueva" -> Fila {{GROUP_END_BREAK:X}} con sus subtotales
 - "Subtotales por mes y por año", grupos dentro de grupos -> {{GROUP_END_NO_BREAK:MES}}, {{GROUP_END_NO_BREAK:ANIO}} (de adentro hacia afuera)
-- "Total general", "total al final" -> Fila sin marca con {{SUM:...}} entre el detalle y los cierres
+- "Total general", "total al final" -> Fila sin marca con {{SUM:...}} al final de la tabla, debajo de los cierres (con un solo {{GROUP_END_BREAK:X}}: entre el detalle y el cierre)
 - "Promedio de X", "cantidad de registros" -> {{AVG:X}}, {{COUNT:X}} en filas de totales o de cierre
 - "No mostrar filas con importe 0", "solo filas con saldo" -> {{SHOW_IF_NONZERO:IMPORTE}} (o varias columnas separadas por comas) en el detalle
 - "No mostrar grupos sin movimientos/en cero" -> {{SHOW_IF_NONZERO:...}} o {{HIDE_EMPTY}} en la fila {{GROUP:...}}
@@ -216,7 +216,7 @@ Además de las capturas, puedo indicarte cómo debe comportarse el reporte. Mis 
 - Para generarlo, ejecuta el SCRIPT DE REFERENCIA de la sección 5: conserva las funciones de ayuda tal cual y reemplaza COMPLETA la función diseno() con el reporte de MIS capturas. python-docx crea por defecto páginas tamaño Carta (no A4) e incluye una parte customXml que el compilador rechaza; las funciones preparar_documento() y guardar() lo corrigen.
 - Si no puedes ejecutar código ni adjuntar archivos, entonces (y solo entonces) responde únicamente con el script completo, con diseno() rellenado, para que yo lo ejecute con: pip install python-docx && python plantilla.py
 - Nombra el archivo (variable SALIDA) con el código del reporte que se ve en la captura. El archivo de la demo se llama `cuenta_academica.docx`.
-- Antes de entregarlo, revisa en silencio que cumpla la sección 1, que cada indicación mía de la sección 3 tenga su marcador y que TODOS los marcadores con nombre tengan un nombre detectado o propuesto y el color de fuente correspondiente a su confianza, también en encabezado y pie. No me muestres esa revisión.
+- Antes de entregarlo, revisa en silencio que cumpla la sección 1, que cada indicación mía de la sección 3 tenga su marcador y que TODOS los marcadores con nombre tengan un nombre detectado o propuesto y el color de fuente correspondiente a su confianza, también en encabezado y pie, y que TODAS las celdas de todas las tablas (también en encabezado y pie) estén centradas verticalmente, salvo que yo haya pedido otra cosa. No me muestres esa revisión.
 
 ---------------------------------------------------------------------
 5. SCRIPT DE REFERENCIA (probado contra el compilador; reemplace solo diseno())
@@ -530,11 +530,13 @@ def columnas_word_fin(doc):
 def tabla_datos(doc, titulo, columnas_titulo, encabezados, marcadores, anchos, alineaciones, totales=None,
                 grupos=(), cierres=(), marca_titulos=None, marca_detalle=None):
     """Tabla de datos. Filas, en este orden: banda de título, títulos de columna, filas de grupo,
-    fila que se repite, total general y cierres de grupo. Devuelve la tabla para retocarla.
+    fila que se repite, cierres de grupo y total general. Devuelve la tabla para retocarla.
 
     marcadores: marcador("COLUMN", nombre, confianza) por columna ("" = celda vacía).
     totales: {índice_de_columna: marcador("SUM" | "AVG" | "COUNT", ...)}: total general, una sola vez.
-      Va antes de los cierres a propósito: lo que está debajo de un cierre se repite en cada grupo.
+      Va debajo de los cierres; con un solo GROUP_END_BREAK va antes del cierre, porque lo que está
+      debajo de ese cierre se repite en cada grupo. Con el total debajo de los cierres, lo que sigue a
+      la tabla sale una sola vez: no escribas después un párrafo de cierre.
     grupos: filas de grupo, de afuera hacia adentro. Cada una es una lista con el contenido de cada
       columna ("" = vacía); la primera celda empieza con marcador("GROUP", nombre, confianza)
       (o GROUP_REPEAT) y puede llevar mostrar_si() o marca("HIDE_EMPTY").
@@ -570,16 +572,24 @@ def tabla_datos(doc, titulo, columnas_titulo, encabezados, marcadores, anchos, a
             borde(detalle.cells[i], abajo=(0.25, CLARO))
             celda_texto(detalle.cells[i], contenido, alineaciones[i])
     n += 1
-    if totales:
+    un_salto = len(cierres) == 1 and "GROUP_END_BREAK" in "".join(texto for texto, _ in cierres[0][0])
+
+    def fila_totales(fila):
         for i, total in totales.items():
-            relleno(t.rows[n].cells[i], GRIS)
-            caja(t.rows[n].cells[i])
-            celda_texto(t.rows[n].cells[i], total, "R")
+            relleno(fila.cells[i], GRIS)
+            caja(fila.cells[i])
+            celda_texto(fila.cells[i], total, "R")
+
+    if totales and un_salto:
+        fila_totales(t.rows[n])
         n += 1
     for fila in cierres:
         for i, contenido in enumerate(fila):
             if contenido:
                 celda_texto(t.rows[n].cells[i], contenido, alineaciones[i] if i else "L")
+        n += 1
+    if totales and not un_salto:
+        fila_totales(t.rows[n])
         n += 1
     espacio(doc)
     return t
@@ -683,7 +693,7 @@ def diseno():
                 cierres=[[marcador("GROUP_END_NO_BREAK", "CUENTA", "media") + [("Subtotal", {})], "", "",
                           marcador("SUM", "IMPORTE", "alta")]],
                 marca_detalle=mostrar_si(["IMPORTE"], "alta"))
-    parrafo_marca(doc, marcador("GROUP_END_NO_BREAK", "CUENTA", "media"))   # lo de abajo sale una sola vez
+    # La tabla termina con el total general (debajo del cierre): lo que sigue sale una sola vez.
 
     # Observación solo si tiene valor y firmas al pie de la última hoja.
     parrafo_texto(doc, marcador("LABEL_IF", "OBSERVACION", "baja", "Observación: ")

@@ -703,6 +703,45 @@ class WordLink:
             raise WordError(f"Word no pudo aplicar el cambio: {exc}") from exc
         return {"saved": True}
 
+    def edit_borders(self, path: Path, edits: list[dict[str, Any]]) -> dict[str, Any]:
+        """Escribe en el Word abierto los bordes elegidos en la Vista previa (tablas fijas) y lo guarda."""
+
+        return self._call(self._edit_borders, Path(path), edits)
+
+    def _edit_borders(self, path: Path, edits: list[dict[str, Any]]) -> dict[str, Any]:
+        document = self._open_document(path)
+        if document is None:
+            raise WordError("El Word se cerró; vuelva a intentar el cambio.")
+        if document.ReadOnly:
+            raise WordError("El Word está abierto en modo de solo lectura.")
+        # wdBorderTop/Left/Bottom/Right y wdLineStyle…; el ancho va en octavos de punto (wdLineWidth…).
+        sides = {"t": -1, "l": -2, "b": -3, "r": -4}
+        styles = {"single": 1, "dotted": 2, "dashSmallGap": 3, "dashed": 4, "dotDash": 5, "dotDotDash": 6,
+                  "double": 7, "triple": 8}
+        try:
+            for edit in edits:
+                origin = edit["origin"]
+                stories = self._stories(document, str(origin.get("part") or "body"))
+                table = next((story.Tables(int(origin["table"])) for story in stories
+                              if int(story.Tables.Count) >= int(origin["table"])), None)
+                if table is None:
+                    raise WordError("La tabla cambió desde la última validación; guarde y valide el Word.")
+                line = table.Cell(int(origin["row"]), int(origin["cell"])).Borders(sides[edit["side"]])
+                border = edit["border"]
+                if border is None:
+                    line.LineStyle = 0
+                else:
+                    color = str(border[1])
+                    line.LineStyle = styles.get(border[2] if len(border) == 3 else "single", 1)
+                    line.LineWidth = round(float(border[0]) * 8)
+                    line.Color = int(color[0:2], 16) + int(color[2:4], 16) * 256 + int(color[4:6], 16) * 65536
+            document.Save()
+        except WordError:
+            raise
+        except Exception as exc:
+            raise WordError(f"Word no pudo cambiar el borde: {exc}") from exc
+        return {"saved": True}
+
     def _cursor(self, path: Path) -> tuple[Any, Any]:
         document = self._document(path)
         app = document.Application

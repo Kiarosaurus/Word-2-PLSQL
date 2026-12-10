@@ -393,7 +393,8 @@ _add(Example(
     kind="GROUP_END_NO_BREAK", title="GROUP_END_NO_BREAK · cierre sin salto de hoja",
     description="Marca la fila de cierre del grupo: se imprime al terminar cada grupo, con sus subtotales, y el "
                 "grupo siguiente continúa a continuación, en la misma hoja.",
-    use="Para listados con subtotales por grupo que se leen de corrido, como las cuotas por año.",
+    use="Para listados con subtotales por grupo que se leen de corrido, como las cuotas por año. El total "
+        "general del listado va en una fila sin marca debajo del cierre: sale una vez, al final.",
     mistake="Esperar que cada grupo empiece en una hoja nueva: para eso es GROUP_END_BREAK.",
     doc=Doc([_cuotas(group="{{GROUP:CUOTAS.ANIO}}", close="{{GROUP_END_NO_BREAK:CUOTAS.ANIO}}")]),
     focus=frozenset({"GROUP_END_NO_BREAK"}),

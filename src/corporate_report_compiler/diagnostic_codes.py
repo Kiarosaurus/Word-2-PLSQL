@@ -45,7 +45,7 @@ _SEC_SPECIAL = "Guía para IA › Casos especiales"
 _SEC_PROJECT = "Guía para IA › Archivos del proyecto"
 _SEC_REPORTS = "Guía para IA › Migración desde Oracle Reports"
 _SEC_SQL = "Guía para IA › SQL que acompaña al Word"
-_SEC_FILES = "Manual de uso › 03 · Cargue el Word y abra el proyecto"
+_SEC_FILES = "Manual de uso › 03 · Carga el Word y abre el proyecto"
 
 # Del prefijo más largo al más corto: LAYOUT-TOKEN antes que LAYOUT.
 FAMILIES: tuple[Family, ...] = (
@@ -120,6 +120,10 @@ _ENTRIES: tuple[tuple[str, str, str | None, str | None], ...] = (
     # ---------------------------------------------------------------- layout: bordes, links, imágenes
     ("LAYOUT-BORDER-001", "Estilo de borde no admitido; se imprime continuo.", None, None),
     ("LAYOUT-BORDER-002", "Color de borde inválido; se imprime negro.", None, None),
+    ("LAYOUT-BORDER-003", "Un borde ajustado en la Vista previa ya no encuentra su celda del Word: no se aplica.",
+     "Elija de nuevo el borde en la Vista previa, modo «Bordes».", None),
+    ("LAYOUT-BORDER-004", "Ajuste de bordes inválido en el .report.json: no se aplica.",
+     "Vuelva a elegir el borde en la Vista previa, modo «Bordes».", None),
     ("LAYOUT-DBLINK-001", "Una tabla se usa sin DB link mientras el resto del reporte usa uno.",
      "Asígnele el DB link en la pestaña Proyecto › Tablas y funciones, o agréguela a los objetos locales "
      "si es local a propósito.", None),
@@ -234,6 +238,9 @@ _ENTRIES: tuple[tuple[str, str, str | None, str | None], ...] = (
     ("LAYOUT-TABLE-007", "Cierres de grupo anidados mal combinados.", None, None),
     ("LAYOUT-TABLE-008", "Tabla de cierre GROUP_BOTTOM mal formada.", None, None),
     ("LAYOUT-TABLE-009", "Un marcador usa una consulta sin detalle en esta tabla.", None, None),
+    ("LAYOUT-TABLE-010", "Fila de totales entre el detalle y el cierre del grupo: se imprime una vez, al final.",
+     "Si es el total del reporte, muévala debajo de la fila {{GROUP_END_…}}; si es el subtotal de cada grupo, "
+     "escriba en ella el marcador de cierre.", None),
     # ---------------------------------------------------------------- layout: marcadores
     ("LAYOUT-TOKEN-001", "Llaves de marcador sin cerrar.",
      "Escriba dos llaves a cada lado, sin espacios entre ellas: {{COLUMN:CONSULTA.COLUMNA}}.", None),

@@ -23,6 +23,7 @@ import threading
 import time
 from typing import Any, Callable
 
+from .. import border_overrides
 from ..apex_guide import process_code
 from ..compiler import CompilationResult, compile_project, validate_project
 from ..diagnostics import Diagnostics
@@ -414,6 +415,7 @@ class Workbench:
         paths = {file: name for name, file in raw.get("queries", {}).items()}
         return {
             "id": project.id, "name": project.name, "folder": str(project.folder), **project.naming(),
+            "demo": project.id == DEMO_ID,
             "items_page": page_part(current_page(project.report)),
             "docx": str(project.docx) if project.docx else None,
             "docx_name": project.docx.name if project.docx else None,
@@ -513,10 +515,12 @@ class Workbench:
                tuple(sorted(visibility or [])))
         page = self._preview_cache.get(key)
         if page is None:
+            entries = border_overrides.parse(raw.get("border_overrides"))
             page = render_preview(self._definition, mode, title=f"Vista previa · {project.name}",
                                   visibility=visibility, fields=raw.get("preview_fields", {}),
                                   editor_key=project.id, source_map=self._source_map,
-                                  layout_revision=self._preview_revision)
+                                  layout_revision=self._preview_revision,
+                                  border_paths=border_overrides.overridden_paths(entries, self._source_map))
             self._preview_cache.put(key, page)
         return {"project": project.id, "mode": mode, "at": self._definition_at, "stale": self._definition_stale,
                 "html": page}
@@ -646,6 +650,78 @@ class Workbench:
         except PreviewEditError as exc:
             raise ServiceError(str(exc)) from exc
         return {"action": action, "path": path, "word_open": state["open"]}
+
+    def set_borders(self, edits: list[dict[str, Any]], revision: int) -> dict[str, Any]:
+        """Bordes elegidos en el modo «Bordes» de la Vista previa.
+
+        ``edits``: ``[{"path": ruta de la celda en el layout, "side": "t|b|l|r", "border": [ancho, color, estilo]
+        | None (sin línea) | "word" (quitar el ajuste)}]``. En las tablas de datos se guardan en el
+        ``.report.json`` (``border_overrides``); en las fijas se escriben en el Word. Antes, una versión.
+        """
+
+        from .preview_edit import PreviewEditError, apply_docx_borders, check_cells
+
+        project = self._require()
+        docx = self._docx()
+        if type(revision) is not int or revision != self._preview_revision or self._definition is None:
+            raise ServiceError("La Vista previa cambió: espere su actualización y vuelva a elegir las celdas.")
+        if docx.stat().st_mtime_ns != self._source_docx_mtime_ns:
+            raise ServiceError("El Word cambió desde la última validación; guárdelo y espere la nueva Vista previa.")
+        if not isinstance(edits, list) or not edits or len(edits) > 4000:
+            raise ServiceError("No hay bordes que cambiar.")
+        layout = self._definition.get("layout", {})
+        data: list[tuple[dict[str, Any], str, Any]] = []
+        fixed: dict[tuple[str, str], dict[str, Any]] = {}
+        for edit in edits:
+            path = edit.get("path") if isinstance(edit, dict) else None
+            side = edit.get("side") if isinstance(edit, dict) else None
+            origin = self._source_map.get(path) if isinstance(path, str) else None
+            if origin is None or not origin.get("cell") or side not in border_overrides.SIDES \
+                    or path.rsplit("/", 2)[-2:-1] != ["cs"]:
+                raise ServiceError("Una de las celdas ya no está en el diseño validado; vuelva a elegirla.")
+            border = edit.get("border")
+            if border != "word" and border is not None:
+                try:
+                    border = border_overrides.normalize_border(border)
+                except ValueError as exc:
+                    raise ServiceError(f"Borde inválido: {exc}.") from None
+            if border_overrides.in_data_table(layout, path):
+                data.append((origin, side, border))
+            elif border != "word":
+                fixed[(json.dumps(border_overrides.cell_key(origin), sort_keys=True), side)] = {
+                    "origin": dict(origin), "side": side, "border": border}
+        if fixed:
+            try:
+                check_cells(docx, [item["origin"] for item in fixed.values()])
+            except PreviewEditError as exc:
+                raise ServiceError(str(exc)) from exc
+            state = self.word_state()
+            if state["open"] is None:
+                raise ServiceError("No se pudo comprobar el estado del Word; ciérrelo o vuelva a intentar.")
+        if not data and not fixed:
+            return {"data": 0, "word": 0}
+        save_version(project.folder, "antes de cambiar bordes desde Vista previa")
+        if data:
+            raw = json.loads(project.report.read_text(encoding="utf-8-sig"))
+            entries = border_overrides.parse(raw.get("border_overrides"))
+            for origin, side, border in data:
+                border_overrides.merge(entries, origin, side, border)
+            if entries:
+                raw["border_overrides"] = entries
+            else:
+                raw.pop("border_overrides", None)
+            project.report.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
+                                      newline="\n")
+        if fixed:
+            try:
+                if state["open"]:
+                    self._in_word(lambda: self._word().edit_borders(docx, list(fixed.values())))
+                else:
+                    apply_docx_borders(docx, list(fixed.values()))
+            except PreviewEditError as exc:
+                raise ServiceError(str(exc)) from exc
+        self.clear_preview_cache()
+        return {"data": len(data), "word": len(fixed)}
 
     def _layout_node(self, path: str) -> dict[str, Any]:
         node: Any = self._definition.get("layout", {}) if self._definition else {}
@@ -1065,6 +1141,64 @@ class Workbench:
         details = self.open(folder.relative_to(self.root).as_posix())
         return {"renamed": True, "reopen": reopen, "details": details}
 
+    # ------------------------------------------------------------ borrar un proyecto
+    def _deletable(self, project_id: str) -> ProjectRef:
+        """El proyecto que se puede borrar: su propia carpeta, dentro de proyectos/ y sin otros dentro."""
+
+        project = self._project(project_id)
+        if project.id == DEMO_ID:
+            raise ServiceError("El ejemplo de referencia no se borra: la ventana lo vuelve a crear al abrirse.")
+        folder = project.folder.resolve()
+        if folder == self.root or not folder.is_relative_to(self.root):
+            raise ServiceError(f"«{project.id}» no está en su propia carpeta dentro de {self.root}: "
+                               "bórrelo a mano desde el Explorador.")
+        nested = [other.id for other in find_projects(self.root)
+                  if other.id != project.id and other.folder.resolve().is_relative_to(folder)]
+        if nested:
+            raise ServiceError(f"La carpeta de «{project.id}» contiene otros proyectos ({', '.join(nested)}): "
+                               "muévalos antes de borrarla.")
+        return project
+
+    def delete_info(self, project_id: str) -> dict[str, Any]:
+        """Lo que se perdería al borrar el proyecto, para mostrarlo antes de confirmar."""
+
+        project = self._deletable(project_id)
+        files = size = 0
+        for path in project.folder.rglob("*"):
+            if path.is_file():
+                files += 1
+                size += path.stat().st_size
+        word = self._docx_state(project.docx, timeout=4)
+        return {"id": project.id, "name": project.name, "code": project.code, "folder": str(project.folder),
+                "files": files, "size": size, "versions": len(list_versions(project.folder)),
+                "word": word}
+
+    def delete_project(self, project_id: str, *, close_word: bool = False,
+                       trash: Callable[[Path], bool] | None = None) -> dict[str, Any]:
+        """Borra la carpeta del proyecto (Word, SQL, generados y versiones).
+
+        Va a la Papelera de reciclaje de Windows si se puede; ``recycled`` dice si fue así. Si el Word del
+        proyecto está abierto, con ``close_word`` se cierra antes sin guardar (se va a borrar).
+        """
+
+        project = self._deletable(project_id)
+        if close_word and project.docx is not None and project.docx.exists():
+            state = self._docx_state(project.docx, timeout=4)
+            if state.get("open"):
+                self._in_word(lambda: self._word().close(project.docx, save=False))
+        try:
+            recycled = (trash or send_to_recycle_bin)(project.folder)
+        except OSError as exc:
+            raise ServiceError(f"No se pudo borrar «{project.name}»: {exc}. Cierre lo que tenga abierto de esa "
+                               "carpeta (Word, el Explorador, SQL Developer) y vuelva a intentarlo.") from exc
+        if self.current is not None and self.current.id == project.id:
+            self.current = None
+            self.clear_preview_cache()
+        if project.folder.exists():
+            raise ServiceError(f"No se pudo borrar toda la carpeta «{project.name}»: algún archivo sigue abierto. "
+                               "Ciérrelo y vuelva a intentarlo.")
+        return {"deleted": project.id, "name": project.name, "recycled": recycled}
+
     # ------------------------------------------------------------ administrar (Page Items, orígenes y objetos locales)
     def page_items(self) -> dict[str, Any]:
         from ..workspace import page_items
@@ -1366,18 +1500,20 @@ class Workbench:
         Si no se puede saber (sin pywin32, Word sin responder), ``open`` y ``unsaved`` son None.
         """
 
+        return self._docx_state(self._require().docx, timeout)
+
+    def _docx_state(self, docx: Path | None, timeout: float = 4) -> dict[str, Any]:
         from .word_link import WordError
 
-        project = self._require()
-        if project.docx is None or not project.docx.exists():
+        if docx is None or not docx.exists():
             return {"open": False, "unsaved": False, "name": None}
         try:
-            state = self._word().state(project.docx, timeout=timeout)
+            state = self._word().state(docx, timeout=timeout)
         except WordError:
             state = {"open": None, "unsaved": None}
         except Exception:                           # COM caído: no impide cerrar ni compilar
             state = {"open": None, "unsaved": None}
-        return dict(state, name=project.docx.name)
+        return dict(state, name=docx.name)
 
     def _target_docx(self, docx: str) -> Path:
         """El Word que reemplazaría una carga de ``docx`` (el del proyecto con ese código)."""
@@ -1797,6 +1933,22 @@ _GROUP_MARKS = re.compile(
     r"\{\{\s*(GROUP(?:_REPEAT)?|GROUP_END_(?:NO_)?BREAK)\s*:\s*([^{}|]+?)\s*\}\}",
     re.IGNORECASE)
 _BRACES = re.compile(r"\{\{.*?\}\}", re.DOTALL)
+
+
+def send_to_recycle_bin(path: Path) -> bool:
+    """Manda la carpeta a la Papelera de reciclaje (True); sin el shell de Windows la borra del todo (False)."""
+
+    try:
+        from win32com.shell import shell, shellcon
+    except ImportError:
+        shutil.rmtree(path)
+        return False
+    flags = (shellcon.FOF_ALLOWUNDO | shellcon.FOF_NOCONFIRMATION | shellcon.FOF_SILENT
+             | shellcon.FOF_NOERRORUI)
+    code, aborted = shell.SHFileOperation((0, shellcon.FO_DELETE, str(Path(path).resolve()), None, flags, None, None))
+    if code or aborted:
+        raise OSError(f"Windows no pudo enviarla a la Papelera (código {code:#x})")
+    return True
 
 
 def _zone_fits(zone: str, zones: frozenset[str]) -> bool:

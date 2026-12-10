@@ -67,7 +67,7 @@ Desde SQL Workshop > SQL Scripts, suba y ejecute en este orden: `rpt_zlib.sql`, 
 
 `rpt_visor.sql` solo hace falta si algún reporte usa `"disposition": "viewer"`. Crea la tabla `RPT_VISOR_PDF`, el paquete `RPT_VISOR`, el módulo ORDS `rpt_visor` y el job `RPT_VISOR_PURGA`, que corre cada 10 minutos. Requiere ORDS habilitado en el esquema y se ejecuta una sola vez, después de los paquetes. El visor intenta borrar el PDF al salir de la pestaña con `pagehide` y `sendBeacon`; el navegador puede no enviar el aviso. Pasados 10 minutos, ORDS ya no lo entrega y el job lo purga posteriormente. La URL contiene un token que da acceso al PDF durante su vigencia; `usuario` se almacena, pero no se comprueba al entregarlo.
 
-Después, por cada reporte, ejecute su `proyectos\<nombre>\rpt_<nombre>.sql` y pegue su `apex_process.sql` en la página. [Paso 10 del Manual de uso](../docs/Manual_de_uso.md#10--ejecute-el-reporte-en-apex)
+Después, por cada reporte, ejecute su `proyectos\<nombre>\rpt_<nombre>.sql` y pegue su `apex_process.sql` en la página. [Paso 10 del Manual de uso](../docs/Manual_de_uso.md#10--ejecuta-el-reporte-en-apex)
 
 ## Actualizar los motores
 

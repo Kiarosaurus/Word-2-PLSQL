@@ -403,6 +403,28 @@ class Api:
         return result
 
     @_guard
+    def delete_info(self, project_id: str) -> dict[str, Any]:
+        return self._workbench.delete_info(project_id)
+
+    @_guard
+    def delete_project(self, project_id: str, close_word: bool = False) -> dict[str, Any]:
+        """Borra un proyecto; si es el abierto, antes se deja de vigilar y se cierra su vista previa."""
+
+        current = self._workbench.current
+        if current is not None and current.id == project_id:
+            self._unwatch()
+            self._close_preview()
+        try:
+            with self._busy:
+                result = self._workbench.delete_project(project_id, close_word=bool(close_word))
+        finally:
+            if self._workbench.current is not None and self._watcher is None:
+                self._watch()                               # no se borró: el proyecto sigue abierto
+        if self._workbench.current is None:
+            self._unsaved = None
+        return result
+
+    @_guard
     def marker_palette(self) -> dict[str, Any]:
         return self._workbench.marker_palette()
 
@@ -462,6 +484,15 @@ class Api:
             validated = self._workbench.validate()
         self._validated(validated)
         return edited
+
+    @_guard
+    def set_borders(self, edits: list[dict[str, Any]], revision: int) -> dict[str, Any]:
+        with self._busy:
+            changed = self._workbench.set_borders(edits, revision)
+            self._rebase()
+            validated = self._workbench.validate()
+        self._validated(validated)
+        return changed
 
     @_guard
     def open_preview(self, mode: str = "normal") -> dict[str, Any]:
