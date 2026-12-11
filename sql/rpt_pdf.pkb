@@ -657,6 +657,53 @@ CREATE OR REPLACE PACKAGE BODY rpt_pdf AS
         END IF;
     END image;
 
+    PROCEDURE missing_image(
+        p_x     IN NUMBER,
+        p_y     IN NUMBER,
+        p_w     IN NUMBER,
+        p_h     IN NUMBER,
+        p_label IN VARCHAR2
+    ) IS
+        c_gray  CONSTANT VARCHAR2(6) := '8A8F96';
+        l_font  PLS_INTEGER := g_font;
+        l_size  NUMBER := g_size;
+        l_rgb   VARCHAR2(6) := g_text_rgb;
+        l_full  VARCHAR2(4000) := SUBSTR(p_label, 1, 255);
+        l_label VARCHAR2(4000);
+        l_room  NUMBER := p_w - 2;                   -- 1 mm libre a cada lado
+        l_cut   PLS_INTEGER;
+    BEGIN
+        IF p_w IS NULL OR p_h IS NULL OR p_w <= 0 OR p_h <= 0 THEN
+            RETURN;
+        END IF;
+        line(p_x, p_y, p_x + p_w, p_y, 0.75, c_gray, 'dashed');
+        line(p_x + p_w, p_y, p_x + p_w, p_y + p_h, 0.75, c_gray, 'dashed');
+        line(p_x + p_w, p_y + p_h, p_x, p_y + p_h, 0.75, c_gray, 'dashed');
+        line(p_x, p_y + p_h, p_x, p_y, 0.75, c_gray, 'dashed');
+        IF l_full IS NULL OR l_room <= 2 OR p_h < 2 THEN
+            RETURN;
+        END IF;
+        -- 7 pt, o menos (hasta 4 pt) si no cabe a lo ancho o a lo alto; si aún no cabe, se recorta con "...".
+        g_font := c_regular;
+        g_size := LEAST(7, FLOOR((p_h - 0.6) / 0.3528 * 2) / 2);
+        g_text_rgb := '6B7076';
+        l_label := l_full;
+        WHILE g_size > 4 AND text_width_mm(l_label) > l_room LOOP
+            g_size := g_size - 0.5;
+        END LOOP;
+        IF g_size >= 4 THEN
+            l_cut := LENGTH(l_full);
+            WHILE l_cut > 1 AND text_width_mm(l_label) > l_room LOOP
+                l_cut := l_cut - 1;
+                l_label := SUBSTR(l_full, 1, l_cut) || '...';
+            END LOOP;
+            text(p_x + 1, p_y + p_h / 2 + g_size * 0.3528 * 0.35, l_label, 'C', l_room);
+        END IF;
+        g_font := l_font;
+        g_size := l_size;
+        g_text_rgb := l_rgb;
+    END missing_image;
+
     -- ------------------------ Compresión y ensamblaje del PDF ------------------------
     FUNCTION get_pdf RETURN BLOB IS
         TYPE t_offsets IS TABLE OF PLS_INTEGER INDEX BY PLS_INTEGER;

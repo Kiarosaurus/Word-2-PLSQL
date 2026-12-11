@@ -71,6 +71,15 @@ CREATE OR REPLACE PACKAGE rpt_pdf AUTHID CURRENT_USER AS
         p_h     IN NUMBER,
         p_mode  IN VARCHAR2 DEFAULT 'N'
     );
+    -- Lugar de una imagen que no está en Static Application Files: recuadro gris punteado con
+    -- p_label centrado (achicado o recortado para caber). No cambia la fuente ni el color en uso.
+    PROCEDURE missing_image(
+        p_x     IN NUMBER,
+        p_y     IN NUMBER,
+        p_w     IN NUMBER,
+        p_h     IN NUMBER,
+        p_label IN VARCHAR2
+    );
 
     -- ------------------------ Compresión ------------------------
     -- Activa por omisión. Se puede apagar para comparar el contenido de las páginas.

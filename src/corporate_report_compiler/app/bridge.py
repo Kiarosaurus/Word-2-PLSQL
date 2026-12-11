@@ -60,6 +60,7 @@ class Api:
         self._review = Coalescer(self._review_current, self._reviewed)   # revisión del SQL, aparte
         self._preview_window: Any = None                  # vista previa en grande (segunda ventana)
         self._preview_mode = "normal"
+        self._image_directory = ""                         # última carpeta de imágenes elegida
         self._exported: str | None = None                  # último .sql de «Exportar todos los packages»
 
     # ------------------------ AVISOS A LA PÁGINA ------------------------
@@ -453,11 +454,47 @@ class Api:
         return self._workbench.word_insert_marker(kind, query, column, mask, force=bool(force))
 
     @_guard
-    def pick_image(self, directory: str | None = None) -> dict[str, Any]:
-        path = self._pick(("Imagen JPG o PNG (*.jpg;*.jpeg;*.png)", "Todos los archivos (*.*)"), directory)
-        if path is None:
-            return {"path": None}
-        return {**self._workbench.reference_image(path), "directory": str(Path(path).parent)}
+    def image_catalog(self, previews: bool = True) -> dict[str, Any]:
+        return self._workbench.image_catalog(bool(previews))
+
+    def _pick_images(self, multiple: bool) -> list[str]:
+        import webview
+
+        chosen = self._window.create_file_dialog(
+            webview.FileDialog.OPEN, directory=self._image_directory or str(Path.home()),
+            allow_multiple=multiple, file_types=("Imagen JPG o PNG (*.jpg;*.jpeg;*.png)", "Todos los archivos (*.*)"))
+        paths = [str(path) for path in chosen or []]
+        if paths:
+            self._image_directory = str(Path(paths[0]).parent)
+        return paths
+
+    @_guard
+    def image_add(self) -> dict[str, Any]:
+        """Elige imágenes en el Explorador y las agrega; ``paths`` vuelve para reemplazar las que ya estaban."""
+
+        paths = self._pick_images(True)
+        return {**self._workbench.image_add(paths), "paths": paths} if paths else {"paths": []}
+
+    @_guard
+    def image_add_again(self, paths: list[str]) -> dict[str, Any]:
+        return self._workbench.image_add(list(paths or []), replace=True)
+
+    @_guard
+    def image_replace(self, name: str) -> dict[str, Any]:
+        paths = self._pick_images(False)
+        return self._workbench.image_replace(name, paths[0]) if paths else {"replaced": None}
+
+    @_guard
+    def image_rename(self, name: str, new_name: str) -> dict[str, Any]:
+        return self._workbench.image_rename(name, new_name)
+
+    @_guard
+    def image_delete(self, name: str) -> dict[str, Any]:
+        return self._workbench.image_delete(name)
+
+    @_guard
+    def image_edit(self, name: str) -> None:
+        self._workbench.image_edit(name)
 
     @_guard
     def word_image(self, name: str, width: float, height: float, wrap: str = "inline",

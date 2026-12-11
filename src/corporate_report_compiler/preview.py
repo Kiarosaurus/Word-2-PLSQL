@@ -573,6 +573,8 @@ class _Engine:
         self._data_paths: dict[str, bool] = {}
         self._row_tail: dict[tuple[int, int], tuple[float, list[int]]] = {}
         self.visibility_tables = _visibility_tables(definition.get("layout") or {})
+        self.picture_urls: dict[str, str] = {}          # nombre de APEX -> copia del catálogo (data URL)
+        self.picture_classes: dict[str, str] = {}
         self.table_ids = {id(table): index for index, table in enumerate(self.visibility_tables)}
         self.active_visibility = active_visibility or set()
         self.field_options: dict[str, dict[str, dict[str, str]]] = {}
@@ -992,9 +994,17 @@ class _Engine:
 
     def _image(self, x: float, y: float, run: dict[str, Any]) -> None:
         name = html.escape(str(run.get("img")))
-        self._emit(f'<div class="image" title="{name}: archivo estático de APEX; el PDF usa la imagen real" style="left:{x:.3f}mm;'
-                   f'top:{y:.3f}mm;width:{_num(run.get("w"), 20):.3f}mm;height:{_num(run.get("h"), 10):.3f}mm">'
-                   f"{name}</div>")
+        box = (f'left:{x:.3f}mm;top:{y:.3f}mm;width:{_num(run.get("w"), 20):.3f}mm;'
+               f'height:{_num(run.get("h"), 10):.3f}mm')
+        key = str(run.get("img"))
+        if key in self.picture_urls:
+            # La copia del catálogo, ajustada a su caja sin deformarse; cada imagen se define una sola vez.
+            css = self.picture_classes.setdefault(key, f"pic{len(self.picture_classes)}")
+            self._emit(f'<div class="image picture {css}" role="img" aria-label="{name}" title="{name}: copia '
+                       f'local; el PDF usa el archivo de APEX" style="{box}"></div>')
+        else:
+            self._emit(f'<div class="image" title="{name}: archivo estático de APEX; el PDF usa la imagen real" '
+                       f'style="{box}">{name}</div>')
 
     def line(self, x1: float, y1: float, x2: float, y2: float, width_pt: float, color: str, style: str) -> None:
         style = (style or "single").lower()
@@ -1688,7 +1698,8 @@ def header_template(table: dict[str, Any]) -> tuple[int, list[dict[str, Any]]]:
 def render(definition: dict[str, Any], mode: str = "normal", *, title: str = "",
            visibility: list[int] | None = None, fields: dict[str, Any] | None = None,
            editor_key: str = "", source_map: dict[str, dict[str, Any]] | None = None,
-           layout_revision: int = 0, border_paths: dict[str, list[str]] | None = None) -> str:
+           layout_revision: int = 0, border_paths: dict[str, list[str]] | None = None,
+           images: dict[str, str] | None = None) -> str:
     """HTML completo de la vista previa (sin recursos externos)."""
 
     if mode not in MODES:
@@ -1699,6 +1710,7 @@ def render(definition: dict[str, Any], mode: str = "normal", *, title: str = "",
         raise ValueError("La definición no tiene layout: compile el proyecto para ver la vista previa.")
     active = {int(index) for index in (visibility or []) if isinstance(index, int) and not isinstance(index, bool)}
     engine = _Engine(definition, mode, active, fields, source_map)
+    engine.picture_urls = dict(images or {})
     try:
         result = engine.render()
     except RecursionError:                                    # pragma: no cover - layout circular
@@ -1735,7 +1747,9 @@ def render(definition: dict[str, Any], mode: str = "normal", *, title: str = "",
         summary += (f" · {engine.overflows} {'fila o párrafo no cabe' if engine.overflows == 1 else 'filas o párrafos no caben'}"
                     " en una hoja (línea roja): en el PDF se sale por debajo")
     if engine.images:
-        summary += f" · {engine.images} imagen(es): aquí se muestra su posición; el PDF usa los archivos de APEX"
+        shown = len(engine.picture_classes)
+        summary += (f" · {engine.images} imagen(es): " + ("se muestran las copias del catálogo de Ajustes; " if shown else
+                    "aquí se muestra su lugar; ") + "el PDF usa los archivos de APEX")
     errors = "".join(f"<div class=\"error\">En APEX el reporte fallaría: {html.escape(message)}.</div>"
                      for message in engine.errors)
     field_names = {match.group(2).upper() for match in VALUE_PATTERN.finditer(
@@ -1768,7 +1782,10 @@ def render(definition: dict[str, Any], mode: str = "normal", *, title: str = "",
                      .replace("<", "\\u003c"))
             .replace("__PROJECT_KEY__", json.dumps(editor_key or title or "Vista previa", ensure_ascii=False)
                      .replace("<", "\\u003c"))
-            .replace("__SHEETS__", "".join(sheets)))
+            .replace("__SHEETS__", "".join(sheets))
+            .replace("</head>", "".join(
+                f'<style>.{css} {{ background: url("{engine.picture_urls[name]}") center / contain no-repeat; }}</style>'
+                for name, css in engine.picture_classes.items()) + "</head>", 1))
 
 
 def element_count(html_text: str) -> int:
@@ -1907,6 +1924,7 @@ _PAGE = """<!doctype html>
   body.marks .cx { display: block; }
   .overflow { border-top: 2px solid #b3261e; }
   .image { border: 1px dashed #8a8f96; color: #6b7076; font: 7pt Arial; padding: 1mm; overflow: hidden; }
+  .image.picture { border: 0; padding: 0; }
 </style></head>
 <body>
 <div class="bar"><b>__MODE__</b><span id="summary">__SUMMARY__</span>

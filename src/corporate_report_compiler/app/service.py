@@ -40,6 +40,7 @@ from ..review import describe_fix
 from ..sql_review import (
     BLOCKING as SQL_BLOCKING, QueryExpectation, available as review_available, expectations, review_text,
 )
+from .image_catalog import CatalogError, ImageCatalog
 from ..versions import (
     BASE_ID, VersionError, compare_version, delete_version, list_versions, pending_reason, record_compilation,
     restore_from_base, is_generated, restore_version, save_version, set_version_permanent, text_diff, update_note,
@@ -346,6 +347,7 @@ class Workbench:
         self._preview_revision = 0
         self._preview_cache: _PreviewTempCache | None = None
         self.word = None                    # enlace con Word (WordLink); se crea al primer uso
+        self.images = ImageCatalog(self.root)   # copias locales de Static Application Files (Ajustes)
 
     # ------------------------------------------------------------ biblioteca
     def library(self) -> dict[str, Any]:
@@ -641,8 +643,10 @@ class Workbench:
         if self._preview_cache is None:
             self._preview_cache = _PreviewTempCache()
         stat = project.report.stat()
+        names = _image_names(self._definition.get("layout"))
+        pictures = self.images.urls(names) if names else {}
         key = (project.id, self._preview_revision, stat.st_mtime_ns, stat.st_size, mode,
-               tuple(sorted(visibility or [])))
+               tuple(sorted(visibility or [])), tuple(sorted((name, hash(url)) for name, url in pictures.items())))
         page = self._preview_cache.get(key)
         if page is None:
             entries = border_overrides.parse(raw.get("border_overrides"))
@@ -650,7 +654,8 @@ class Workbench:
                                   visibility=visibility, fields=raw.get("preview_fields", {}),
                                   editor_key=project.id, source_map=self._source_map,
                                   layout_revision=self._preview_revision,
-                                  border_paths=border_overrides.overridden_paths(entries, self._source_map))
+                                  border_paths=border_overrides.overridden_paths(entries, self._source_map),
+                                  images=pictures)
             self._preview_cache.put(key, page)
         return {"project": project.id, "mode": mode, "at": self._definition_at, "stale": self._definition_stale,
                 "html": page}
@@ -2214,27 +2219,13 @@ class Workbench:
         document.save(name)
         return Path(name)
 
-    def reference_image(self, path: str) -> dict[str, Any]:
-        """Tamaño sugerido (mm) para la copia local de una imagen: 40 mm de ancho, en su proporción."""
-
-        from ..layout_images import image_pixels
-
-        source = Path(str(path or ""))
-        try:
-            width, height = image_pixels(source)
-        except (OSError, ValueError) as exc:
-            raise ServiceError(f"No se pudo leer {source.name}: elija un archivo JPG o PNG.") from exc
-        if width <= 0 or height <= 0:
-            raise ServiceError(f"{source.name} no indica su tamaño.")
-        return {"path": str(source), "name": source.name, "pixels": [width, height],
-                "width": 40.0, "height": round(40.0 * height / width, 1)}
-
     def word_insert_image(self, name: str, width: float, height: float, wrap: str = "inline",
                           reference: str = "") -> dict[str, Any]:
         """Imagen de Static Application Files en el cursor del Word, como un marcador más.
 
-        El Word solo marca el lugar y el tamaño: se inserta la copia local elegida o un recuadro gris,
-        y su Texto alternativo queda ``static:<name>``. El PDF usa siempre el archivo de APEX.
+        El Word solo marca el lugar y el tamaño: se inserta la copia del catálogo de imágenes (o
+        ``reference``) o un recuadro gris, y su Texto alternativo queda ``static:<name>``. El PDF usa
+        siempre el archivo de APEX.
         """
 
         from ..layout_images import STATIC_PREFIX, image_pixels, name_problem, placeholder_png
@@ -2254,6 +2245,9 @@ class Workbench:
             raise ServiceError("El ancho y el alto van de 1 a 400 mm.")
         docx = self._docx()
         temporary: Path | None = None
+        if not reference and "{{" not in name:
+            stored = self.images.path(name)
+            reference = str(stored) if stored else ""
         if reference:
             picture = Path(reference)
             try:
@@ -2280,6 +2274,49 @@ class Workbench:
         finally:
             block.unlink(missing_ok=True)
 
+    # ------------------------------------------------------------ catálogo de imágenes (Ajustes)
+    def image_catalog(self, previews: bool = True) -> dict[str, Any]:
+        return {"images": self.images.entries(previews=previews), "folder": str(self.images.folder)}
+
+    def image_add(self, paths: list[str], replace: bool = False) -> dict[str, Any]:
+        """Agrega copias al catálogo; los nombres que ya están vuelven en ``exists`` salvo con ``replace``."""
+
+        added, exists, failed = [], [], []
+        for path in paths or []:
+            try:
+                result = self.images.add(Path(str(path)), replace=bool(replace))
+            except (CatalogError, OSError) as exc:
+                failed.append(str(exc))
+                continue
+            (exists if "exists" in result else added).append(result.get("exists") or result["added"])
+        return {"added": added, "exists": exists, "failed": failed}
+
+    def image_rename(self, name: str, new_name: str) -> dict[str, Any]:
+        try:
+            return self.images.rename(str(name), str(new_name))
+        except CatalogError as exc:
+            raise ServiceError(str(exc)) from exc
+
+    def image_replace(self, name: str, path: str) -> dict[str, Any]:
+        try:
+            return self.images.replace(str(name), Path(str(path)))
+        except (CatalogError, OSError) as exc:
+            raise ServiceError(str(exc)) from exc
+
+    def image_delete(self, name: str) -> dict[str, Any]:
+        return self.images.delete(str(name))
+
+    def image_edit(self, name: str, opener: Callable[..., Any] | None = None) -> None:
+        """Abre la copia en el editor de imágenes de Windows (Paint); al guardar, el catálogo la toma."""
+
+        path = self.images.path(str(name))
+        if path is None:
+            raise ServiceError(f"{name} ya no está en el catálogo.")
+        try:
+            (opener or os.startfile)(str(path), "edit")
+        except OSError:
+            (opener or os.startfile)(str(path))
+
     # ------------------------------------------------------------ abrir en Windows
     def open_word(self, opener: Callable[[str], Any] | None = None) -> None:
         project = self._require()
@@ -2289,6 +2326,22 @@ class Workbench:
 
     def open_folder(self, opener: Callable[[str], Any] | None = None) -> None:
         (opener or os.startfile)(str(self._require().folder))
+
+
+def _image_names(layout: Any) -> set[str]:
+    """Nombres de APEX de las imágenes del layout compilado (``"img"`` de cada fragmento o flotante)."""
+
+    found: set[str] = set()
+    stack = [layout]
+    while stack:
+        value = stack.pop()
+        if isinstance(value, dict):
+            if isinstance(value.get("img"), str):
+                found.add(value["img"])
+            stack.extend(child for child in value.values() if isinstance(child, (dict, list)))
+        elif isinstance(value, list):
+            stack.extend(child for child in value if isinstance(child, (dict, list)))
+    return found
 
 
 # Los prompts de IA y demás documentos de la instalación (junto a src/).

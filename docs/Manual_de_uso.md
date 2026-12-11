@@ -298,11 +298,11 @@ Un Word que viene de Oracle Reports trae los nombres de su diseño, como `{{FIEL
 ### Pon un logo, firma o sello desde APEX
 
 1. En tu aplicación APEX, abre **Shared Components → Static Application Files** y sube el JPG o PNG. Anota el nombre exacto, con mayúsculas, espacios y extensión. Para PNG, el esquema necesita Oracle JVM y `sql/rpt_zlib.sql` instalado.
-2. En Word, pon el cursor en la celda o el párrafo. En **Insertar → Imagen estática de APEX**, escribe ese nombre, el ancho y el alto en milímetros y la **Ubicación**: **En línea con el texto** para logos y firmas, **Delante del texto** para un sello sobre la firma, **Detrás del texto** para un fondo.
-3. Pulsa **Insertar**. En Word aparece un recuadro gris del tamaño elegido, con el archivo ya anotado. Si prefieres ver la imagen real en Word, usa antes **Ver la imagen en Word…** y elige tu copia del archivo. Solo sirve de referencia: el PDF siempre usa la de APEX.
-4. ¿La imagen ya está en el Word? Selecciónala y pulsa **Insertar**: solo se le asigna el archivo, sin cambiar su tamaño. Guarda el Word, compila e instala los motores actualizados. La Vista previa te muestra el lugar reservado; la imagen real la ves al abrir el PDF desde APEX.
+2. En **Ajustes → Imágenes de APEX**, pulsa **Agregar imágenes…** y elige tu copia del mismo archivo. Si no se llama igual que en APEX, usa **Renombrar**. Así ves la imagen real en Word y en Vista previa; el PDF siempre usa la de APEX.
+3. En Word, pon el cursor en la celda o el párrafo. En **Insertar**, busca **Imagen estática de APEX** y pulsa **Insertar…**. Elige la imagen del catálogo (con doble clic se inserta al momento), su tamaño en milímetros y la **Ubicación**: **En línea con el texto** para logos y firmas, **Delante del texto** para un sello sobre la firma y **Detrás del texto** para un fondo. Pulsa **Insertar en Word**.
+4. Si la imagen no está en el catálogo, escribe su nombre: en Word queda un recuadro gris y en Vista previa ves el nombre. Si ya está en el Word, selecciónala antes de **Insertar en Word** y solo se le asigna el archivo. Luego guarda, compila e instala los motores actualizados.
 
-> **RECUERDA ·** El PDF toma el archivo de la aplicación APEX en uso. Si cambias el logo en Static Application Files y mantienes el nombre, el próximo PDF ya sale con el logo nuevo, sin recompilar.
+> **RECUERDA ·** El PDF toma el archivo de la aplicación APEX en uso. Si cambias el logo en Static Application Files y mantienes el nombre, el próximo PDF ya sale con el logo nuevo, sin recompilar. Si APEX no tiene ese archivo, el PDF muestra su nombre en un recuadro gris punteado: revisa que se llame igual.
 
 <!-- word:pagina -->
 ## 08 · Usa Versiones y Proyecto
@@ -321,11 +321,11 @@ Un Word que viene de Oracle Reports trae los nombres de su diseño, como `{{FIEL
 
 **Proyecto.** Aquí confirmas el nombre de la carpeta, la página de los filtros y sus **Page Items**. En **Cálculos** ves las cuentas del proyecto (columnas calculadas, datos del reporte y totales con nombre): las cambias o las quitas, y creas otras con **+ Nuevo cálculo**. Las secciones de tablas, funciones, objetos locales y disparadores aparecen según lo que tenga tu proyecto. En **Tablas y funciones**, escribe el esquema y el DB link, marca los objetos (o pulsa **Seleccionar todas**) y luego **Aplicar a seleccionadas**. Si dejas un campo vacío, el nombre queda sin esa parte; antes de cambiar el SQL te muestra un ejemplo. **Seleccionar todas** salta los objetos locales; esos los marcas uno por uno. En **Archivos y APEX** abres la carpeta, copias el proceso o vuelves a la guía para APEX.
 
-![Figura 15. En Ajustes eliges cómo se acomodan las ventanas y con qué modo abre Vista previa, exportas todos los packages y ves los datos de contacto.](capturas_manual/ajustes.png)
+![Figura 15. En Ajustes eliges cómo se acomodan las ventanas, guardas tus imágenes de APEX y exportas todos los packages.](capturas_manual/ajustes.png)
 
-*Figura 15. En Ajustes eliges cómo se acomodan las ventanas y con qué modo abre Vista previa, exportas todos los packages y ves los datos de contacto.*
+*Figura 15. En Ajustes eliges cómo se acomodan las ventanas, guardas tus imágenes de APEX y exportas todos los packages.*
 
-**Ajustes.** Decide si Word se acomoda al lado del compilador, si Vista previa se agranda cuando Word está abierto y con qué datos inventados abre cada proyecto. Estos ajustes se guardan en tu equipo. Aquí también están los datos de contacto por si tienes dudas.
+**Ajustes.** Decide si Word se acomoda al lado del compilador, si Vista previa se agranda cuando Word está abierto y con qué datos inventados abre cada proyecto. En **Imágenes de APEX** guardas copias de tus logos, firmas y sellos para verlas en Word y en Vista previa. Cada una se puede renombrar, editar en Paint, reemplazar o eliminar, y su nombre debe ser el mismo que en APEX. Estos ajustes se guardan en tu equipo. Aquí también están los datos de contacto por si tienes dudas.
 
 **Exportar todos los packages.** Pulsa **Exportar todos los packages…**: se revisan tus proyectos sin tocar sus archivos (la demo no entra) y ves cuáles no se exportarían y por qué; con **Abrir** vas a cada uno. Con **Aceptar** eliges dónde guardar un solo `.sql` con los demás.
 
@@ -471,6 +471,7 @@ Lo esencial en una hoja. Imprímela o tenla a mano mientras trabajas.
 | Generar el package | **Compilar** → **Paso a paso para APEX** |
 | Borrar un proyecto | Botón rojo **Borrar** (pide confirmarlo dos veces) |
 | Instalar todos los reportes de una vez | **Ajustes** → **Exportar todos los packages…** |
+| Poner un logo, firma o sello | **Ajustes** → **Imágenes de APEX** → **Agregar imágenes…**; luego **Insertar** → **Insertar…** |
 | Quitar o cambiar una línea de una tabla | **Vista previa** → **Bordes** → clic en la celda → elige ancho, tipo o color (se aplica solo) |
 
 | Marcador | Para qué | Ejemplo |

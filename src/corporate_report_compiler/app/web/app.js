@@ -428,6 +428,7 @@ function selectTab(name) {
     run(() => previewWindowMode(name === "preview"));
   }
   if (name === "project") run(loadAdmin);
+  if (name === "settings") run(loadImages);
 }
 
 function renderStatus() {
@@ -1197,68 +1198,189 @@ async function insertMarker(spec) {
   await insertChecked((force) => call("word_marker", ...args, force));
 }
 
-// Imagen de Static Application Files: se inserta como un marcador. En Word queda la copia local elegida
-// (o un recuadro gris) con el Texto alternativo static:<archivo>; el PDF usa siempre el archivo de APEX.
-const imagePick = { reference: "", ratio: 0, directory: "" };
+// ------------------------------------------------------------------ imágenes de APEX
+// El catálogo (Ajustes) guarda copias locales de Static Application Files para verlas en Word y en
+// Vista previa. Al insertar, la imagen se elige en una ventana con el catálogo; el PDF usa el archivo de APEX.
+const images = {
+  list: [], loaded: false,
+  form: { name: "", wrap: localStorage.getItem("image.wrap") || "inline",
+          width: Number(localStorage.getItem("image.width")) || 40, height: 20, ratio: 0 },
+};
 
-function staticImageName() {
-  const name = $("mk-image-name").value.trim();
-  const bad = !name ? "Escriba el nombre exacto del archivo en Static Application Files, por ejemplo logo.jpg."
-    : /[\r\n]/.test(name) ? "El nombre del archivo no puede tener saltos de línea."
-    : !name.includes("{{") && !/\.(jpe?g|png)$/i.test(name) ? "Use un archivo JPG o PNG: el nombre termina en .jpg, .jpeg o .png."
-    : "";
-  if (bad) { toast(bad); $("mk-image-name").focus(); return null; }
-  return name;
+function sizeText(bytes) {
+  return bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-function keepImageRatio(changed) {
-  if (!imagePick.ratio) return;
-  const width = $("mk-image-width"), height = $("mk-image-height");
-  const round = (value) => String(Math.round(value * 10) / 10);
-  if (changed === "width" && Number(width.value) > 0) height.value = round(Number(width.value) * imagePick.ratio);
-  if (changed === "height" && Number(height.value) > 0) width.value = round(Number(height.value) / imagePick.ratio);
+function imageNameProblem(name) {
+  if (!name) return "Elija una imagen o escriba el nombre exacto del archivo en Static Application Files.";
+  if (/[\r\n]/.test(name)) return "El nombre del archivo no puede tener saltos de línea.";
+  if (!name.includes("{{") && !/\.(jpe?g|png)$/i.test(name)) return "Use un archivo JPG o PNG: el nombre termina en .jpg, .jpeg o .png.";
+  return "";
 }
 
-function showImageReference() {
-  const has = Boolean(imagePick.reference);
-  $("mk-image-reference").textContent = has
-    ? `En Word se verá ${imagePick.reference.split(/[\\/]/).pop()}, en su proporción.`
-    : "Sin imagen elegida: en Word se verá un recuadro gris.";
-  $("mk-image-clear").hidden = !has;
-  $("mk-image-pick").textContent = has ? "Elegir otra…" : "Ver la imagen en Word…";
+function imageThumb(item) {
+  return el("span", { class: "thumb" }, el("img", { src: item.url, alt: "" }));
 }
 
-async function pickStaticImage() {
-  const chosen = await call("pick_image", imagePick.directory || null);
-  if (!chosen.path) return;
-  Object.assign(imagePick, { reference: chosen.path, ratio: chosen.pixels[1] / chosen.pixels[0], directory: chosen.directory });
-  if (!$("mk-image-name").value.trim()) {
-    $("mk-image-name").value = chosen.name;
-    $("mk-image-name").dispatchEvent(new Event("input"));
+function imageMeta(item) {
+  return el("span", { class: "meta" }, `${item.pixels[0]} × ${item.pixels[1]} px · ${sizeText(item.bytes)}`);
+}
+
+async function loadImages() {
+  images.list = (await call("image_catalog")).images;
+  images.loaded = true;
+  renderImageSettings();
+  return images.list;
+}
+
+function renderImageSettings() {
+  const count = images.list.length;
+  $("images-count").textContent = count ? `${count} ${count === 1 ? "imagen" : "imágenes"}` : "Aún no hay imágenes.";
+  $("images-list").replaceChildren(...images.list.map((item) => el("div", { class: "image-tile" },
+    imageThumb(item), el("code", {}, item.name), imageMeta(item),
+    el("span", { class: "tile-actions" },
+      el("button", { class: "link", onclick: () => run(() => renameImage(item.name)) }, "Renombrar"),
+      el("button", { class: "link", title: "Abrir en Paint; al guardar, la imagen se actualiza aquí",
+                     onclick: () => run(async () => {
+                       await call("image_edit", item.name);
+                       toast("Edite y guarde en Paint: al volver a esta ventana, la imagen se actualiza.");
+                     }) }, "Editar"),
+      el("button", { class: "link", title: "Cambiar la imagen por otro archivo, con el mismo nombre",
+                     onclick: () => run(() => replaceImage(item.name)) }, "Reemplazar"),
+      el("button", { class: "link danger", onclick: () => run(() => deleteImage(item.name)) }, "Eliminar")))));
+}
+
+async function addImages() {
+  const result = await call("image_add");
+  if (!result.paths.length) return;
+  let added = result.added.length;
+  if (result.exists.length) {
+    const taken = new Set(result.exists.map((name) => name.toLowerCase()));
+    const again = await ask({ title: "Ya están en el catálogo", body: [
+      el("p", {}, "Ya hay imágenes con estos nombres:"),
+      el("ul", {}, ...result.exists.map((name) => el("li", {}, el("code", {}, name)))),
+      el("p", { class: "hint" }, "Puede reemplazarlas por los archivos elegidos o dejar las que están.")],
+      buttons: [{ label: "Dejar las que están", value: null }, { label: "Reemplazarlas", value: true, primary: true }] });
+    if (again) {
+      const paths = result.paths.filter((path) => taken.has(path.split(/[\\/]/).pop().toLowerCase()));
+      const second = await call("image_add_again", paths);
+      added += second.added.length;
+      result.failed.push(...second.failed);
+    }
   }
-  $("mk-image-width").value = String(chosen.width);
-  $("mk-image-height").value = String(chosen.height);
-  showImageReference();
+  await loadImages();
+  if (result.failed.length) {
+    await ask({ title: "Algunas imágenes no se agregaron", body: [el("ul", {}, ...result.failed.map((text) => el("li", {}, text)))],
+                buttons: [{ label: "Aceptar", value: true, primary: true }] });
+  }
+  if (added) toast(`${added} ${added === 1 ? "imagen agregada" : "imágenes agregadas"} al catálogo.`);
 }
 
-function clearStaticImage() {
-  Object.assign(imagePick, { reference: "", ratio: 0 });
-  showImageReference();
+async function renameImage(name) {
+  const input = el("input", { type: "text", value: name, autocomplete: "off" });
+  const choice = await ask({ title: "Cambiar el nombre", body: [
+    el("p", {}, "Escriba el nombre exacto que tiene el archivo en Static Application Files, con su extensión."), input,
+    el("p", { class: "hint" }, "Las imágenes que ya están en un Word conservan el nombre anterior en su Texto alternativo.")],
+    buttons: [{ label: "Cancelar", value: null }, { label: "Cambiar el nombre", value: true, primary: true }] });
+  const value = input.value.trim();
+  if (!choice || value === name) return;
+  await call("image_rename", name, value);
+  await loadImages();
+  toast(`Ahora se llama ${value}.`);
+}
+
+async function replaceImage(name) {
+  const result = await call("image_replace", name);
+  if (!result.replaced) return;
+  await loadImages();
+  toast(`Se cambió la imagen de ${name}.`);
+}
+
+async function deleteImage(name) {
+  const choice = await ask({ title: "Eliminar la imagen", body: [
+    el("p", {}, "Se quita ", el("code", {}, name), " del catálogo de esta computadora."),
+    el("p", { class: "hint" }, "No se borra de APEX ni de los Word: el PDF la sigue usando. En Vista previa se verá su nombre.")],
+    buttons: [{ label: "Cancelar", value: null }, { label: "Eliminar", value: true, danger: true }] });
+  if (!choice) return;
+  await call("image_delete", name);
+  await loadImages();
+  toast(`${name} se quitó del catálogo.`);
+}
+
+// Ventana de Insertar: el catálogo para elegir, o el nombre escrito a mano (por ejemplo, con un {{FIELD:…}}).
+function imagePicker(finish) {
+  const form = images.form;
+  const round = (value) => Math.round(value * 10) / 10;
+  const name = el("input", { type: "text", value: form.name, placeholder: "logo.jpg", autocomplete: "off" });
+  const wrap = el("select", {}, ...[["inline", "En línea con el texto"], ["front", "Delante del texto (sello)"],
+    ["behind", "Detrás del texto (fondo)"]].map(([value, text]) => el("option", { value, selected: value === form.wrap }, text)));
+  const width = el("input", { type: "number", min: 1, max: 400, step: 0.5, value: form.width });
+  const height = el("input", { type: "number", min: 1, max: 400, step: 0.5, value: form.height });
+  const note = el("p", { class: "hint" });
+  const mark = () => {
+    const found = images.list.find((item) => item.name === form.name);
+    tiles.forEach((tile, index) => tile.classList.toggle("chosen", images.list[index] === found));
+    if (found) form.ratio = found.pixels[1] / found.pixels[0];
+    else form.ratio = 0;
+    note.textContent = found ? "En Word se verá esta imagen, en su proporción."
+      : form.name ? "No está en el catálogo: en Word se verá un recuadro gris en su lugar."
+      : "Elija una imagen (doble clic la inserta) o escriba el nombre exacto del archivo en APEX.";
+  };
+  const choose = (item) => {
+    form.name = item.name;
+    name.value = item.name;
+    mark();
+    form.height = round(form.width * form.ratio);
+    height.value = form.height;
+  };
+  const tiles = images.list.map((item) => el("button", { type: "button", class: "image-tile", title: item.name,
+    onclick: () => choose(item), ondblclick: () => { choose(item); finish("insert"); } },
+    imageThumb(item), el("code", {}, item.name), imageMeta(item)));
+  name.addEventListener("input", () => { form.name = name.value.trim(); mark(); });
+  wrap.addEventListener("change", () => { form.wrap = wrap.value; });
+  width.addEventListener("input", () => {
+    form.width = Number(width.value);
+    if (form.ratio && form.width > 0) { form.height = round(form.width * form.ratio); height.value = form.height; }
+  });
+  height.addEventListener("input", () => {
+    form.height = Number(height.value);
+    if (form.ratio && form.height > 0) { form.width = round(form.height / form.ratio); width.value = form.width; }
+  });
+  mark();
+  return el("div", { class: "image-picker" },
+    tiles.length ? el("div", { class: "image-grid" }, ...tiles)
+      : el("p", { class: "empty" }, "Aún no hay imágenes en el catálogo. Agréguelas en Ajustes → Imágenes de APEX para verlas aquí, o escriba el nombre del archivo."),
+    el("div", { class: "pick" }, el("label", {}, "Archivo en APEX", name), el("label", {}, "Ubicación", wrap),
+      el("label", {}, "Ancho (mm)", width), el("label", {}, "Alto (mm)", height)),
+    note);
 }
 
 async function insertStaticImage() {
-  const name = staticImageName();
-  if (!name) return;
-  const result = await call("word_image", name, Number($("mk-image-width").value), Number($("mk-image-height").value),
-                            $("mk-image-wrap").value, imagePick.reference);
-  toast(result.named
-    ? `La imagen seleccionada en Word ahora usa ${name} de APEX. Guarde con Ctrl+S.`
-    : `Imagen insertada en Word con el archivo ${name} de APEX. Ajústela si hace falta y guarde con Ctrl+S.`);
-}
-
-async function copyStaticImageName() {
-  const name = staticImageName();
-  if (name) await copyText(`static:${name}`, `Texto alternativo copiado: static:${name}`);
+  if (!images.loaded) await loadImages();
+  const form = images.form;
+  for (;;) {
+    $("modal").classList.add("images");
+    let choice;
+    try {
+      choice = await ask({ title: "Insertar una imagen de APEX", body: (finish) => [imagePicker(finish)], buttons: [
+        { label: "Cancelar", value: null }, { label: "Copiar texto alternativo", value: "copy" },
+        { label: "Insertar en Word", value: "insert", primary: true }] });
+    } finally {
+      $("modal").classList.remove("images");
+    }
+    if (!choice) return;
+    const bad = imageNameProblem(form.name)
+      || (!(form.width >= 1 && form.width <= 400 && form.height >= 1 && form.height <= 400) ? "El ancho y el alto van de 1 a 400 mm." : "");
+    if (bad) { toast(bad); continue; }
+    if (choice === "copy") { await copyText(`static:${form.name}`, `Texto alternativo copiado: static:${form.name}`); return; }
+    localStorage.setItem("image.wrap", form.wrap);
+    localStorage.setItem("image.width", String(form.width));
+    const result = await call("word_image", form.name, form.width, form.height, form.wrap, "");
+    toast(result.named
+      ? `La imagen seleccionada en Word ahora usa ${form.name} de APEX. Guarde con Ctrl+S.`
+      : `Imagen insertada en Word con el archivo ${form.name} de APEX. Ajústela si hace falta y guarde con Ctrl+S.`);
+    return;
+  }
 }
 
 async function showStaticImageHelp() {
@@ -1266,13 +1388,13 @@ async function showStaticImageHelp() {
     el("p", {}, "El Word define el tamaño y el lugar. Al generar el PDF, APEX busca el archivo por su nombre exacto en Shared Components → Static Application Files de esta aplicación."),
     el("ol", {},
       el("li", {}, "Suba un .jpg o .png a Static Application Files y anote su nombre exacto, con mayúsculas, espacios y extensión. Para PNG, instale rpt_zlib.sql en el esquema de APEX."),
-      el("li", {}, "En Word, ponga el cursor en la celda o el párrafo. Aquí escriba el nombre, el tamaño y la ubicación, y pulse Insertar."),
-      el("li", {}, "Con «Ver la imagen en Word…» elige su copia local del mismo archivo: así el Word la muestra en su proporción. Solo sirve de referencia; nunca pasa al PDF."),
+      el("li", {}, "Guarde una copia del mismo archivo en Ajustes → Imágenes de APEX: así la ve en Word y en Vista previa. Solo sirve para ver; nunca pasa al PDF."),
+      el("li", {}, "En Word, ponga el cursor en la celda o el párrafo. Pulse Insertar…, elija la imagen (o escriba su nombre), el tamaño y la ubicación, y pulse Insertar en Word."),
       el("li", {}, "En línea con el texto: va dentro del renglón; en una celda se achica para caber, nunca se agranda. Para centrarla, centre el párrafo y la celda."),
       el("li", {}, "Delante del texto (un sello sobre una firma) o detrás (un fondo): queda centrada en la columna y arriba de su párrafo. Puede moverla en Word; la posición debe quedar respecto de Columna, Margen o Página y de Párrafo, Margen o Página."),
       el("li", {}, "¿La imagen ya está en el Word? Selecciónela y pulse Insertar: solo se le asigna el archivo, sin cambiar su tamaño."),
       el("li", {}, "Va donde la ponga: en el encabezado se repite en cada hoja, y dentro de {{KEEP}} o {{REPORT_BOTTOM}} sigue esas reglas.")),
-    el("p", { class: "hint" }, "El nombre puede llevar un dato, por ejemplo firma_{{FIELD:EMPLEADO.CODIGO}}.jpg. La Vista previa local señala el lugar; la imagen real se ve en el PDF de APEX. Un archivo que no existe produce un error claro al generar el PDF.")
+    el("p", { class: "hint" }, "El nombre puede llevar un dato, por ejemplo firma_{{FIELD:EMPLEADO.CODIGO}}.jpg. La Vista previa muestra la copia del catálogo, o su nombre si no está; la imagen real se ve en el PDF de APEX. Si APEX no tiene ese archivo, el PDF muestra su nombre en un recuadro gris punteado, para que se note y se corrija.")
   ]);
 }
 
@@ -3305,15 +3427,10 @@ function bind() {
   $("mk-custom-mask").addEventListener("input", () => updateMarkerFormat());
   updateMarkerFormat(true);
   $("mk-block").addEventListener("click", () => run(insertBlock));
-  $("mk-image-copy").addEventListener("click", () => run(copyStaticImageName));
   $("mk-image-insert").addEventListener("click", () => run(insertStaticImage));
-  $("mk-image-name").addEventListener("input", () => {
-    $("mk-image-code").textContent = `static:${$("mk-image-name").value.trim() || "logo.jpg"}`;
-  });
-  $("mk-image-pick").addEventListener("click", () => run(pickStaticImage));
-  $("mk-image-clear").addEventListener("click", clearStaticImage);
-  $("mk-image-width").addEventListener("input", () => keepImageRatio("width"));
-  $("mk-image-height").addEventListener("input", () => keepImageRatio("height"));
+  $("images-add").addEventListener("click", () => run(addImages));
+  // Al volver de Paint (Editar), el catálogo muestra la imagen guardada.
+  window.addEventListener("focus", () => { if (state.tab === "settings" && images.loaded) run(loadImages); });
   $("mk-image-help").addEventListener("click", () => run(showStaticImageHelp));
   for (const button of document.querySelectorAll(".segmented button")) {
     button.addEventListener("click", () => setPreviewMode(button.dataset.mode));

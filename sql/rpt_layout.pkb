@@ -1935,8 +1935,10 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
     END clear_layout;
 
     -- ------------------------ Medidas y dibujo ------------------------
+    -- Número de imagen en RPT_PDF del archivo estático p_name (ya resuelto), o 0 si la aplicación
+    -- no lo tiene: entonces se dibuja su lugar con el nombre (missing_image), sin detener el reporte.
     FUNCTION static_image(p_name IN VARCHAR2) RETURN PLS_INTEGER IS
-        l_name VARCHAR2(4000) := TRIM(resolve(p_name));
+        l_name VARCHAR2(4000) := p_name;
         l_app_id NUMBER;
         l_data BLOB;
     BEGIN
@@ -1956,12 +1958,24 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
              WHERE application_id = l_app_id AND file_name = l_name;
         EXCEPTION
             WHEN NO_DATA_FOUND THEN
-                RAISE_APPLICATION_ERROR(-20741, 'RPT_LAYOUT: no existe «' || l_name
-                    || '» en Static Application Files de la aplicación ' || l_app_id || '.');
+                g_image_ids(l_name) := 0;
+                RETURN 0;
         END;
         g_image_ids(l_name) := rpt_pdf.add_image(l_data);
         RETURN g_image_ids(l_name);
     END static_image;
+
+    PROCEDURE draw_image(p_name IN VARCHAR2, p_x IN NUMBER, p_y IN NUMBER, p_w IN NUMBER, p_h IN NUMBER,
+                         p_mode IN VARCHAR2 DEFAULT 'N') IS
+        l_name VARCHAR2(4000) := TRIM(resolve(p_name));
+        l_id   PLS_INTEGER := static_image(l_name);
+    BEGIN
+        IF l_id > 0 THEN
+            rpt_pdf.image(l_id, p_x, p_y, p_w, p_h, p_mode);
+        ELSE
+            rpt_pdf.missing_image(p_x, p_y, p_w, p_h, l_name);
+        END IF;
+    END draw_image;
 
     FUNCTION placed(p_base IN NUMBER, p_span IN NUMBER, p_size IN NUMBER,
                     p_offset IN NUMBER, p_align IN VARCHAR2) RETURN NUMBER IS
@@ -1993,7 +2007,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                               l_y_span := g_page_h - g_margin_top - g_margin_bottom;
                 ELSE l_y_base := 0; l_y_span := g_page_h;
             END CASE;
-            rpt_pdf.image(static_image(l_pic.img),
+            draw_image(l_pic.img,
                 placed(l_x_base, l_x_span, l_pic.w, l_pic.hx, l_pic.ha),
                 placed(l_y_base, l_y_span, l_pic.h, l_pic.vy, l_pic.va),
                 l_pic.w, l_pic.h, CASE l_pic.z WHEN 'B' THEN 'B' ELSE 'M' END);
@@ -2116,7 +2130,7 @@ CREATE OR REPLACE PACKAGE BODY rpt_layout AS
                     l_part := g_lines(l_line).ini + l_fragments(j).run_index;
                     l_part_w := l_fragments(j).width_mm;
                     IF g_runs(l_part).img IS NOT NULL THEN
-                        rpt_pdf.image(static_image(g_runs(l_part).img), l_x,
+                        draw_image(g_runs(l_part).img, l_x,
                             l_y + GREATEST(l_h - g_runs(l_part).ih, 0),
                             g_runs(l_part).iw, g_runs(l_part).ih);
                     ELSE
