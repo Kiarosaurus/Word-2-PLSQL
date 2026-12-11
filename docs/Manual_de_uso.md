@@ -96,9 +96,9 @@ flowchart TD
 3. En el compilador, pulsa **Copiar el prompt** de esa ruta. Pégalo en un chat que lea imágenes y genere archivos, adjunta las capturas y cuéntale lo importante de la impresión: una página por grupo, títulos que se repiten o dónde van las firmas.
 4. Descarga el `.docx` y ábrelo. Compara los nombres con el diseño de Reports. El color de cada marcador te dice qué tan segura está la IA del nombre: verde es alta, amarillo media y violeta baja. Al terminar de revisar, pon en negro los marcadores que se deban imprimir en negro.
 
-**Siguiente paso.** Pulsa **Nuevo desde Word…** y elige el `.docx`. En **Reporte original**, elige el `.rdf` o el XML exportado: así el compilador aprovecha sus consultas, parámetros, fórmulas y máscaras.
+**Siguiente paso.** Pulsa **Nuevo desde Word…** y elige el `.docx`. En **Reporte original**, elige el `.rdf`, el `.rex` de Reports 6i o el XML exportado: así el compilador aprovecha sus consultas, parámetros, fórmulas y máscaras.
 
-> **RECUERDA ·** Las capturas sirven para dibujar el diseño, pero la lógica del reporte sale del `.rdf` o del XML. Revisa siempre los nombres y los resultados antes de usar el Word que te dio la IA.
+> **RECUERDA ·** Las capturas sirven para dibujar el diseño, pero la lógica del reporte sale del `.rdf`, del `.rex` o del XML. Revisa siempre los nombres y los resultados antes de usar el Word que te dio la IA.
 
 ### 02.B · Crea un reporte desde una idea
 
@@ -123,12 +123,14 @@ flowchart TD
 
 1. En **Proyectos**, pulsa **Nuevo desde Word…** y elige el `.docx`.
 2. En la ficha de creación, escribe el número de página de APEX si ya lo sabes y, si quieres, una descripción. La página ayuda a nombrar los filtros: en la demo, el filtro `:P_COD_ALUMNO` es `P71_COD_ALUMNO`.
-3. En **Reporte original**, elige el `.rdf` o `.xml` si estás migrando. Si es un reporte nuevo, déjalo vacío. Pulsa **Crear**.
+3. En **Reporte original**, elige el `.rdf`, `.rex` o `.xml` si estás migrando. Si es un reporte nuevo, déjalo vacío. Pulsa **Crear**.
 4. Pulsa **Abrir Word** para editar la plantilla. Guarda con **Ctrl+S** y mira **Problemas**. Para llegar al lugar de un problema en el Word, usa **Ir al lugar en Word** (cuando aparezca).
+
+> **DATO TÉCNICO ·** Reports 6i no convierte a XML. Si tu equipo solo tiene Reports 6i, elige igual el `.rdf`: el compilador lo convierte a `.rex` con RWCON60. Si no encuentra RWCON60, conviértelo tú en Reports Builder 6i (**Archivo › Administración › Convertir**, destino REX) y elige el `.rex`.
 
 **¿Te llegó un Word nuevo para un proyecto que ya tienes?** Ábrelo y pulsa **Reemplazar Word**. El compilador revisa el archivo nuevo antes de cambiarlo. Si quieres poder volver atrás, guarda antes una versión en **Versiones**. Tus consultas SQL, Page Items y ajustes se quedan como estaban. Si el Word está abierto, la ventana te pregunta si lo guardas o descartas los cambios. Con la ventana angosta, **Abrir Word**, **Reemplazar Word** y **Acomodar Word** están dentro del menú **Word**; **Compilar** siempre queda a la vista.
 
-Cada selector recuerda su última carpeta: **Nuevo desde Word…**, **Reporte original** (RDF o XML) y **Reemplazar Word** abren cada uno donde lo dejaste.
+Cada selector recuerda su última carpeta: **Nuevo desde Word…**, **Reporte original** (RDF, REX o XML) y **Reemplazar Word** abren cada uno donde lo dejaste.
 
 **Ordenar la lista.** En **Proyectos**, **Ordenar por** ordena los proyectos de cada carpeta por página, nombre (código del reporte), última modificación o estado. El botón de al lado le da la vuelta al orden: **A → Z** o **Z → A**, **Más recientes primero** o **Más antiguos primero**. La ventana recuerda lo que elijas.
 
@@ -151,7 +153,7 @@ Abre **SQL**, elige un `q_*.sql` de la lista y edita su `SELECT`. Para guardar, 
 
 ### 04.A · Ajusta las consultas importadas
 
-Si migras, el compilador ya importó las consultas del `.rdf` (o del XML exportado) que elegiste en **Reporte original** al crear el proyecto: son los `q_*.sql` que ves en la lista. Revisa joins, filtros, parámetros y orden. Si está disponible, compáralas con la versión base: el SQL tal como salió del `.rdf`.
+Si migras, el compilador ya importó las consultas del `.rdf` (o del `.rex` o el XML exportado) que elegiste en **Reporte original** al crear el proyecto: son los `q_*.sql` que ves en la lista. Revisa joins, filtros, parámetros y orden. Si está disponible, compáralas con la versión base: el SQL tal como salió del `.rdf`.
 
 ### 04.B · Agrega consultas nuevas
 

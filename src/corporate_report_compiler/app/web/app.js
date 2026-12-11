@@ -2572,7 +2572,7 @@ function reportsField() {
     if (picked.path) input.value = picked.path;
   }) }, "Examinar…");
   const clear = el("button", { type: "button", class: "link", onclick: () => { input.value = ""; } }, "Quitar");
-  return [el("label", { for: "reports" }, "Reporte original (.rdf o .xml, opcional)"),
+  return [el("label", { for: "reports" }, "Reporte original (.rdf, .rex o .xml, opcional)"),
     el("div", { class: "row" }, input, pick, clear),
     el("p", { class: "hint" }, "Con el reporte de Oracle Reports, el proyecto toma sus consultas, fórmulas y parámetros.")];
 }

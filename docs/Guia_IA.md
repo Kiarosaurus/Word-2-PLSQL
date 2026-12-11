@@ -112,7 +112,9 @@ No hay límite de filas: el volumen se controla con los filtros. Pruebe el repor
 
 ## Migración desde Oracle Reports
 
-Al crear el proyecto con **Nuevo desde Word…**, adjunta el `.rdf` o el XML exportado en **Reporte original** para importar el Modelo de Datos, que contiene consultas, grupos, fórmulas, resúmenes, parámetros y máscaras.
+Al crear el proyecto con **Nuevo desde Word…**, adjunta el `.rdf`, el `.rex` de Reports 6i o el XML exportado en **Reporte original** para importar el Modelo de Datos, que contiene consultas, grupos, fórmulas, resúmenes, parámetros y máscaras.
+
+- **Reports 6i.** Reports 6i no exporta XML, solo `.rex`. Si el equipo no tiene el `rwconverter` de Reports 12c pero sí `RWCON60` (Reports 6i), el compilador convierte el `.rdf` a `.rex` por su cuenta y lo lee. Si no encuentra ninguno de los dos (`REPORTS-001`), convierta el `.rdf` a `.rex` en Reports Builder 6i (**Archivo › Administración › Convertir**, destino REX) y elija el `.rex`. Un `.rex` dañado da `REPORTS-006` con la línea. Un código de Reports 6i que el compilador no conoce (otra función de resumen, otra condición de Data Link, una matriz) da `REPORTS-007` y queda pendiente: no se adivina.
 
 - `{{AUTO:F_CAMPO}}` usa el nombre del campo del Paper Layout (o su origen) y el compilador elige el marcador según el modelo y la posición: fuera del detalle, `FIELD`; en la fila que se repite, `COLUMN`; bajo el detalle, un resumen pasa a `SUM`. Si hay más de una lectura posible, avisa con `LAYOUT-TOKEN-010` y no adivina: escriba el marcador explícito, que siempre tiene prioridad.
 - Las fórmulas PL/SQL se convierten y quedan en `generado\codigo_reports\`. Lo que no se pudo convertir solo (por ejemplo, llamadas `SRW` que no tienen equivalente) aparece en **Problemas** (`LAYOUT-REPORTS-…`) con el archivo que hay que revisar.
@@ -170,7 +172,7 @@ Cada mensaje tiene un código `FAMILIA-NNN`. Los **errores** detienen la compila
 - **Versiones** permite guardar, describir, comparar, restaurar, marcar como permanente o eliminar una copia no permanente. Las versiones solo se crean con **Guardar versión**: la herramienta no guarda ninguna por su cuenta, tampoco al restaurar. Antes de una modificación grande, guarda una versión con descripción. Para sustituir solo la plantilla del proyecto abierto, usa **Reemplazar Word**. En un proyecto migrado, **Nombres del SQL** y **Nombres de Reports** cambian los nombres de los marcadores del Word sin cambiar el reporte.
 - **Proyecto** administra nombre, **Page Items**, **Cálculos**, fuentes y objetos del SQL según el proyecto. En **Archivos y APEX** están la carpeta y el asistente de publicación. **Ajustes** guarda en este equipo la disposición de Word, la maximización de Vista previa y su modo inicial. **Abrir la librería de imágenes…** muestra en una ventana las copias de Static Application Files: se agregan desde el Explorador y se renombran, editan en Paint, reemplazan o eliminan. **Exportar todos los packages…** primero valida cada proyecto (sin escribir en ellos) y muestra cuáles quedarían fuera, con su motivo y un botón para abrirlos; al aceptar, guarda en un solo `.sql` el package de los que compilan. No incluye la demo ni los `apex_process.sql`.
 
-Los selectores de **Nuevo desde Word…**, **Reporte original** (RDF o XML) y **Reemplazar Word** recuerdan carpetas independientes. Si la persona pregunta por un archivo que no aparece en el diálogo, indica primero qué selector está usando.
+Los selectores de **Nuevo desde Word…**, **Reporte original** (RDF, REX o XML) y **Reemplazar Word** recuerdan carpetas independientes. Si la persona pregunta por un archivo que no aparece en el diálogo, indica primero qué selector está usando.
 
 ## Cómo resolver una duda
 

@@ -161,8 +161,8 @@ def build_parser() -> argparse.ArgumentParser:
         "  apex-report-compiler proyecto crear --nombre ventas --consulta VENTAS=C:\\sql\\ventas.sql --pagina 42\n"
         "  apex-report-compiler proyecto crear --word C:\\Descargas\\ventas.docx --reemplazar")
     create.add_argument("--word", "--docx", dest="docx", type=Path, metavar="DOCX", help="Plantilla Word.")
-    create.add_argument("--reports", type=Path, metavar="RDF",
-                        help="Reporte original de Oracle Reports (.rdf o .xml), opcional con --word.")
+    create.add_argument("--reports", type=Path, metavar="REPORTE",
+                        help="Reporte original de Oracle Reports (.rdf, .rex de Reports 6i o .xml), opcional con --word.")
     create.add_argument("--nombre", "--name", dest="name", metavar="CODIGO",
                         help="Código del reporte, para crearlo desde archivos SQL (con --consulta).")
     create.add_argument("--consulta", "--query", dest="query", action="append", metavar="NOMBRE=RUTA.sql",
@@ -316,8 +316,8 @@ def build_parser() -> argparse.ArgumentParser:
     new.add_argument("--replace", "--reemplazar", dest="replace", action="store_true",
                      help="Vuelve a cargar el Word de un proyecto que ya existe.")
     new.add_argument("--reports", type=Path,
-                     help="Reporte original de Oracle Reports (.rdf o .xml): resuelve los marcadores con su Modelo "
-                          "de Datos.")
+                     help="Reporte original de Oracle Reports (.rdf, .rex de Reports 6i o .xml): resuelve los marcadores "
+                          "con su Modelo de Datos.")
     new.add_argument("--json", action="store_true", help="Imprime el resultado y los diagnósticos como JSON.")
     _add_debug(new)
     _add_review_options(new)

@@ -82,7 +82,7 @@ FAMILIES: tuple[Family, ...] = (
     Family("IO", "Lectura y escritura de archivos",
            "Cierre el Word y cualquier programa que tenga abierto el archivo, y repita.", _SEC_FILES),
     Family("GUIDE", "Crear o volver a cargar un proyecto", None, _SEC_FILES),
-    Family("REPORTS", "Lectura del .rdf o .xml de Oracle Reports", None, _SEC_REPORTS),
+    Family("REPORTS", "Lectura del .rdf, .rex o .xml de Oracle Reports", None, _SEC_REPORTS),
 )
 
 _CODE = re.compile(r"[A-Z]+(?:-[A-Z]+)*-\d{3}")
@@ -321,13 +321,18 @@ _ENTRIES: tuple[tuple[str, str, str | None, str | None], ...] = (
     ("PROJECT-110", "La consulta sigue siendo el esqueleto que crea la carga del Word.",
      "Pegue el SELECT real y conserve como alias las columnas que usa el Word.", None),
     # ---------------------------------------------------------------- Oracle Reports
-    ("REPORTS-001", "No se encontró rwconverter.exe.",
-     "Defina la variable RWCONVERTER o convierta el .rdf a .xml en Reports Builder.", None),
-    ("REPORTS-002", "rwconverter no pudo convertir el .rdf.",
-     "Convierta el .rdf a .xml en Reports Builder y use el .xml.", None),
-    ("REPORTS-003", "El reporte de Oracle no existe o no es .rdf ni .xml.", None, None),
+    ("REPORTS-001", "No se encontró rwconverter.exe (Reports 12c) ni RWCON60.EXE (Reports 6i).",
+     "Defina la variable RWCONVERTER o RWCON60, o convierta el .rdf en Reports Builder: a .xml en 12c, "
+     "a .rex en 6i (Reports 6i no convierte a XML).", None),
+    ("REPORTS-002", "rwconverter o RWCON60 no pudo convertir el .rdf.",
+     "Convierta el .rdf en Reports Builder (a .xml en 12c, a .rex en 6i) y use ese archivo.", None),
+    ("REPORTS-003", "El reporte de Oracle no existe o no es .rdf, .rex ni .xml.", None, None),
     ("REPORTS-004", "El XML no es un reporte de Oracle Reports o no se pudo leer.", None, None),
     ("REPORTS-005", "Una consulta del reporte no tiene un nombre utilizable.", None, None),
+    ("REPORTS-006", "El .rex está dañado.",
+     "Vuelva a convertir el .rdf a .rex con Reports 6i y no lo edite a mano; el mensaje indica la línea.", None),
+    ("REPORTS-007", "El .rex usa un código de Reports 6i que el compilador no conoce.",
+     "No se adivina: revise ese objeto en Reports Builder y complete a mano lo que quede pendiente.", None),
     # ---------------------------------------------------------------- SQL
     ("SQL-001", "La consulta está vacía.", None, None),
     ("SQL-002", "La consulta es demasiado larga.", None, None),

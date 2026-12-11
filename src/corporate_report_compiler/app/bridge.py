@@ -844,7 +844,7 @@ class Api:
 
     @_guard
     def pick_rdf(self, directory: str | None = None) -> dict[str, Any]:
-        path = self._pick(("Oracle Reports (*.rdf;*.RDF;*.xml)", "Todos los archivos (*.*)"), directory)
+        path = self._pick(("Oracle Reports (*.rdf;*.rex;*.xml)", "Todos los archivos (*.*)"), directory)
         if path is None:
             return {"path": None, "name": None}
         source = Path(path)

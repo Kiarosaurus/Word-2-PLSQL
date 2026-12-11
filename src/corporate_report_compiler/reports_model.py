@@ -6,6 +6,10 @@ resúmenes, parámetros, Data Links y los campos del diseño con su Origen. Con
 eso, en el Word basta escribir el nombre que se ve en Reports
 (``{{FIELD:F_96}}``, ``{{COLUMN:INTERES2}}``, ``{{SUM:F_108}}``) y el
 compilador averigua a qué consulta pertenece cada dato.
+
+Reports 6i (``RWCON60``) no exporta XML, solo ``.rex``: un ``.rex`` se lee con
+:mod:`reports_rex`, que escribe el mismo XML. Sin el ``rwconverter`` de 12c, un
+``.rdf`` se convierte a ``.rex`` con ``RWCON60`` y sigue ese camino.
 """
 
 from __future__ import annotations
@@ -34,6 +38,12 @@ RWCONVERTER_CANDIDATES = (
     r"C:\oracle\Middleware\Oracle_Home\bin\rwconverter.exe",
 )
 RWCONVERTER_TIMEOUT = 300
+# Reports 6i: RWCON60 convierte un .rdf a .rex en un segundo, sin conexión ni ventanas (batch=yes).
+RWCON60_CANDIDATES = (
+    r"C:\orant\BIN\RWCON60.EXE",
+    r"D:\orant\BIN\RWCON60.EXE",
+)
+RWCON60_TIMEOUT = 120
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,6 +153,136 @@ def find_rwconverter() -> Path | None:
             return Path(candidate)
     found = shutil.which("rwconverter")
     return Path(found) if found else None
+
+
+def _registry_oracle_homes() -> list[Path]:
+    """ORACLE_HOME de las instalaciones registradas en Windows (Reports 6i vive en HOME0)."""
+
+    try:
+        import winreg
+    except ImportError:                     # fuera de Windows no hay registro
+        return []
+    homes: list[Path] = []
+    for base in (r"SOFTWARE\WOW6432Node\ORACLE", r"SOFTWARE\ORACLE"):
+        try:
+            root = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base)
+        except OSError:
+            continue
+        with root:
+            keys = [base]
+            index = 0
+            while True:
+                try:
+                    keys.append(f"{base}\\{winreg.EnumKey(root, index)}")
+                except OSError:
+                    break
+                index += 1
+        for name in keys:
+            try:
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, name) as key:
+                    value, _kind = winreg.QueryValueEx(key, "ORACLE_HOME")
+            except OSError:
+                continue
+            if value and Path(value) not in homes:
+                homes.append(Path(value))
+    return homes
+
+
+def find_rwcon60() -> Path | None:
+    """RWCON60.EXE de Reports 6i: variable RWCON60, ORACLE_HOME del registro, C:\\orant o el PATH."""
+
+    configured = os.environ.get("RWCON60")
+    candidates = ([Path(configured)] if configured else [])
+    candidates += [home / "BIN" / "RWCON60.EXE" for home in _registry_oracle_homes()]
+    candidates += [Path(candidate) for candidate in RWCON60_CANDIDATES]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    found = shutil.which("rwcon60")
+    return Path(found) if found else None
+
+
+def _missing_converter(diagnostics: Diagnostics) -> None:
+    diagnostics.error(
+        "REPORTS-001",
+        "No se encontró rwconverter.exe (Reports 12c) ni RWCON60.EXE (Reports 6i) para leer el .rdf.",
+        suggestion="Defina la variable RWCONVERTER o RWCON60 con la ruta del programa. Sin ellos, convierta el "
+                   ".rdf en Reports Builder y use el archivo convertido: en 12c a .xml (Archivo > Convertir); "
+                   "en 6i a .rex, porque Reports 6i no convierte a XML (Archivo > Administración > Convertir, "
+                   "destino REX, o por consola: RWCON60 stype=rdffile source=x.rdf dtype=rexfile dest=x.rex "
+                   "batch=yes).",
+    )
+
+
+def convert_rdf_6i(rdf: Path, work_dir: Path, diagnostics: Diagnostics, tool: Path | None = None) -> Path | None:
+    """Convierte un .rdf a .rex con RWCON60 (Reports 6i) dentro de ``work_dir``.
+
+    RWCON60 no pide conexión, no abre ventanas con ``batch=yes`` y tarda alrededor de un segundo.
+    Si falla, termina con código distinto de 0 y escribe el error (REP-xxxx) en ``reports.log``
+    de su carpeta de trabajo: por eso corre en ``work_dir``. El .rdf se copia allí con un nombre
+    ASCII, porque RWCON60 es un programa ANSI y no lee rutas con caracteres fuera de cp1252.
+    """
+
+    tool = tool or find_rwcon60()
+    if tool is None:
+        _missing_converter(diagnostics)
+        return None
+    source, destination, log = work_dir / "origen.rdf", work_dir / "origen.rex", work_dir / "reports.log"
+    try:
+        for stale in (destination, log):               # de una conversión anterior en la misma carpeta
+            stale.unlink(missing_ok=True)
+        shutil.copyfile(rdf, source)
+    except OSError as exc:
+        diagnostics.error("REPORTS-002", f"No se pudo copiar el .rdf para convertirlo. {explain_error(exc, rdf)}",
+                          location=str(rdf))
+        return None
+    try:
+        completed = subprocess.run(
+            [str(tool), "stype=rdffile", f"source={source}", "dtype=rexfile", f"dest={destination}",
+             "batch=yes", "overwrite=yes"],
+            check=False,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=RWCON60_TIMEOUT,
+            cwd=str(work_dir),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except subprocess.TimeoutExpired:
+        diagnostics.error(
+            "REPORTS-002",
+            f"RWCON60 (Reports 6i) excedió el límite de {RWCON60_TIMEOUT} "
+            "segundos al convertir el .rdf a .rex.",
+            location=str(rdf),
+            suggestion=_REX_BY_HAND,
+        )
+        return None
+    except OSError as exc:
+        diagnostics.error("REPORTS-002", f"No se pudo ejecutar RWCON60 (Reports 6i). {explain_error(exc)}",
+                          location=str(rdf), suggestion=_REX_BY_HAND)
+        return None
+    finally:
+        source.unlink(missing_ok=True)
+    if not destination.is_file() or destination.stat().st_size == 0:
+        try:
+            detail = " ".join(log.read_text(encoding="cp1252", errors="replace").split())
+        except OSError:
+            detail = ""
+        detail = detail or " ".join((completed.stderr or completed.stdout or "").split())
+        detail = detail.replace(str(source), str(rdf))      # el usuario reconoce su .rdf, no la copia
+        diagnostics.error(
+            "REPORTS-002",
+            f"RWCON60 (Reports 6i) terminó con código {completed.returncode} y no generó el .rex"
+            + (f": {detail[-800:]}" if detail else "."),
+            location=str(rdf),
+            suggestion=_REX_BY_HAND,
+        )
+        return None
+    return destination
+
+
+_REX_BY_HAND = ("Abra el .rdf en Reports Builder 6i para comprobar que no esté dañado, conviértalo a .rex "
+                "(Archivo > Administración > Convertir, destino REX) y elija ese .rex como reporte original.")
 
 
 def _env_get(environment: dict[str, str], name: str) -> str | None:
@@ -287,12 +427,7 @@ def convert_rdf(rdf: Path, destination: Path, diagnostics: Diagnostics) -> Path 
 
     tool = find_rwconverter()
     if tool is None:
-        diagnostics.error(
-            "REPORTS-001",
-            "No se encontró rwconverter.exe de Oracle Reports para leer el .rdf.",
-            suggestion="Defina la variable RWCONVERTER con su ruta, o convierta el .rdf a .xml en Reports Builder "
-                       "(Archivo > Convertir) y use el .xml.",
-        )
+        _missing_converter(diagnostics)
         return None
     try:
         environment, launcher = _rwconverter_environment(tool)
@@ -340,7 +475,7 @@ LEGACY_TEMP_PREFIX = "reports-xml-"     # versiones anteriores convertían en %T
 
 
 def discard_conversion(path: Path | None) -> None:
-    """Borra el XML temporal convertido de ``path`` (.rdf) una vez copiado al proyecto."""
+    """Borra el XML temporal convertido de ``path`` (.rdf o .rex) una vez copiado al proyecto."""
 
     if path is None:
         return
@@ -351,23 +486,44 @@ def discard_conversion(path: Path | None) -> None:
             shutil.rmtree(folder, ignore_errors=True)
 
 
-def reports_xml(path: Path, diagnostics: Diagnostics, work_dir: Path | None = None) -> Path | None:
-    """Ruta a un XML del Modelo de Datos: el mismo archivo si es .xml, o el convertido si es .rdf.
+def _convert(path: Path, target_dir: Path, diagnostics: Diagnostics) -> Path | None:
+    """XML del Modelo de Datos de un .rdf o .rex, escrito en ``target_dir``."""
 
-    El .rdf se convierte en ``proyectos/_temporal/rwconverter/<nombre>-xxxx/`` (o en
-    ``work_dir``); quien lo copie al proyecto debe llamar a :func:`discard_conversion`.
+    from .reports_rex import rex_to_xml
+
+    destination = target_dir / f"{path.stem}.xml"
+    if path.suffix.lower() == ".rex":
+        return rex_to_xml(path, destination, diagnostics)
+    if find_rwconverter() is not None:                  # Reports 12c da el XML directamente
+        return convert_rdf(path, destination, diagnostics)
+    rwcon60 = find_rwcon60()
+    if rwcon60 is None:
+        _missing_converter(diagnostics)
+        return None
+    # Reports 6i no convierte a XML: .rdf -> .rex con RWCON60, y el .rex se lee como si lo hubieran elegido.
+    rex = convert_rdf_6i(path, target_dir, diagnostics, rwcon60)
+    return rex_to_xml(rex, destination, diagnostics) if rex is not None else None
+
+
+def reports_xml(path: Path, diagnostics: Diagnostics, work_dir: Path | None = None) -> Path | None:
+    """Ruta a un XML del Modelo de Datos: el mismo archivo si es .xml, o el convertido si es .rdf o .rex.
+
+    El .rdf (con rwconverter de 12c, o con RWCON60 de 6i pasando por .rex) y el .rex se convierten
+    en ``proyectos/_temporal/rwconverter/<nombre>-xxxx/`` (o en ``work_dir``); quien copie el XML
+    al proyecto debe llamar a :func:`discard_conversion`.
     """
 
     path = Path(path)
     if path.suffix.lower() == ".xml":
         return path if path.is_file() else None
-    if path.suffix.lower() != ".rdf":
-        diagnostics.error("REPORTS-003", "El reporte de Oracle debe ser un .rdf o un .xml.", location=str(path))
+    if path.suffix.lower() not in (".rdf", ".rex"):
+        diagnostics.error("REPORTS-003", "El reporte de Oracle debe ser un .rdf, un .rex o un .xml.",
+                          location=str(path))
         return None
     if not path.is_file():
         diagnostics.error("REPORTS-003", "No existe el archivo del reporte de Oracle.", location=str(path))
         return None
-    # rwconverter tarda varios segundos: se reutiliza la conversión del mismo .rdf sin cambios.
+    # rwconverter tarda varios segundos: se reutiliza la conversión del mismo archivo sin cambios.
     stat = path.stat()
     key = (str(path.resolve()).lower(), stat.st_mtime_ns, stat.st_size)
     cached = _CONVERTED.get(key)
@@ -380,7 +536,7 @@ def reports_xml(path: Path, diagnostics: Diagnostics, work_dir: Path | None = No
         diagnostics.error("REPORTS-002", f"No se pudo crear la carpeta temporal de la conversión: {exc}",
                           location=str(RWCONVERTER_DIR))
         return None
-    converted = convert_rdf(path, target_dir / f"{path.stem}.xml", diagnostics)
+    converted = _convert(path, target_dir, diagnostics)
     if converted is not None:
         _CONVERTED[key] = converted
     elif not work_dir:

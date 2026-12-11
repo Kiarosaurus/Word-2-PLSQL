@@ -951,7 +951,7 @@ def import_docx(
     El DOCX se valida antes de tocar ningún archivo. Si la carpeta ya tiene
     archivos de una carga anterior, se exige ``replace=True``; los archivos que se
     reemplazan no se guardan como versión (solo una copia temporal por si falla). Con
-    ``reports`` (el .rdf o .xml del Oracle Reports original), los marcadores se
+    ``reports`` (el .rdf, .rex o .xml del Oracle Reports original), los marcadores se
     resuelven con su Modelo de Datos y cada consulta se crea con su SQL real.
     """
 
@@ -1033,7 +1033,7 @@ def _size(path: Path) -> int:
 def temporary_files(projects_root: Path | None = None, *, system_temp: Path | None = None) -> list[TemporaryItem]:
     """Archivos que la herramienta deja y se pueden borrar sin perder ningún proyecto.
 
-    - ``proyectos/_temporal/``: conversiones de rwconverter (.rdf -> .xml) que quedaron
+    - ``proyectos/_temporal/``: conversiones de rwconverter o RWCON60 (.rdf o .rex -> .xml) que quedaron
       a medias (el XML útil ya está en ``generado/<nombre>.reports.xml``).
     - ``*.bak``: copias que dejaban versiones anteriores de la herramienta al recargar un DOCX.
     - Carpetas ``.<nombre>-xxxxxxxx`` que deja una compilación interrumpida, o una versión
