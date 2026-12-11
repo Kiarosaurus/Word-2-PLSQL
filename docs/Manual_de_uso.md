@@ -298,7 +298,7 @@ Un Word que viene de Oracle Reports trae los nombres de su diseño, como `{{FIEL
 ### Pon un logo, firma o sello desde APEX
 
 1. En tu aplicación APEX, abre **Shared Components → Static Application Files** y sube el JPG o PNG. Anota el nombre exacto, con mayúsculas, espacios y extensión. Para PNG, el esquema necesita Oracle JVM y `sql/rpt_zlib.sql` instalado.
-2. En **Ajustes → Imágenes de APEX**, pulsa **Agregar imágenes…** y elige tu copia del mismo archivo. Si no se llama igual que en APEX, usa **Renombrar**. Así ves la imagen real en Word y en Vista previa; el PDF siempre usa la de APEX.
+2. En **Ajustes → Imágenes de APEX**, pulsa **Abrir la librería de imágenes…**, luego **Agregar imágenes…**, y elige tu copia del mismo archivo. Si no se llama igual que en APEX, usa **Renombrar**. Así ves la imagen real en Word y en Vista previa; el PDF siempre usa la de APEX.
 3. En Word, pon el cursor en la celda o el párrafo. En **Insertar**, busca **Imagen estática de APEX** y pulsa **Insertar…**. Elige la imagen del catálogo (con doble clic se inserta al momento), su tamaño en milímetros y la **Ubicación**: **En línea con el texto** para logos y firmas, **Delante del texto** para un sello sobre la firma y **Detrás del texto** para un fondo. Pulsa **Insertar en Word**.
 4. Si la imagen no está en el catálogo, escribe su nombre: en Word queda un recuadro gris y en Vista previa ves el nombre. Si ya está en el Word, selecciónala antes de **Insertar en Word** y solo se le asigna el archivo. Luego guarda, compila e instala los motores actualizados.
 
@@ -325,7 +325,7 @@ Un Word que viene de Oracle Reports trae los nombres de su diseño, como `{{FIEL
 
 *Figura 15. En Ajustes eliges cómo se acomodan las ventanas, guardas tus imágenes de APEX y exportas todos los packages.*
 
-**Ajustes.** Decide si Word se acomoda al lado del compilador, si Vista previa se agranda cuando Word está abierto y con qué datos inventados abre cada proyecto. En **Imágenes de APEX** guardas copias de tus logos, firmas y sellos para verlas en Word y en Vista previa. Cada una se puede renombrar, editar en Paint, reemplazar o eliminar, y su nombre debe ser el mismo que en APEX. Estos ajustes se guardan en tu equipo. Aquí también están los datos de contacto por si tienes dudas.
+**Ajustes.** Decide si Word se acomoda al lado del compilador, si Vista previa se agranda cuando Word está abierto y con qué datos inventados abre cada proyecto. En **Imágenes de APEX**, **Abrir la librería de imágenes…** muestra tus logos, firmas y sellos para verlos en Word y en Vista previa. Ahí los agregas, y cada uno se puede renombrar, editar en Paint, reemplazar o eliminar; su nombre debe ser el mismo que en APEX. Estos ajustes se guardan en tu equipo. Aquí también están los datos de contacto por si tienes dudas.
 
 **Exportar todos los packages.** Pulsa **Exportar todos los packages…**: se revisan tus proyectos sin tocar sus archivos (la demo no entra) y ves cuáles no se exportarían y por qué; con **Abrir** vas a cada uno. Con **Aceptar** eliges dónde guardar un solo `.sql` con los demás.
 
@@ -448,6 +448,7 @@ Todo lo que haces en la ventana también se puede hacer desde la terminal, por e
 | Sale una línea que no quieres entre filas, o en celdas vacías | [06 · Revisa Vista previa](#06--revisa-problemas-y-vista-previa) | Marca **Bordes**, pulsa la celda y elige **0 pt** en **Ancho**. |
 | El total general se repite en cada grupo | [07 · Usa Insertar](#07--usa-insertar-para-colocar-marcadores) | Mueve su fila debajo de la fila `{{GROUP_END_…}}`. |
 | Falta un dato o una consulta | [04 · Ajusta el SQL](#04--escribe-o-ajusta-las-consultas-sql) | Compara el alias del `SELECT` con el marcador del Word. |
+| En el PDF sale un recuadro punteado con el nombre de una imagen | [07 · Usa Insertar](#07--usa-insertar-para-colocar-marcadores) | APEX no tiene ese archivo: súbelo a Static Application Files o corrige el nombre en la imagen del Word. |
 | Ya compilaste y el PDF de APEX no cambia | [09 · Prepara la instalación](#09--compila-y-prepara-la-instalación) | Vuelve a ejecutar `rpt_<reporte>.sql` en el esquema correcto. |
 
 Si la tarjeta no te alcanza, adjúntale a una IA la [Guía para IA](Guia_IA.md), el código del problema y el Word o SQL que corresponda. Cuando compartas ejemplos, usa datos inventados.
@@ -471,7 +472,7 @@ Lo esencial en una hoja. Imprímela o tenla a mano mientras trabajas.
 | Generar el package | **Compilar** → **Paso a paso para APEX** |
 | Borrar un proyecto | Botón rojo **Borrar** (pide confirmarlo dos veces) |
 | Instalar todos los reportes de una vez | **Ajustes** → **Exportar todos los packages…** |
-| Poner un logo, firma o sello | **Ajustes** → **Imágenes de APEX** → **Agregar imágenes…**; luego **Insertar** → **Insertar…** |
+| Poner un logo, firma o sello | **Ajustes** → **Abrir la librería de imágenes…** → **Agregar imágenes…**; luego **Insertar** → **Insertar…** |
 | Quitar o cambiar una línea de una tabla | **Vista previa** → **Bordes** → clic en la celda → elige ancho, tipo o color (se aplica solo) |
 
 | Marcador | Para qué | Ejemplo |

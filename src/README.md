@@ -50,7 +50,7 @@ La **Vista previa** (`preview.py`) repite la parada 6 en Python, con datos inven
 | `docx_reader.py` | Ayudantes de `layout_reader`: fuentes, estilos reales de cada texto y contenido que no se admite. |
 | `markers.py` | El catálogo de marcadores (`{{FIELD:…}}`, `{{COLUMN:…}}`, `{{SUM:…}}`, `{{GROUP_END_…}}`…). |
 | `placeholders.py` | Reconoce marcadores sin completar (`{{COLUMN:}}`). |
-| `layout_images.py` | Logos, firmas y sellos: el Word marca el lugar y APEX pone la imagen. |
+| `layout_images.py` | Logos, firmas y sellos: el Word marca el lugar y APEX pone la imagen (Texto alternativo `static:archivo`). También el recuadro gris que marca el lugar al insertar. |
 | `source_map.py` | Recuerda de qué tabla, fila y celda del Word sale cada cosa. Así cada error dice «fila 3, columna 2». |
 | `border_overrides.py` | Los bordes elegidos en **Vista previa → Bordes** para tablas de datos (`border_overrides` del `.report.json`). |
 
@@ -63,6 +63,7 @@ La **Vista previa** (`preview.py`) repite la parada 6 en Python, con datos inven
 | `emitter.py` | Escribe JSON ordenado y textos seguros para Oracle. |
 | `apex_guide.py` | El **Paso a paso para APEX** que ves después de compilar. |
 | `sources.py` | De qué tablas y funciones lee cada consulta (pestaña **Proyecto → Tablas y funciones**). |
+| `calculations.py` | Los cálculos del proyecto (`calculated` y `totals`): columnas calculadas, datos de `REPORTE` y totales con nombre, que se vuelven funciones del package. |
 
 ### SQL
 
@@ -79,6 +80,7 @@ La **Vista previa** (`preview.py`) repite la parada 6 en Python, con datos inven
 | `reports_convert.py` | Pasa el código de Reports (fórmulas, filtros) al package del reporte. |
 | `object_triggers.py` | Compara los disparadores de formato del RDF con el Word. |
 | `trigger_detail.py` | Explica un disparador que oculta datos y no se pudo convertir. |
+| `reports_names.py` | **Word → Nombres del SQL / de Reports**: cambia los marcadores entre `F_96` y `CONSULTA.NOMBRE`, con una anotación oculta por marcador y los alias de `sql_names`. Al compilar, los devuelve en memoria a su nombre de Reports. |
 
 ### Mensajes y errores
 
@@ -107,7 +109,8 @@ La **Vista previa** (`preview.py`) repite la parada 6 en Python, con datos inven
 | `app/bridge.py` | Arranca la ventana (pywebview) y expone las funciones que llama la página. |
 | `app/service.py` | **Lo que hace cada botón**, sin interfaz: abrir, validar, compilar, borrar, Vista previa… Clase `Workbench`. |
 | `app/watcher.py` | Vigila el Word y los SQL: al guardar, vuelve a validar solo. |
-| `app/word_link.py` | Habla con Word por COM: llevar el cursor a un error, insertar marcadores, cerrar o guardar. |
+| `app/word_link.py` | Habla con Word por COM: llevar el cursor a un error, insertar marcadores e imágenes, cerrar o guardar. |
+| `app/image_catalog.py` | La librería de imágenes de **Ajustes**: copias de Static Application Files en `proyectos/.imagenes/` para verlas en Word y en Vista previa. |
 | `app/preview_edit.py` | Cambios en el Word hechos desde la Vista previa (rótulos, filas de títulos, bordes de tablas fijas). |
 | `app/web/` | La página de la ventana: `index.html`, `app.js` y `app.css`. |
 
@@ -129,6 +132,9 @@ La **Vista previa** (`preview.py`) repite la parada 6 en Python, con datos inven
 | Un botón de la ventana no responde | `app/web/app.js` → `app/bridge.py` → `app/service.py` |
 | Word no reacciona (insertar, ir al lugar) | `app/word_link.py` |
 | Una versión no se guarda o no se restaura | `versions.py` |
+| Un cálculo no compila o da otro valor | `calculations.py` y su archivo en `generado/calculos/` |
+| Un marcador cambia de nombre al pasar a nombres del SQL | `reports_names.py` (`Namer`, `switch`) |
+| Una imagen no sale, o sale el recuadro con su nombre | `layout_images.py`; en el PDF, `draw_image` de `sql/rpt_layout.pkb` |
 
 > 💡 **CONSEJO ·** Cada mensaje de **Problemas** trae un código. Búscalo en todo el código y llegarás directo a la línea que lo produjo: `grep -rn "LAYOUT-TABLE-010" src`.
 

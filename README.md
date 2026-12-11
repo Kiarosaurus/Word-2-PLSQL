@@ -25,7 +25,7 @@ Para instalar en un equipo sin conexión, consulte [Instalar sin Internet](docs/
 | `sql/` | Motores reutilizables de Oracle y guía de instalación. |
 | `docs/` | Manual, guía para IA, prompts y capturas. |
 | `demo/` | Ejemplo ficticio reproducible que se puede compartir. |
-| `proyectos/` | Carpeta de trabajo local. Guarda Word, consultas, definiciones, resultados de compilación y versiones. Git la ignora completa. |
+| `proyectos/` | Carpeta de trabajo local. Guarda Word, consultas, definiciones, resultados de compilación, versiones y, en `.imagenes/`, la librería de imágenes de **Ajustes**. Git la ignora completa. |
 
 `Abrir compilador.bat` prepara el entorno de Windows y llama a `scripts/launch_app.pyw` para abrir la ventana. `scripts/launch_compiler.py` permite usar la línea de comandos desde una copia del repositorio. `scripts/Preparar dependencias.bat` descarga a `vendor/wheels/` los paquetes de `requirements.txt` para instalar sin Internet. `pyproject.toml` define el paquete y sus puntos de entrada al instalarlo con Python.
 

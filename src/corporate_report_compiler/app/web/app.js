@@ -1235,19 +1235,57 @@ async function loadImages() {
 
 function renderImageSettings() {
   const count = images.list.length;
-  $("images-count").textContent = count ? `${count} ${count === 1 ? "imagen" : "imágenes"}` : "Aún no hay imágenes.";
-  $("images-list").replaceChildren(...images.list.map((item) => el("div", { class: "image-tile" },
+  $("images-count").textContent = count ? `${count} ${count === 1 ? "imagen" : "imágenes"} en la librería.`
+    : "Aún no hay imágenes en la librería.";
+  if (images.grid) fillImageLibrary(images.grid, images.pick);
+}
+
+// La librería se abre en una ventana. Cada acción cierra la ventana (pick) y, al terminar, vuelve a abrirse.
+function fillImageLibrary(grid, pick) {
+  grid.replaceChildren(...(images.list.length ? images.list.map((item) => el("div", { class: "image-tile" },
     imageThumb(item), el("code", {}, item.name), imageMeta(item),
     el("span", { class: "tile-actions" },
-      el("button", { class: "link", onclick: () => run(() => renameImage(item.name)) }, "Renombrar"),
+      el("button", { class: "link", onclick: () => pick({ action: "rename", name: item.name }) }, "Renombrar"),
       el("button", { class: "link", title: "Abrir en Paint; al guardar, la imagen se actualiza aquí",
-                     onclick: () => run(async () => {
-                       await call("image_edit", item.name);
-                       toast("Edite y guarde en Paint: al volver a esta ventana, la imagen se actualiza.");
-                     }) }, "Editar"),
+                     onclick: () => pick({ action: "edit", name: item.name }) }, "Editar"),
       el("button", { class: "link", title: "Cambiar la imagen por otro archivo, con el mismo nombre",
-                     onclick: () => run(() => replaceImage(item.name)) }, "Reemplazar"),
-      el("button", { class: "link danger", onclick: () => run(() => deleteImage(item.name)) }, "Eliminar")))));
+                     onclick: () => pick({ action: "replace", name: item.name }) }, "Reemplazar"),
+      el("button", { class: "link danger", onclick: () => pick({ action: "delete", name: item.name }) }, "Eliminar"))))
+    : [el("p", { class: "empty" }, "Aún no hay imágenes. Pulse «Agregar imágenes…» y elija sus copias de los archivos de Static Application Files.")]));
+}
+
+async function openImageLibrary() {
+  await loadImages();
+  for (;;) {
+    $("modal").classList.add("images");
+    let choice;
+    try {
+      choice = await ask({ title: "Librería de imágenes de APEX", body: (finish) => {
+        images.grid = el("div", { class: "image-grid library" });
+        images.pick = finish;
+        fillImageLibrary(images.grid, finish);
+        return [el("p", { class: "hint" }, "Copias de los archivos de Static Application Files, para verlas en Word y en Vista previa. El PDF siempre usa el archivo de APEX."),
+                images.grid];
+      }, buttons: [{ label: "Agregar imágenes…", value: { action: "add" } }, { label: "Cerrar", value: null, primary: true }] });
+    } finally {
+      $("modal").classList.remove("images");
+      images.grid = null;
+      images.pick = null;
+    }
+    if (!choice) return;
+    try {
+      if (choice.action === "add") await addImages();
+      if (choice.action === "rename") await renameImage(choice.name);
+      if (choice.action === "replace") await replaceImage(choice.name);
+      if (choice.action === "delete") await deleteImage(choice.name);
+      if (choice.action === "edit") {
+        await call("image_edit", choice.name);
+        toast("Edite y guarde en Paint: al volver a esta ventana, la imagen se actualiza.");
+      }
+    } catch (error) {
+      toast(error.message || String(error));
+    }
+  }
 }
 
 async function addImages() {
@@ -3428,9 +3466,9 @@ function bind() {
   updateMarkerFormat(true);
   $("mk-block").addEventListener("click", () => run(insertBlock));
   $("mk-image-insert").addEventListener("click", () => run(insertStaticImage));
-  $("images-add").addEventListener("click", () => run(addImages));
-  // Al volver de Paint (Editar), el catálogo muestra la imagen guardada.
-  window.addEventListener("focus", () => { if (state.tab === "settings" && images.loaded) run(loadImages); });
+  $("images-open").addEventListener("click", () => run(openImageLibrary));
+  // Al volver de Paint (Editar), la librería abierta muestra la imagen guardada.
+  window.addEventListener("focus", () => { if (images.grid) run(loadImages); });
   $("mk-image-help").addEventListener("click", () => run(showStaticImageHelp));
   for (const button of document.querySelectorAll(".segmented button")) {
     button.addEventListener("click", () => setPreviewMode(button.dataset.mode));
