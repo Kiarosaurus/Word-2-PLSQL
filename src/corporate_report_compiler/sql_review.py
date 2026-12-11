@@ -433,6 +433,10 @@ def expectations(definition: dict[str, Any] | None) -> dict[str, QueryExpectatio
                 walk(child, query)
 
     walk(layout, None)
+    # Fórmulas, totales y cálculos del proyecto: los calcula el motor, no salen del SELECT.
+    model = ((definition.get("reports") or {}).get("model") or {})
+    computed = {str(name).upper() for key in ("formulas", "placeholders", "summaries")
+                for name in (model.get(key) or {})}
     found: dict[str, QueryExpectation] = {}
     for name, query in (definition.get("queries") or {}).items():
         upper = str(name).upper()
@@ -443,6 +447,7 @@ def expectations(definition: dict[str, Any] | None) -> dict[str, QueryExpectatio
         columns = [str(column or "").upper() for column in query.get("columns") or []] or None
         if columns is not None:
             used = [column for column in used if column in columns]   # fórmulas y resúmenes no salen del SQL
+        used = [column for column in used if column not in computed]
         found[str(query.get("file"))] = QueryExpectation(upper, str(query.get("file")), columns, used,
                                                           groups.get(upper, []))
     return found
@@ -465,7 +470,8 @@ def check_against_report(info: SelectInfo, expected: QueryExpectation) -> list[S
                 first.line, first.column, first.length, ERROR, "SQL-REV-010",
                 f"El Word usa {expected.query}.{column}, pero la consulta no devuelve una columna {column}.",
                 f"¿Es {close[0]}? Use el mismo nombre (o un alias: … AS {column})." if close
-                else f"Agregue la columna al SELECT (con alias AS {column} si es una expresión)."))
+                else f"Agregue la columna al SELECT (con alias AS {column} si es una expresión), o créela "
+                     "como columna calculada (pestaña SQL › + Cálculo)."))
     issues += _order_issues(info, expected)
     return issues
 
@@ -546,6 +552,10 @@ def _order_issues(info: SelectInfo, expected: QueryExpectation) -> list[SqlIssue
 def review_text(text: str, relative: str, expected: QueryExpectation | None = None) -> list[SqlIssue]:
     """Revisión de un SQL del proyecto (``relative``: ruta en generado/, como q_x.sql)."""
 
+    from .calculations import CALC_DIR
+
+    if relative.replace("\\", "/").startswith(f"{CALC_DIR}/"):
+        return []           # cálculo: una cuenta o un bloque PL/SQL, no un SELECT (lo revisa la validación)
     parsed = _parse(_prepare(text))
     issues = check_syntax(text, parsed)
     if expected is not None and not any(issue.severity == ERROR for issue in issues):

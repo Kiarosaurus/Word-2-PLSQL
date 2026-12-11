@@ -102,6 +102,11 @@ input::placeholder { color: var(--faint); }
 }
 .word-menu-panel button { display: block; width: 100%; text-align: left; border-color: transparent; }
 .word-menu-panel button:hover { background: var(--accent-wash); }
+.word-menu-panel .names-entry { border-top: 1px solid var(--rule); border-radius: 0; margin-top: 2px; }
+.word-menu-panel .names-entry + .names-entry { border-top: 0; margin-top: 0; }
+.names-examples { margin: 4px 0 8px; padding-left: 18px; }
+.names-examples li { margin: 2px 0; }
+.names-added { margin: 4px 0 8px; }
 .project-bar { flex-direction: column; align-items: stretch; gap: 10px; }
 #project > .project-bar {
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
@@ -554,6 +559,15 @@ code, .code { font-family: var(--mono); font-size: 12px; }
 .card .facts { margin: 6px 0 4px; }
 .card .check { display: flex; gap: 6px; align-items: baseline; }
 .settings-card { max-width: 760px; }
+.settings-card .hint { max-width: none; }   /* la tarjeta ya limita el ancho */
+/* Resultado de «Exportar todos los packages»: un renglón por proyecto con su botón Abrir. */
+.dialog .body ul.export-list { list-style: none; margin: 6px 0 10px; padding: 0; max-height: 260px; overflow: auto;
+               border: 1px solid #dde3ea; border-radius: 6px; }
+.modal .export-row { display: flex; margin: 0; align-items: center; gap: 12px; padding: 7px 10px; border-top: 1px solid #edf0f3; }
+.export-row:first-child { border-top: 0; }
+.export-row > div { flex: 1; min-width: 0; }
+.export-row p { margin: 2px 0 0; overflow-wrap: anywhere; }
+.export-row button { flex: none; }
 .settings-card > label:not(.check) { display: flex; flex-direction: column; gap: 5px; max-width: 320px; }
 .settings-card > label:not(.check) select { width: 100%; }
 .contact-card p { margin: 6px 0; }
@@ -565,6 +579,19 @@ code, .code { font-family: var(--mono); font-size: 12px; }
 .admin-table { border-collapse: collapse; width: 100%; font-size: 12px; }
 .admin-table th, .admin-table td { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--rule); }
 .admin-table input { width: 100%; font-family: var(--mono, monospace); }
+.admin-table .calc-actions { white-space: nowrap; text-align: right; }
+.dialog:has(.calc-form) { max-width: 640px; }
+.calc-form { display: grid; gap: 8px; }
+.calc-form select { width: 100%; }
+.calc-form label { margin: 0; }
+.calc-form label.check { font-weight: 400; font-size: 13px; }
+.calc-form > label:not(.check):not(.calc-kind) { display: grid; gap: 3px; font-size: 12px; color: var(--muted); }
+.calc-form .calc-kind { display: flex; gap: 8px; align-items: flex-start; padding: 6px 8px; border: 1px solid var(--rule);
+                        border-radius: 6px; cursor: pointer; font-size: 13px; }
+.calc-form .calc-kind:has(input:checked) { border-color: var(--accent); background: #f3f7fc; }
+.calc-form .calc-kind input { margin-top: 3px; }
+.calc-form .hint { margin: 0; max-width: none; }
+.calc-preview { margin: 4px 0 0; padding: 6px 8px; background: #f6f7f9; border-radius: 6px; font-size: 12px; overflow-wrap: anywhere; }
 .src-list { max-height: 180px; overflow: auto; border: 1px solid var(--rule); padding: 4px 8px; font-size: 12px; }
 .src-list .check { display: block; padding: 1px 0; }
 .admin .src-select-all { width: fit-content; margin: 5px 0; font-size: 12px; cursor: pointer; }

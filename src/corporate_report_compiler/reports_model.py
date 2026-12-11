@@ -91,18 +91,25 @@ class ReportsModel:
     # Disparadores de formato de campos y textos fijos del diseño (no de marcos):
     # F_x / B_x -> {"kind": "field"|"text", "source": COLUMNA|None, "text": texto|None, "code": PL/SQL}.
     object_triggers: dict[str, dict] = field(default_factory=dict)
+    # Nombres del SQL que el proyecto da a datos de Reports sin columna propia en el SELECT
+    # (fórmulas, totales, columnas renombradas): CUOTAS.SALDO -> CF_SALDO (reports_names.py).
+    aliases: dict[str, str] = field(default_factory=dict)
 
     # ------------------------------------------------------------ resolución
     def suggestions(self, name: str) -> list[str]:
         pool = list(self.fields) + list(self.columns) + list(self.parameters)
         return difflib.get_close_matches(name.upper(), pool, n=3, cutoff=0.6)
 
-    def resolve(self, kind: str, name: str) -> Resolution | None:
-        """kind: FIELD, COLUMN o SUM. Devuelve None si el nombre no existe en Reports."""
+    def resolve(self, kind: str, name: str, *, fields: bool = True) -> Resolution | None:
+        """kind: FIELD, COLUMN o SUM. Devuelve None si el nombre no existe en Reports.
+
+        ``fields=False``: el nombre es de una columna del Modelo de Datos, aunque un campo del
+        diseño se llame igual (F_DOC1 puede ser columna de una consulta y campo de otra).
+        """
 
         key = name.strip().upper()
         mask = None
-        if key in self.fields:
+        if fields and key in self.fields:
             key, mask = self.fields[key]
         if key in self.parameters and kind == "FIELD":
             return Resolution(key, mask)

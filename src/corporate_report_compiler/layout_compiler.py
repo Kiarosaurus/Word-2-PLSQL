@@ -21,6 +21,9 @@ Reports corregidas a mano (``<función>.sql``), que reemplazan a las del XML.
 
 Cada consulta es un archivo .sql propio (como una Query del Data Model de
 Oracle Reports) y usa los parámetros como binds (``:P_COD_ALUMNO``).
+
+``calculated`` y ``totals`` declaran los cálculos del proyecto (columnas calculadas, datos del
+reporte y totales con nombre): ver ``calculations.py``.
 """
 
 from __future__ import annotations
@@ -33,12 +36,13 @@ import shutil
 import tempfile
 from typing import Any
 
-from . import __version__, border_overrides
+from . import __version__, border_overrides, calculations
 from .diagnostics import Diagnostics
 from .messages import explain_error, explain_oserror
 from .emitter import COMPILER_NAME, canonical_json, oracle_expression, write_text
 from .layout_reader import LayoutTemplate, read_layout_template
 from .reports_convert import ReportsPlan, can_hide, plan_conversion, with_break_order, without_comments
+from . import reports_names
 from .reports_model import load_reports_model, reports_xml
 from .project import (
     ITEM_PATTERN,
@@ -60,7 +64,7 @@ IDENT = re.compile(r"^[A-Z][A-Z0-9_$#]{0,29}$")
 PARAMETER_TYPES = {"VARCHAR2", "NUMBER", "DATE"}
 _MISSING = object()
 ALLOWED_KEYS = {"schema", "report_id", "template", "title", "file_name", "package", "parameters", "queries", "constants", "visibility", "show_empty_tables",
-                "reports_model", "reports_code", "disposition", "bottom_anchor", "local_objects",
+                "reports_model", "reports_code", "disposition", "bottom_anchor", "local_objects", "calculated", "totals", "sql_names",
                 "explicit", "reviewed_triggers", "custom_queries", "disabled_queries", "preview_fields",
                 "border_overrides"}
 # Cómo entrega APEX el PDF: attachment = se descarga con su nombre; inline = se abre en el navegador
@@ -167,6 +171,9 @@ def load_layout_project(path: Path, diagnostics: Diagnostics) -> tuple[LayoutPro
                         location=str(unit),
                     )
                 model.program_units[name] = override
+    # Nombres del SQL de fórmulas, totales y columnas renombradas («Word › Ver nombres del SQL»).
+    reports_names.attach(model, raw, diagnostics, calculations=[
+        key for section in ("calculated", "totals") if isinstance(raw.get(section), dict) for key in raw[section]])
     title = raw.get("title")
     if not isinstance(title, str) or not title.strip() or len(title.encode("utf-8")) > 255:
         diagnostics.error("LAYOUT-PROJECT-004", "'title' es obligatorio y admite hasta 255 bytes UTF-8.")
@@ -241,6 +248,10 @@ def load_layout_project(path: Path, diagnostics: Diagnostics) -> tuple[LayoutPro
         raw_queries = {}
     for raw_name, file in raw_queries.items():
         name = _ident(raw_name, f"La consulta {raw_name!r}", diagnostics, "LAYOUT-PROJECT-021")
+        if name == calculations.REPORT_SCOPE:
+            diagnostics.error("LAYOUT-CALC-018", f"Una consulta no puede llamarse {name}: REPORTE.NOMBRE es un dato "
+                              "calculado una sola vez para todo el reporte.", suggestion="Cambie el nombre de la consulta.")
+            name = None
         query_path = _safe_relative_file(path.parent, file, label=f"la consulta {raw_name}",
                                          diagnostics=diagnostics, root=root)
         if name is None or query_path is None:
@@ -362,12 +373,30 @@ def load_layout_project(path: Path, diagnostics: Diagnostics) -> tuple[LayoutPro
                 diagnostics.error("LAYOUT-PROJECT-054", f"show_empty_tables: {raw_query} no tiene tabla de datos.")
             for block in tables:
                 block.pop("he", None)
-    if template is not None and model is not None:
+    plan_model, calcs, accepted = model, [], set()
+    if calculations.has_declarations(raw):
+        calcs = calculations.read_calculations(raw, path.parent, root, diagnostics)
+        context = calculations.CalcContext(
+            queries={name: calculations.select_columns(query["sql"]) for name, query in queries.items()},
+            parameters={entry["name"]: entry["type"] for entry in parameters},
+            constants=set(constants), order=list(queries))
+        plan_model, accepted = calculations.add_to_model(model, calcs, context, diagnostics)
+    if template is not None:
+        _report_scope(template, queries, calcs, accepted, diagnostics)
+    if template is not None and plan_model is not None:
         used = {c for columns in template.queries.values() for c in columns}
         used.update(name for config in visibility.values() for group in config["all_any"] for name in group)
-        used.update(rule["s"] for rules in model.group_visibility.values() for rule in rules)
-        used.update(rule["s"] for rules in model.row_visibility.values() for rule in rules)
-        reports_plan = plan_conversion(model, used)
+        used.update(rule["s"] for rules in plan_model.group_visibility.values() for rule in rules)
+        used.update(rule["s"] for rules in plan_model.row_visibility.values() for rule in rules)
+        reports_plan = plan_conversion(plan_model, used)
+        calculations.adjust_plan(reports_plan, calcs, accepted)
+        for calc in calcs:
+            if calc.name in accepted and calc.name not in used and not any(
+                    calc.name in unit_reads for unit_reads in _calc_reads(calcs)):
+                diagnostics.warning("LAYOUT-CALC-020", f"{calc.key} no se usa en el Word ni en otro cálculo.",
+                                    location=calc.file or f"totals.{calc.key}",
+                                    suggestion=f"Insértelo en el Word ({{{{FIELD:{calc.key}}}}} o, en una tabla de "
+                                               f"{calc.owner}, {{{{COLUMN:{calc.key}}}}}) o quítelo.")
         _check_reports_plan(reports_plan, template, queries, parameter_names | set(constants), diagnostics)
     _check_constants(constants, template, reports_plan, diagnostics)
     _check_db_links(raw, queries, model, reports_plan, diagnostics)
@@ -464,6 +493,36 @@ def load_layout_project(path: Path, diagnostics: Diagnostics) -> tuple[LayoutPro
         return None, template
     return LayoutProject(path, report_id, template_path, title, file_name, package, parameters, queries, constants,
                          visibility, reports_plan, disposition), template
+
+
+def _calc_reads(calcs: list[Any]) -> list[set[str]]:
+    """Lo que lee cada cálculo (para saber si uno sin uso en el Word lo usa otro cálculo)."""
+
+    return [set(calculations.reads(calc)) if calc.kind == "formula" else {calc.column} for calc in calcs]
+
+
+def _report_scope(template: LayoutTemplate, queries: dict[str, Any], calcs: list[Any], accepted: set[str],
+                  diagnostics: Diagnostics) -> None:
+    """REPORTE.X del Word: un dato del reporte. Se imprime como lo hace el motor con los de Reports:
+    como columna de la primera consulta (el motor lo calcula una sola vez)."""
+
+    names = template.queries.pop(calculations.REPORT_SCOPE, None)
+    if names is None:
+        return
+    origin, location = template.places.pop(f"QUERY:{calculations.REPORT_SCOPE}", (None, None))
+    known = {calc.name for calc in calcs if calc.report_level and calc.name in accepted}
+    declared = {calc.name for calc in calcs if calc.report_level}
+    for name in sorted(names - declared):
+        diagnostics.error(
+            "LAYOUT-CALC-019",
+            f"El Word usa REPORTE.{name}, pero el proyecto no tiene ese dato del reporte.",
+            location=location, origin=origin,
+            suggestion=f"Créelo en la pestaña SQL con «+ Cálculo» (pertenece a REPORTE), o corrija el nombre del marcador.")
+    if not queries or not (names & known):
+        return
+    first = next(iter(queries))
+    calculations.rewrite_report_scope(template.layout, first)
+    template.queries.setdefault(first, set()).update(names & known)
 
 
 _ZERO_TEST = re.compile(r"(?:NVL\s*\(\s*:([A-Z][A-Z0-9_$#]*)\s*,\s*0\s*\)|:([A-Z][A-Z0-9_$#]*))\s*=\s*0", re.I)
@@ -746,7 +805,8 @@ def _reports_query_entries(plan: ReportsPlan | None, query: str) -> dict[str, An
 def _reports_definition(plan: ReportsPlan, package: str) -> dict[str, Any]:
     return {
         "model": plan.engine_model(package),
-        "units": [{"name": unit.name, "spec": unit.spec, "body": unit.body} for unit in plan.units],
+        "units": [{"name": unit.name, "spec": unit.spec, "body": unit.body,
+                   **({"calc": True} if unit.name in plan.calculated else {})} for unit in plan.units],
         "pending": plan.pending,
         "externals": sorted(plan.externals),
         **({"triggers": plan.triggers} if plan.triggers else {}),
@@ -839,7 +899,9 @@ def build_package(definition: dict[str, Any]) -> str:
         signature,
         "    ) RETURN BLOB;",
         *(["",
-           "    -- Fórmulas y funciones convertidas de Oracle Reports. Las llama RPT_LAYOUT al dibujar;",
+           ("    -- Cálculos del proyecto y funciones de Oracle Reports. Las llama RPT_LAYOUT al dibujar;"
+            if any(unit.get("calc") for unit in units) else
+            "    -- Fórmulas y funciones convertidas de Oracle Reports. Las llama RPT_LAYOUT al dibujar;"),
            "    -- son públicas solo para eso."] if units else []),
         *(f"    {unit['spec']}" for unit in units),
         f"END {package};",
@@ -849,7 +911,9 @@ def build_package(definition: dict[str, Any]) -> str:
         "",
     ]
     for unit in units:
-        lines += ["    -- Convertida de Oracle Reports (las referencias :NOMBRE se leen con rpt_layout).",
+        lines += [("    -- Cálculo del proyecto (generado/calculos); las referencias :NOMBRE se leen con rpt_layout."
+                   if unit.get("calc") else
+                   "    -- Convertida de Oracle Reports (las referencias :NOMBRE se leen con rpt_layout)."),
                   *(("    " + line).rstrip() for line in unit["body"].splitlines()), ""]
     for name, query in definition["queries"].items():
         lines += [

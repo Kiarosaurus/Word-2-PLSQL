@@ -144,7 +144,7 @@ En la carpeta del proyecto está el Word y, cuando compilas, el package del repo
 <!-- word:pagina -->
 ## 04 · Escribe o ajusta las consultas SQL
 
-<!-- word:capitulo Ajustar las consultas importadas del `.rdf` | Agregar, desactivar y recuperar consultas | Unir cada alias del SQL con su marcador del Word -->
+<!-- word:capitulo Ajustar las consultas importadas del `.rdf` | Agregar, desactivar y recuperar consultas | Hacer cuentas con cálculos | Unir cada alias del SQL con su marcador del Word -->
 
 Abre **SQL**, elige un `q_*.sql` de la lista y edita su `SELECT`. Para guardar, pulsa **Guardar** o **Ctrl+S** dentro del editor.
 
@@ -158,13 +158,28 @@ Pulsa **+ Consulta**, ponle un nombre y escribe el SQL en la misma ventana. La c
 
 ¿Quieres quitar una consulta que agregaste? Selecciónala y pulsa **Eliminar**. En una consulta importada del `.rdf` el botón dice **Desactivar**: la saca del reporte pero guarda su SQL, y la recuperas con **Reactivar** en la lista de consultas desactivadas. Antes de cada cambio, el compilador guarda una versión del proyecto.
 
+### 04.C · Haz cuentas con cálculos
+
+¿Necesitas una cuenta que no quieres o no puedes escribir en el SQL, como un saldo, un total que va acumulando o un texto armado con los filtros? Créala como **cálculo**. Pulsa **+ Cálculo** en **SQL** (o **+ Nuevo cálculo** en **Proyecto → Cálculos**) y elige qué quieres:
+
+- **Una cuenta propia.** Elige dónde se calcula. En una consulta, como `CUOTAS`, es una **columna calculada**: se calcula en cada fila. En `REPORTE` es un **dato del reporte**: se calcula una sola vez. Al crearla se abre su archivo con un ejemplo. Cambia `NULL` por la cuenta, sin `SELECT` ni punto y coma, y lee las columnas de la fila con dos puntos: `NVL(:PENSION, 0) + NVL(:SERVICIOS, 0)`. Guarda con **Ctrl+S**.
+- **Un total con nombre.** Elige la función (suma, cantidad, promedio, mínimo o máximo) y la columna. Marca **Acumulado** si quieres que cada fila muestre lo que lleva hasta ahí, y elige cuándo vuelve a cero.
+
+![Figura 7. Con + Cálculo eliges si escribes la cuenta o haces un total, dónde se calcula y cómo se llama; abajo ves cómo se escribe en el Word.](capturas_manual/calculo.png)
+
+*Figura 7. Con + Cálculo eliges si escribes la cuenta o haces un total, dónde se calcula y cómo se llama; abajo ves cómo se escribe en el Word.*
+
+En el Word, un cálculo se usa como cualquier columna: `{{COLUMN:CUOTAS.NETO}}` en la fila que se repite, o `{{FIELD:REPORTE.PERIODO}}` en cualquier lugar. En **Insertar** aparece en la lista de columnas, con su tipo entre paréntesis. Si algo no cuadra (un nombre que no existe, una columna de otra consulta), **Problemas** te dice qué cambiar.
+
+> **CONSEJO ·** ¿Solo quieres el total al pie de una tabla? No necesitas un cálculo: escribe `{{SUM:CUOTAS.TOTAL}}` en la fila de totales.
+
 ### Prueba tus consultas
 
 Mira las observaciones del editor y **Problemas**. Prueba la consulta en Oracle con filtros de ejemplo: fíjate cuántas filas devuelve y a qué nivel pertenece cada una.
 
-![Figura 7. En la pestaña SQL eliges, agregas, desactivas y editas consultas sin salir de la aplicación.](capturas_manual/sql.png)
+![Figura 8. En la pestaña SQL eliges, agregas, desactivas y editas consultas sin salir de la aplicación.](capturas_manual/sql.png)
 
-*Figura 7. En la pestaña SQL eliges, agregas, desactivas y editas consultas sin salir de la aplicación.*
+*Figura 8. En la pestaña SQL eliges, agregas, desactivas y editas consultas sin salir de la aplicación.*
 
 **Del alias al Word.** En la demo, `q_cuotas.sql` es la consulta `CUOTAS`. Si el SQL devuelve `NRO_CUOTA`, la celda del detalle lleva `{{COLUMN:CUOTAS.NRO_CUOTA}}`. El nombre tiene que ser el mismo en el SQL y en el Word. Deja un solo `SELECT` (o `WITH … SELECT`) por archivo, con `ORDER BY` si el orden importa. Los filtros los confirmas en **Proyecto → Page Items**.
 
@@ -212,9 +227,9 @@ y qué archivo SQL corresponden. Entrega el Word revisado para validarlo.
 
 <!-- word:capitulo Leer las tarjetas de Problemas | Probar el diseño con datos inventados | Editar títulos y bordes desde la Vista previa -->
 
-![Figura 8. Vista previa de la demo con los tres modos, las opciones para resaltar datos, márgenes y tablas, y el modo Bordes.](capturas_manual/vista-previa.png)
+![Figura 9. Vista previa de la demo con los tres modos, las opciones para resaltar datos, márgenes y tablas, y el modo Bordes.](capturas_manual/vista-previa.png)
 
-*Figura 8. Vista previa de la demo con los tres modos, las opciones para resaltar datos, márgenes y tablas, y el modo Bordes.*
+*Figura 9. Vista previa de la demo con los tres modos, las opciones para resaltar datos, márgenes y tablas, y el modo Bordes.*
 
 **Problemas** junta los errores del Word y la revisión del SQL. Abre el detalle de una tarjeta para ver qué encontró, dónde y cómo arreglarlo. Un aviso de inferencia te cuenta algo que el compilador dedujo por su cuenta. Las correcciones propuestas solo se aplican si tú las aceptas.
 
@@ -227,9 +242,9 @@ Para revisar el diseño sin pasar por Oracle:
 
 Si Word está abierto y en **Ajustes** activaste la maximización, el compilador se agranda al entrar a Vista previa y vuelve junto a Word al salir. Los importes inventados respetan las máscaras numéricas, así no ves cifras raras ni `####`.
 
-![Figura 9. Contornos de las tablas lógicas y editor de una fila existente.](capturas_manual/vista-previa-logica.png)
+![Figura 10. Contornos de las tablas lógicas y editor de una fila existente.](capturas_manual/vista-previa-logica.png)
 
-*Figura 9. Los contornos punteados separan los grupos lógicos; en el recuadro editas la fila seleccionada.*
+*Figura 10. Los contornos punteados separan los grupos lógicos; en el recuadro editas la fila seleccionada.*
 
 **Editar desde Vista previa.** Pulsa el lápiz de una fila de títulos o de grupo para elegir si se repite cuando la tabla sigue en otra página. También puedes pulsar un título fijo para cambiar su texto, o abrir **Añadir rótulo en una celda de esta fila**. Con el botón **+** de una tabla de datos eliges un rótulo existente o abres **Crear otra fila de títulos**: revisa las celdas propuestas, cambia sus textos y decide si la fila se repite. Al pulsar **Aplicar al Word**, se guarda una versión, se cambia el documento y se actualiza la Vista previa. Si tienes el Word abierto, ahí también ves el cambio.
 
@@ -240,9 +255,9 @@ Si Word está abierto y en **Ajustes** activaste la maximización, el compilador
 3. Deja marcado **También la celda vecina que comparte la línea**: así la línea desaparece o cambia de verdad, y no queda la de la celda de al lado.
 4. ¿No te convenció? Pulsa **Revertir cambio**: los lados marcados vuelven a ser como en el Word.
 
-![Figura 10. Modo Bordes: la línea entre las filas de la columna Pensión ya está ajustada y Revertir cambio la devuelve a la del Word.](capturas_manual/vista-previa-bordes.png)
+![Figura 11. Modo Bordes: la línea entre las filas de la columna Pensión ya está ajustada y Revertir cambio la devuelve a la del Word.](capturas_manual/vista-previa-bordes.png)
 
-*Figura 10. La celda elegida se marca en azul y su lado en naranja; las celdas ajustadas llevan un punteado naranja.*
+*Figura 11. La celda elegida se marca en azul y su lado en naranja; las celdas ajustadas llevan un punteado naranja.*
 
 Con **Copiar bordes** guardas los de una celda y con **Pegar bordes** los pones en otras.
 
@@ -259,11 +274,11 @@ Los datos, las fórmulas, las condiciones y los permisos reales se prueban al ej
 <!-- word:pagina -->
 ## 07 · Usa Insertar para colocar marcadores
 
-<!-- word:capitulo Poner marcadores sin escribirlos a mano | Cerrar grupos y ubicar el total general | Agregar logos, firmas y sellos -->
+<!-- word:capitulo Poner marcadores sin escribirlos a mano | Cerrar grupos y ubicar el total general | Ver los nombres de tus consultas en un Word migrado | Agregar logos, firmas y sellos -->
 
-![Figura 11. Elige consulta y columna. Cada tarjeta te muestra el marcador, dónde va y qué hace.](capturas_manual/insertar.png)
+![Figura 12. Elige consulta y columna. Cada tarjeta te muestra el marcador, dónde va y qué hace.](capturas_manual/insertar.png)
 
-*Figura 11. Elige consulta y columna. Cada tarjeta te muestra el marcador, dónde va y qué hace.*
+*Figura 12. Elige consulta y columna. Cada tarjeta te muestra el marcador, dónde va y qué hace.*
 
 1. Pulsa **Abrir Word** y pon el cursor en el párrafo o la celda donde irá el marcador. En **Insertar**, elige **Consulta** y **Columna**. Si necesitas una máscara, elige el **Tipo de formato** (número, fecha o fecha y hora) y luego una opción. Con **Personalizado** escribes tu propia máscara.
 2. Pulsa **Insertar** o **Copiar**. `FIELD` es para un valor suelto y `COLUMN` para la fila de detalle que se repite. Si tienes dudas sobre dónde va o qué abarca, abre la ayuda de la categoría.
@@ -271,6 +286,14 @@ Los datos, las fórmulas, las condiciones y los permisos reales se prueban al ej
 4. Si tienes grupos dentro de grupos, abre **Cierres de grupo**. Pon una fila de cierre por nivel, del más interno al más externo, y elige el salto en cada una. El total general va en una fila sin marca, debajo de los cierres. Al guardar, las marcas de grupo se pintan por nivel; el rojo avisa de problemas de estructura.
 
 > **CONSEJO ·** ¿El total general sale repetido o no sale al final? Revisa dónde está su fila: va debajo de la fila `{{GROUP_END_…}}`, no entre el detalle y el cierre. **Problemas** te avisa si lo ve mal puesto.
+
+### Usa los nombres de tus consultas en un Word migrado
+
+Un Word que viene de Oracle Reports trae los nombres de su diseño, como `{{FIELD:F_96}}`. Para verlos como en **SQL**, guarda el Word y pulsa **Nombres del SQL**, junto a **Reemplazar Word** (o **Word ▾ → Ver nombres del SQL** si la ventana es angosta). Solo aparece en reportes migrados.
+
+1. Cada marcador pasa a `CONSULTA.NOMBRE` con su formato escrito: `{{FIELD:CUOTAS.NRO_CUOTA|999,990.00}}`. Las fórmulas y los totales pierden el prefijo (`CF_SALDO` pasa a `CUOTAS.SALDO`) o van bajo `REPORTE` si se calculan una sola vez; **Insertar** los muestra con su nombre de Reports.
+2. El PDF sale igual: el compilador lo comprueba antes de tocar el Word y guarda una versión.
+3. Para volver, pulsa **Nombres de Reports**. Lo que escribiste nuevo con nombres del SQL se queda así y sigue funcionando.
 
 ### Pon un logo, firma o sello desde APEX
 
@@ -284,25 +307,27 @@ Los datos, las fórmulas, las condiciones y los permisos reales se prueban al ej
 <!-- word:pagina -->
 ## 08 · Usa Versiones y Proyecto
 
-<!-- word:capitulo Guardar puntos de regreso | Revisar Page Items, tablas y funciones | Dejar la ventana a tu gusto -->
+<!-- word:capitulo Guardar puntos de regreso | Revisar Page Items, cálculos, tablas y funciones | Dejar la ventana a tu gusto -->
 
-![Figura 12. Mira el tamaño y la descripción de cada versión; puedes dejarla como permanente o eliminarla.](capturas_manual/versiones.png)
+![Figura 13. Mira el tamaño y la descripción de cada versión; puedes dejarla como permanente o eliminarla.](capturas_manual/versiones.png)
 
-*Figura 12. Mira el tamaño y la descripción de cada versión; puedes dejarla como permanente o eliminarla.*
+*Figura 13. Mira el tamaño y la descripción de cada versión; puedes dejarla como permanente o eliminarla.*
 
 **Versiones.** Guarda un punto de regreso antes de cambiar el Word o los filtros. Cada copia muestra su tamaño y una descripción que puedes editar para reconocerla. Si marcas una copia como **Permanente**, nunca se borra sola; las demás las puedes eliminar después de confirmar. Cuando restauras una versión, el resultado se guarda como versión nueva con la fecha de hoy y la copia original no cambia. El compilador también guarda versiones solo: cuando reemplaza archivos y cuando compila sin errores. Los proyectos migrados tienen una versión base permanente con el SQL importado del `.rdf`, para comparar.
 
-![Figura 13. En Proyecto cambias la descripción y revisas los Page Items del reporte.](capturas_manual/configuracion.png)
+![Figura 14. En Proyecto cambias la descripción, revisas los Page Items y ves los cálculos del reporte.](capturas_manual/configuracion.png)
 
-*Figura 13. En Proyecto cambias la descripción y revisas los Page Items del reporte.*
+*Figura 14. En Proyecto cambias la descripción, revisas los Page Items y ves los cálculos del reporte.*
 
-**Proyecto.** Aquí confirmas el nombre de la carpeta, la página de los filtros y sus **Page Items**. Las secciones de tablas, funciones, objetos locales y disparadores aparecen según lo que tenga tu proyecto. En **Tablas y funciones**, escribe el esquema y el DB link, marca los objetos (o pulsa **Seleccionar todas**) y luego **Aplicar a seleccionadas**. Si dejas un campo vacío, el nombre queda sin esa parte; antes de cambiar el SQL te muestra un ejemplo. **Seleccionar todas** salta los objetos locales; esos los marcas uno por uno. En **Archivos y APEX** abres la carpeta, copias el proceso o vuelves a la guía para APEX.
+**Proyecto.** Aquí confirmas el nombre de la carpeta, la página de los filtros y sus **Page Items**. En **Cálculos** ves las cuentas del proyecto (columnas calculadas, datos del reporte y totales con nombre): las cambias o las quitas, y creas otras con **+ Nuevo cálculo**. Las secciones de tablas, funciones, objetos locales y disparadores aparecen según lo que tenga tu proyecto. En **Tablas y funciones**, escribe el esquema y el DB link, marca los objetos (o pulsa **Seleccionar todas**) y luego **Aplicar a seleccionadas**. Si dejas un campo vacío, el nombre queda sin esa parte; antes de cambiar el SQL te muestra un ejemplo. **Seleccionar todas** salta los objetos locales; esos los marcas uno por uno. En **Archivos y APEX** abres la carpeta, copias el proceso o vuelves a la guía para APEX.
 
-![Figura 14. En Ajustes eliges cómo se acomodan las ventanas, con qué modo abre Vista previa y ves los datos de contacto.](capturas_manual/ajustes.png)
+![Figura 15. En Ajustes eliges cómo se acomodan las ventanas y con qué modo abre Vista previa, exportas todos los packages y ves los datos de contacto.](capturas_manual/ajustes.png)
 
-*Figura 14. En Ajustes eliges cómo se acomodan las ventanas, con qué modo abre Vista previa y ves los datos de contacto.*
+*Figura 15. En Ajustes eliges cómo se acomodan las ventanas y con qué modo abre Vista previa, exportas todos los packages y ves los datos de contacto.*
 
 **Ajustes.** Decide si Word se acomoda al lado del compilador, si Vista previa se agranda cuando Word está abierto y con qué datos inventados abre cada proyecto. Estos ajustes se guardan en tu equipo. Aquí también están los datos de contacto por si tienes dudas.
+
+**Exportar todos los packages.** Pulsa **Exportar todos los packages…**: se revisan tus proyectos sin tocar sus archivos (la demo no entra) y ves cuáles no se exportarían y por qué; con **Abrir** vas a cada uno. Con **Aceptar** eliges dónde guardar un solo `.sql` con los demás.
 
 <!-- word:pagina -->
 <!-- word:parte 3 · Llévalo a APEX · Compila, instala y abre tu PDF desde la aplicación. -->
@@ -314,9 +339,9 @@ Los datos, las fórmulas, las condiciones y los permisos reales se prueban al ej
 2. Confirma que diga **Compilado sin errores**. El archivo `rpt_<reporte>.sql` lleva el diseño y las consultas que corren en Oracle; `apex_process.sql`, el código de la página. Los dos se arman en tu equipo.
 3. Pulsa **Paso a paso para APEX**. El asistente te dice qué instalar, qué copiar y qué revisar para ese proyecto.
 
-![Figura 15. Al compilar ves la lista de archivos y el acceso a la guía de APEX de ese proyecto.](capturas_manual/compilar.png)
+![Figura 16. Al compilar ves la lista de archivos y el acceso a la guía de APEX de ese proyecto.](capturas_manual/compilar.png)
 
-*Figura 15. Al compilar ves la lista de archivos y el acceso a la guía de APEX de ese proyecto.*
+*Figura 16. Al compilar ves la lista de archivos y el acceso a la guía de APEX de ese proyecto.*
 
 **Prepara el esquema (solo la primera vez).** Pregúntale a quien administra APEX cuál es el *parsing schema* de la aplicación. Instala ahí `RPT_PDF` y `RPT_LAYOUT` en el orden de la guía. Con SQLcl o SQL Developer puedes usar `sql/install.sql`. En **SQL Workshop → SQL Scripts**, sube y ejecuta los archivos que te indica la guía. Para abrir el PDF en otra pestaña, la guía también te pide `rpt_visor.sql` y ORDS habilitado.
 
@@ -326,14 +351,16 @@ Los datos, las fórmulas, las condiciones y los permisos reales se prueban al ej
 
 **Cada vez que cambies el reporte**, ejecuta el `rpt_<reporte>.sql` nuevo en el esquema correcto y confirma que el package y el body queden **VALID**. Si cambió el código del proceso o del botón, copia también la versión nueva.
 
+> **CONSEJO ·** ¿Vas a instalar o actualizar muchos reportes a la vez? En **Ajustes → Exportar todos los packages…** obtienes un solo `.sql` con todos los que compilan. Al final trae una consulta que lista si cada package quedó **VALID**.
+
 <!-- word:pagina -->
 ## 10 · Ejecuta el reporte en APEX
 
 <!-- word:capitulo Crear los Page Items y el botón | Elegir cómo se entrega el PDF | Probar el resultado -->
 
-![Figura 16. El selector del asistente cambia las instrucciones según cómo se abrirá o descargará el PDF.](capturas_manual/apex.png)
+![Figura 17. El selector del asistente cambia las instrucciones según cómo se abrirá o descargará el PDF.](capturas_manual/apex.png)
 
-*Figura 16. El selector del asistente cambia las instrucciones según cómo se abrirá o descargará el PDF.*
+*Figura 17. El selector del asistente cambia las instrucciones según cómo se abrirá o descargará el PDF.*
 
 Abre la página en **Page Designer** y crea los **Page Items** que te lista el asistente, con los nombres exactos. Revisa los permisos de la página y del proceso. Luego elige en el asistente cómo quieres entregar el PDF.
 
@@ -438,9 +465,12 @@ Lo esencial en una hoja. Imprímela o tenla a mano mientras trabajas.
 | Saber si algo está mal | Pestaña **Problemas** |
 | Probar con muchas filas | **Vista previa** → **Estrés** o **Extremo** |
 | Poner un marcador | **Insertar** → **Consulta** → **Columna** → **Insertar** |
+| Hacer una cuenta que no está en el SQL | **SQL** → **+ Cálculo** → escribe la cuenta → **Ctrl+S** |
+| Ver `CUOTAS.NRO_CUOTA` en vez de `F_96` (Word migrado) | Guarda el Word → **Nombres del SQL** (vuelve con **Nombres de Reports**) |
 | Guardar un punto de regreso | **Versiones** → **Guardar versión** |
 | Generar el package | **Compilar** → **Paso a paso para APEX** |
 | Borrar un proyecto | Botón rojo **Borrar** (pide confirmarlo dos veces) |
+| Instalar todos los reportes de una vez | **Ajustes** → **Exportar todos los packages…** |
 | Quitar o cambiar una línea de una tabla | **Vista previa** → **Bordes** → clic en la celda → elige ancho, tipo o color (se aplica solo) |
 
 | Marcador | Para qué | Ejemplo |

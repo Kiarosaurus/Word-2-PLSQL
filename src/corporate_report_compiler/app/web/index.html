@@ -44,6 +44,7 @@
           <button id="dock-word" class="icon" title="Pone el Word a la izquierda de esta ventana, sin hueco ni encimarse">⇤ Word</button>
           <button id="open-word">Abrir Word</button>
           <button id="replace-word">Reemplazar Word</button>
+          <button id="names-view" hidden></button>
         </div>
         <details class="word-menu">
           <summary>Word <span aria-hidden="true">▾</span></summary>
@@ -51,6 +52,8 @@
             <button type="button" data-word-action="dock-word">⇤ Acomodar Word</button>
             <button type="button" data-word-action="open-word">Abrir Word</button>
             <button type="button" data-word-action="replace-word">Reemplazar Word…</button>
+            <button type="button" id="menu-names-sql" class="names-entry" hidden>Ver nombres del SQL</button>
+            <button type="button" id="menu-names-reports" class="names-entry" hidden>Ver nombres de Reports</button>
           </div>
         </details>
         <button id="delete-project" class="delete-project" title="Borrar este proyecto (pide confirmación dos veces)">Borrar</button>
@@ -74,6 +77,7 @@
       <div class="sql-bar">
         <select id="sql-file" title="Archivo SQL"></select>
         <button id="sql-new" title="Añadir consulta SQL">+ Consulta</button>
+        <button id="sql-calc" title="Columna calculada, dato del reporte o total con nombre">+ Cálculo</button>
         <button id="sql-remove" class="danger" title="Quitar consulta">Quitar</button>
         <span id="sql-state" class="muted"></span>
         <button id="sql-revert">Descartar cambios</button>
@@ -205,6 +209,15 @@
             <option value="estres">Estrés</option><option value="extremo">Extremo</option></select>
         </label>
         <p class="hint">Puede cambiar de modo en cualquier momento dentro de Vista previa.</p>
+      </section>
+      <section class="card settings-card">
+        <h2>Exportar reportes</h2>
+        <p>Un solo archivo <code>.sql</code> con el package de cada proyecto que hoy compila sin errores, para
+          instalarlos todos de una vez en SQL Workshop.</p>
+        <button id="export-packages" class="primary">Exportar todos los packages…</button>
+        <p class="hint">Primero revisa cada proyecto como al compilar, sin cambiar sus archivos, y le muestra cuáles
+          no se exportarían y por qué. Al aceptar, elige dónde guardar el .sql. La demo y el proceso APEX de cada
+          página no se incluyen.</p>
       </section>
       <section class="card settings-card contact-card">
         <h2>Consultas</h2>

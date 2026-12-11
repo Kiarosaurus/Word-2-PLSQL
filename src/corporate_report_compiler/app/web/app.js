@@ -67,6 +67,7 @@ function problemCodeParts(value) {
 const state = {
   projects: [],
   project: null,          // detalles del proyecto abierto
+  exporting: false,       // «Exportar todos los packages» en curso: muestra su progreso
   validation: null,       // último resultado (validar o compilar)
   validating: false,
   failure: null,          // error al validar
@@ -102,15 +103,16 @@ async function run(action) {
 // ------------------------------------------------------------------ diálogo, avisos y portapapeles
 let closeModal = null;
 
+// body puede ser una función que recibe finish: así un botón dentro del cuerpo también cierra el diálogo.
 function ask({ title, body = [], buttons, dismiss = true }) {
   return new Promise((resolve) => {
-    $("modal-title").textContent = title;
-    $("modal-body").replaceChildren(...body);
     const finish = (value) => {
       $("modal").hidden = true;
       closeModal = null;
       resolve(value);
     };
+    $("modal-title").textContent = title;
+    $("modal-body").replaceChildren(...(typeof body === "function" ? body(finish) : body));
     $("modal-buttons").replaceChildren(...(buttons || []).map((button) => el("button", {
       class: [button.primary ? "primary" : "", button.danger ? "danger" : ""].join(" ").trim() || undefined,
       onclick: () => finish(button.value),
@@ -395,6 +397,9 @@ function enterProject(details) {
   renderProblems();
   renderVersions(details.versions);
   renderProjectTab();
+  state.names = null;
+  renderNames();
+  run(refreshNames);
   selectTab("problems");
   run(() => call("validate"));
 }
@@ -880,10 +885,86 @@ async function copyProcess() {
   await copyText(text, "Proceso APEX copiado: péguelo en el proceso de la página.");
 }
 
+// ------------------------------------------------------------------ exportar todos los packages
+// Primero se revisan todos los proyectos (con progreso); el aviso dice cuáles no entrarían y deja abrir
+// cualquiera. Solo con «Aceptar» se elige dónde guardar el .sql.
+function exportProgress(event) {
+  if (!state.exporting) return;
+  const text = event.done < event.total
+    ? `Revisando ${event.done + 1} de ${event.total}: ${event.name}`
+    : "Preparando la lista…";
+  if (!$("export-status")) {
+    ask({ title: "Exportar todos los packages", dismiss: false, buttons: [],
+          body: [el("div", { class: "status" }, el("span", { class: "spinner" }), el("span", { id: "export-status" }, text))] });
+  } else {
+    $("export-status").textContent = text;
+  }
+}
+
+async function exportPackages() {
+  state.exporting = true;
+  let result;
+  try {
+    result = await call("check_exports");
+  } finally {
+    state.exporting = false;
+    if ($("export-status")) { $("modal").hidden = true; closeModal = null; }
+  }
+  const count = result.exported.length;
+  const row = (item, detail, finish) => el("li", { class: "export-row" },
+    el("div", {}, el("strong", {}, item.name), el("p", { class: "muted" }, detail)),
+    el("button", { onclick: () => finish({ open: item.id }), title: "Cerrar este aviso y abrir el proyecto" }, "Abrir"));
+  const lead = !result.total
+    ? "Todavía no hay proyectos para exportar (la demo no se incluye)."
+    : !count ? `Ninguno de los ${plural(result.total, "proyecto", "proyectos")} compila sin errores: no hay nada que exportar.`
+    : result.failed.length
+      ? `Se exportarían ${count} de ${plural(result.total, "proyecto", "proyectos")}. Los demás no se imprimirían: ábralos para corregirlos o acepte para exportar solo los que están bien.`
+      : `Los ${plural(result.total, "proyecto", "proyectos")} compilan sin errores: se exportarán todos.`;
+  const choice = await ask({
+    title: "Exportar todos los packages",
+    body: (finish) => [
+      el("p", {}, lead),
+      el("p", { class: "muted" }, `Revisados en ${seconds(result.elapsed)}, sin cambiar los archivos de los proyectos.`),
+      result.failed.length ? el("h3", {}, `No se exportarán (${result.failed.length})`) : null,
+      result.failed.length ? el("ul", { class: "export-list" }, ...result.failed.map((item) => row(item, item.reason, finish))) : null,
+      count ? el("details", { open: result.failed.length ? undefined : "" },
+        el("summary", {}, `Se exportarán (${count})`),
+        el("ul", { class: "export-list" }, ...result.exported.map((item) => row(item, `Package ${item.package}`, finish)))) : null,
+    ].filter(Boolean),
+    buttons: [{ label: "Cancelar", value: null },
+              ...(count ? [{ label: `Aceptar y guardar ${plural(count, "package", "packages")}…`, value: { save: true }, primary: true }] : [])],
+  });
+  if (choice && choice.open) { await goToProject(choice.open); return; }
+  if (!choice || !choice.save) return;
+
+  const key = "fileDialog.export.directory";
+  let directory = null;
+  try { directory = localStorage.getItem(key); } catch (error) { /* sin almacenamiento */ }
+  const saved = await call("save_exports", directory);
+  if (saved.cancelled) return;
+  try { localStorage.setItem(key, saved.directory); } catch (error) { /* sin almacenamiento */ }
+  const next = await ask({
+    title: "Packages exportados",
+    body: [el("p", {}, `Se ${saved.count === 1 ? "guardó" : "guardaron"} ${plural(saved.count, "package", "packages")} en un solo archivo:`),
+           el("p", { class: "muted" }, saved.path),
+           el("p", {}, "Ejecútelo en SQL Workshop > SQL Scripts. Al final trae una consulta para comprobar que todos quedaron VALID.")],
+    buttons: [{ label: "Mostrar el archivo", value: true }, { label: "Cerrar", value: null, primary: true }],
+  });
+  if (next) await call("show_export");
+}
+
+// Abre otro proyecto con los mismos avisos que volver a Proyectos (SQL sin guardar, Word abierto).
+async function goToProject(id) {
+  if (state.project && state.project.id === id) { selectTab("problems"); return; }
+  await showLibrary();
+  if (!state.project) await openProject(id);
+}
+
 // ------------------------------------------------------------------ avisos desde Python
 window.app = {
   receive(event) {
     if (event.type === "closing") { run(() => confirmClose(event)); return; }
+    if (event.type === "export-progress") { exportProgress(event); return; }
     if (!state.project || (event.project && event.project !== state.project.id)) return;
     if (event.type === "validating") {
       state.validating = true;
@@ -895,6 +976,7 @@ window.app = {
       state.validation = event.result;
       renderStatus();
       renderProblems();
+      run(refreshNames);
       if (state.tab === "preview") run(() => loadPreview(true));
     } else if (event.type === "review-failed") {
       // La revisión anterior ya no es actual: se avisa en su cabecera en lugar de mostrarla como vigente.
@@ -975,18 +1057,32 @@ async function loadMarkers(force = false) {
   renderMarkers();
 }
 
+const CALC_LABELS = { formula: "columna calculada", total: "total con nombre", report: "dato del reporte" };
+
 function fillMarkerColumns() {
-  const columns = (state.markers && state.markers.queries[$("mk-query").value]) || [];
+  const query = $("mk-query").value;
+  const all = (state.markers && state.markers.queries[query]) || [];
+  const calculated = (state.markers && state.markers.calculated) || {};
+  const aliases = (state.markers && state.markers.aliases) || {};
   for (const [id, empty] of [["mk-column", null], ["mk-group", "Sin grupo"]]) {
     const select = $(id);
     const keep = select.value;
-    const options = columns.map((name) => el("option", { value: name }, name));
+    // Se agrupa por columnas del SELECT; los cálculos (y las fórmulas y totales de Reports) se insertan como valores.
+    const columns = id === "mk-group"
+      ? all.filter((name) => !calculated[`${query}.${name}`] && !(aliases[`${query}.${name}`] && !aliases[`${query}.${name}`].group))
+      : all;
+    const options = columns.map((name) => {
+      const kind = calculated[`${query}.${name}`];
+      const alias = aliases[`${query}.${name}`];
+      return el("option", { value: name },
+        kind ? `${name} (${CALC_LABELS[kind]})` : alias ? `${name} (en Reports: ${alias.reports})` : name);
+    });
     if (empty) options.unshift(el("option", { value: "" }, empty));
     select.replaceChildren(...options);
     if (columns.includes(keep)) select.value = keep;
     select.disabled = !columns.length;
   }
-  $("mk-block").disabled = !columns.length;
+  $("mk-block").disabled = !all.length || query === "REPORTE";   // REPORTE no es una consulta: no arma tablas
 }
 
 // Lo que se insertará con la consulta, columna y formato elegidos (el servidor arma el definitivo).
@@ -1658,7 +1754,8 @@ const sqlDirty = () => state.sql.path !== null && sqlText().value !== state.sql.
 function fillSqlFiles() {
   const select = $("sql-file");
   select.replaceChildren(...state.project.sql.map((file) =>
-    el("option", { value: file.path }, file.formula ? `Fórmula de Reports: ${file.name}` : file.name)));
+    el("option", { value: file.path },
+       file.calc ? `Cálculo: ${file.calc}` : file.formula ? `Fórmula de Reports: ${file.name}` : file.name)));
   if (!state.project.sql.length) select.append(el("option", { value: "" }, "El proyecto no tiene SQL editable"));
   if (state.sql.path) select.value = state.sql.path;
   const disabled = state.project.disabled_queries || [];
@@ -1692,6 +1789,7 @@ async function createSqlQuery() {
 
 async function removeSqlQuery() {
   const file = state.project.sql.find((item) => item.path === state.sql.path);
+  if (file && file.calc) return removeCalculation(file.calc);
   if (!file || !file.query) return;
   const choice = await ask({ title: file.custom ? "Eliminar consulta" : "Desactivar consulta",
     body: [el("p", {}, file.custom
@@ -1762,8 +1860,8 @@ function updateSqlState() {
   $("sql-save").disabled = !dirty;
   $("sql-revert").disabled = !dirty && !state.sql.outside;
   const file = state.project && state.project.sql.find((item) => item.path === state.sql.path);
-  $("sql-remove").disabled = !file || !file.query;
-  $("sql-remove").textContent = file && file.custom ? "Eliminar" : "Desactivar";
+  $("sql-remove").disabled = !file || !(file.query || file.calc);
+  $("sql-remove").textContent = file && file.calc ? "Quitar cálculo" : file && file.custom ? "Eliminar" : "Desactivar";
 }
 
 let gutterLines = 0;
@@ -2398,7 +2496,208 @@ async function loadAdmin() {
   if (!state.project) return;
   const items = await call("page_items");
   const sources = await call("sources");
-  $("admin").replaceChildren(itemsSection(items), sourcesSection(sources), localSection(sources.local));
+  const calcs = await call("calculations");
+  $("admin").replaceChildren(itemsSection(items), calcSection(calcs), sourcesSection(sources), localSection(sources.local));
+}
+
+// ------------------------------------------------------------------ cálculos
+// Columnas calculadas (CUOTAS.SALDO), datos del reporte (REPORTE.PERIODO) y totales con nombre.
+const CALC_TYPES = [["NUMBER", "Un número"], ["VARCHAR2", "Un texto"], ["DATE", "Una fecha"]];
+const CALC_FUNCTIONS = [["SUM", "Suma"], ["COUNT", "Cantidad (cuántas filas tienen valor)"], ["AVG", "Promedio"],
+                        ["MIN", "Mínimo"], ["MAX", "Máximo"]];
+
+function calcHelp(open = false) {
+  const row = (want, use, word) => el("tr", {}, el("td", {}, want), el("td", {}, use), el("td", {}, el("code", {}, word)));
+  return el("details", { class: "mk-help", ...(open ? { open: "" } : {}) },
+    el("summary", {}, "¿Qué cálculo necesito?"),
+    el("table", {},
+      el("tr", {}, el("th", {}, "Si quiere…"), el("th", {}, "Cree"), el("th", {}, "Y en el Word escriba")),
+      row("una cuenta con los datos de cada fila (saldo = total − pagado)", "una columna calculada de esa consulta",
+          "{{COLUMN:CUOTAS.SALDO}}"),
+      row("un valor que se calcula una sola vez (un porcentaje general, un texto armado con parámetros)",
+          "un dato del reporte (REPORTE)", "{{FIELD:REPORTE.PERIODO}}"),
+      row("sumar, contar o promediar una columna y usar el resultado en otra cuenta", "un total con nombre",
+          "{{FIELD:CUOTAS.TOTAL_PAGADO}}"),
+      row("un saldo que va sumando fila a fila", "un total con nombre, acumulado", "{{COLUMN:CUOTAS.ACUMULADO}}")),
+    el("p", {}, "Si solo quiere el total al pie de una tabla, no necesita un cálculo: use ",
+       el("code", {}, "{{SUM:CUOTAS.MONTO}}"), " en la fila de totales."));
+}
+
+function calcSection(data) {
+  const rows = data.items.map((item) => el("tr", {},
+    el("td", {}, el("code", {}, item.key)),
+    el("td", {}, (item.kind === "total" ? "Total: " : item.owner === data.report ? "Dato del reporte: "
+                 : "Columna calculada: ") + item.text),
+    el("td", { class: "calc-actions" },
+      el("button", { onclick: () => run(() => editCalculation(item)) },
+         item.kind === "total" ? "Cambiar" : "Escribir la cuenta"),
+      el("button", { class: "danger", onclick: () => run(() => removeCalculation(item.key)) }, "Quitar"))));
+  return el("section", { class: "card admin" },
+    el("h2", {}, "Cálculos"),
+    el("p", { class: "lead" }, "Cuentas que hace el reporte además del SQL. En el Word se usan como cualquier columna."),
+    el("p", { class: "hint" }, "Una columna calculada se calcula en cada fila de su consulta; un dato del reporte, una " +
+      "sola vez; un total con nombre suma, cuenta o promedia una columna. Antes de crear, cambiar o quitar uno se " +
+      "guarda una versión."),
+    calcHelp(),
+    data.items.length
+      ? el("table", { class: "admin-table" },
+          el("tr", {}, el("th", {}, "Nombre"), el("th", {}, "Qué es"), el("th", {}, "")), ...rows)
+      : el("p", { class: "muted" }, "Este proyecto todavía no tiene cálculos."),
+    el("div", { class: "row" }, el("button", { onclick: () => run(newCalculation) }, "+ Nuevo cálculo")));
+}
+
+// El formulario del diálogo: cada cambio queda en spec; se vuelve a dibujar al cambiar el tipo o la consulta.
+function calcForm(data, spec, editing) {
+  const box = el("div", { class: "calc-form" });
+  const queries = Object.keys(data.queries);
+  const draw = () => {
+    const total = spec.kind === "total";
+    if (total && spec.owner === data.report) spec.owner = queries[0] || "";
+    const owners = total ? queries : [...queries, data.report];
+    const ownFormulas = data.items.filter((item) => item.kind === "formula" && item.owner === spec.owner)
+      .map((item) => item.name);
+    const columns = [...(data.queries[spec.owner] || []), ...ownFormulas];
+    const preview = el("p", { class: "calc-preview" });
+    const showPreview = () => {
+      const key = `${spec.owner}.${spec.name || (total ? "TOTAL_PAGADO" : "SALDO")}`;
+      preview.replaceChildren("En el Word: ", el("code", {}, `{{FIELD:${key}}}`),
+        ...(spec.owner === data.report ? [" (en cualquier lugar del documento)."]
+          : [" o, en la fila que se repite de una tabla de ", spec.owner, ", ", el("code", {}, `{{COLUMN:${key}}}`), "."]));
+    };
+    const kind = (value, title, text) => el("label", { class: "calc-kind" },
+      el("input", { type: "radio", name: "calc-kind", value, ...(spec.kind === value ? { checked: "" } : {}),
+                    ...(editing ? { disabled: "" } : {}),
+                    onchange: () => { spec.kind = value; draw(); } }),
+      el("span", {}, el("b", {}, title), el("br"), text));
+    const name = el("input", { type: "text", value: spec.name, maxlength: "30", placeholder: total ? "TOTAL_PAGADO" : "SALDO",
+                               autocomplete: "off", spellcheck: "false", ...(editing ? { disabled: "" } : {}),
+                               oninput: () => { name.value = name.value.toUpperCase().replace(/[^A-Z0-9_$#]/g, "");
+                                                spec.name = name.value; showPreview(); } });
+    const owner = el("select", { onchange: () => { spec.owner = owner.value; spec.column = ""; spec.restart = []; draw(); },
+                                 ...(editing ? { disabled: "" } : {}) },
+      ...owners.map((query) => el("option", { value: query, ...(query === spec.owner ? { selected: "" } : {}) },
+        query === data.report ? "REPORTE: una sola vez para todo el reporte" : `${query}: en cada fila de ${query}`)));
+    const parts = [
+      kind("formula", "Una cuenta propia", "Por ejemplo, saldo = total − pagado. Se escribe en PL/SQL, como en una consulta."),
+      kind("total", "Un total con nombre", "Suma, cantidad, promedio, mínimo o máximo de una columna; puede ir acumulando fila a fila."),
+      el("label", {}, total ? "Recorre la consulta" : "Se calcula", owner),
+      el("label", {}, "Nombre", name),
+    ];
+    if (!total) {
+      const type = el("select", { onchange: () => { spec.type = type.value; } },
+        ...CALC_TYPES.map(([value, label]) => el("option", { value, ...(value === spec.type ? { selected: "" } : {}) }, label)));
+      parts.push(el("label", {}, "El resultado es", type),
+        el("p", { class: "hint" }, spec.owner === data.report
+          ? "Un dato del reporte lee parámetros, constantes y totales con nombre (no columnas: no tiene una fila)."
+          : `Lee las columnas de la misma fila de ${spec.owner || "la consulta"} con dos puntos: `,
+          ...(spec.owner === data.report ? [] : [el("code", {}, ":" + ((data.queries[spec.owner] || [])[0] || "MONTO")), "."]),
+          " Al crearlo se abre su archivo en la pestaña SQL con un ejemplo: escriba la cuenta y guarde."));
+    } else {
+      if (!columns.includes(spec.column)) spec.column = columns[0] || "";
+      const fn = el("select", { onchange: () => { spec.function = fn.value; } },
+        ...CALC_FUNCTIONS.map(([value, label]) => el("option", { value, ...(value === spec.function ? { selected: "" } : {}) }, label)));
+      const column = el("select", { onchange: () => { spec.column = column.value; } },
+        ...columns.map((name) => el("option", { value: name, ...(name === spec.column ? { selected: "" } : {}) },
+          ownFormulas.includes(name) ? `${name} (calculada)` : name)));
+      const running = el("input", { type: "checkbox", ...(spec.running ? { checked: "" } : {}),
+                                    onchange: () => { spec.running = running.checked; if (!spec.running) spec.restart = []; draw(); } });
+      parts.push(el("label", {}, "Función", fn), el("label", {}, "De la columna", column),
+        el("label", { class: "check" }, running, " Acumulado: en cada fila muestra lo que lleva hasta esa fila"));
+      if (spec.running) {
+        // Casi siempre una columna (el año, la cuenta...); el .report.json admite varias.
+        const restart = el("select", { onchange: () => { spec.restart = restart.value ? [restart.value] : []; } },
+          el("option", { value: "" }, "Nunca: acumula hasta el final del reporte"),
+          ...(data.queries[spec.owner] || []).map((name) => el("option",
+            { value: name, ...(spec.restart[0] === name ? { selected: "" } : {}) }, `Cuando cambia ${name}`)));
+        parts.push(el("label", {}, "Vuelve a cero", restart));
+      } else {
+        parts.push(el("p", { class: "hint" }, "Sin acumular, el total vale lo de la tabla o el grupo donde lo ponga en el Word, como ",
+          el("code", {}, "{{SUM}}"), "."));
+      }
+    }
+    parts.push(preview);
+    box.replaceChildren(...parts);
+    showPreview();
+  };
+  draw();
+  return box;
+}
+
+async function calculationDialog(data, editing = null) {
+  const first = Object.keys(data.queries)[0] || data.report;
+  const spec = editing
+    ? { kind: editing.kind, owner: editing.owner, name: editing.name, type: editing.type, function: editing.function,
+        column: editing.column, running: editing.running, restart: [...editing.restart] }
+    : { kind: "formula", owner: first, name: "", type: "NUMBER", function: "SUM", column: "", running: false, restart: [] };
+  for (;;) {
+    const choice = await ask({ title: editing ? `Cambiar ${editing.key}` : "Nuevo cálculo",
+      body: [calcForm(data, spec, Boolean(editing)), ...(editing ? [] : [calcHelp()])],
+      buttons: [{ label: "Cancelar", value: null }, { label: editing ? "Guardar" : "Crear", value: true, primary: true }] });
+    if (!choice) return null;
+    try {
+      return editing ? await call("update_total", editing.key, spec) : await call("create_calculation", spec);
+    } catch (error) {
+      await ask({ title: "Revise el cálculo", body: [el("p", {}, error.message || String(error))],
+                  buttons: [{ label: "Volver", value: true, primary: true }] });
+    }
+  }
+}
+
+async function calculationsChanged(result) {
+  renderVersions(result.versions);
+  state.markersAt = null;
+  await refreshSqlList();
+  if (!$("tab-project").hidden) await loadAdmin();
+}
+
+async function newCalculation() {
+  const data = await call("calculations");
+  if (!Object.keys(data.queries).length) {
+    toast("Primero agregue una consulta: los cálculos usan sus columnas.");
+    return;
+  }
+  const result = await calculationDialog(data);
+  if (!result) return;
+  await calculationsChanged(result);
+  if (result.path) {
+    if (!(await leaveSql())) return;
+    selectTab("sql");
+    await openSql(result.path);
+    toast(`${result.key} creado. Reemplace NULL por la cuenta y guarde (Ctrl+S).`);
+  } else {
+    toast(`${result.key} creado. Insértelo en el Word desde la pestaña Insertar.`);
+  }
+}
+
+async function editCalculation(item) {
+  if (item.kind !== "total") {
+    if (!(await leaveSql())) return;
+    selectTab("sql");
+    await openSql(item.file);
+    return;
+  }
+  const result = await calculationDialog(await call("calculations"), item);
+  if (result) {
+    await calculationsChanged(result);
+    toast(`${result.key} cambiado.`);
+  }
+}
+
+async function removeCalculation(key) {
+  const choice = await ask({ title: "Quitar cálculo",
+    body: [el("p", {}, `Se quitará ${key} del proyecto (y su archivo, si tiene).`),
+           el("p", {}, "Antes se guardará una versión. Si el Word todavía lo usa, la validación lo marcará.")],
+    buttons: [{ label: "Cancelar", value: null }, { label: "Quitar", value: true, danger: true }] });
+  if (!choice) return;
+  const file = state.project.sql.find((item) => item.calc === key);
+  if (file && state.sql.path === file.path) {
+    state.sql = { path: null, saved: "", stamp: null, outside: false };
+    sqlText().value = "";
+  }
+  const result = await call("remove_calculation", key);
+  await calculationsChanged(result);
+  if (!state.sql.path && state.project.sql.length) await openSql(state.project.sql[0].path);
+  toast(`${result.key} quitado.`);
 }
 
 function itemsSection(data) {
@@ -2761,6 +3060,88 @@ async function applyAllFixes(count) {
   if (result.reopen) run(() => call("open_word"));
 }
 
+// ------------------------------------------------------------------ Word: nombres del SQL o de Reports
+// Un Word migrado usa los nombres del diseño de Reports (F_96, CF_SALDO); el interruptor los cambia por
+// CONSULTA.NOMBRE y de vuelta. Solo aparece en proyectos que vienen de un .rdf.
+async function refreshNames() {
+  const project = state.project && state.project.id;
+  const names = await call("names_view");
+  if (!state.project || state.project.id !== project) return;
+  state.names = names;
+  renderNames();
+}
+
+function renderNames() {
+  const names = state.names || { available: false, reports: 0, sql: 0 };
+  const toSql = names.available && names.reports > 0;
+  const toReports = names.available && names.sql > 0;
+  const button = $("names-view");
+  button.hidden = !toSql && !toReports;
+  button.dataset.target = toReports ? "reports" : "sql";
+  button.textContent = toReports ? "Nombres de Reports" : "Nombres del SQL";
+  button.title = toReports
+    ? "Vuelve a escribir en el Word los nombres del diseño de Reports (F_96, CF_SALDO)"
+    : "Cambia en el Word los nombres del diseño de Reports (F_96, CF_SALDO) por los de las consultas (CUOTAS.NRO_CUOTA)";
+  $("menu-names-sql").hidden = !toSql;
+  $("menu-names-reports").hidden = !toReports;
+}
+
+async function switchNames(target) {
+  const names = state.names || { reports: 0, sql: 0 };
+  const toSql = target === "sql";
+  const example = (from, to) => el("li", {}, el("code", {}, from), " → ", el("code", {}, to));
+  const body = toSql ? [
+    el("p", {}, `El Word tiene ${plural(names.reports, "marcador", "marcadores")} con nombres del diseño de Reports. ` +
+      "Se cambian por el nombre de su consulta, el mismo que ve en la pestaña SQL:"),
+    el("ul", { class: "names-examples" },
+      example("{{FIELD:F_96}}", "{{FIELD:CUOTAS.NRO_CUOTA|999,990.00}}"),
+      example("{{COLUMN:CF_SALDO}}", "{{COLUMN:CUOTAS.SALDO}}"),
+      example("{{FIELD:CF_PERIODO}}", "{{FIELD:REPORTE.PERIODO}}")),
+    el("p", { class: "hint" }, "El formato del campo queda escrito. Las fórmulas y los totales de Reports reciben " +
+      "un nombre propio bajo su consulta, o bajo REPORTE si se calculan una sola vez; esos nombres valen también " +
+      "en los marcadores que escriba después (los muestra Insertar)."),
+    el("p", { class: "hint" }, "El reporte no cambia: cada marcador recuerda su nombre de Reports, y el compilador " +
+      "comprueba que el PDF salga igual antes de tocar el Word. Antes se guarda una versión; con " +
+      "«Nombres de Reports» vuelve a como estaba."),
+  ] : [
+    el("p", {}, `${plural(names.sql, "marcador vuelve", "marcadores vuelven")} a su nombre del diseño de Reports, ` +
+      "como estaban antes de «Nombres del SQL»."),
+    el("p", { class: "hint" }, "Lo que haya escrito nuevo con nombres del SQL se queda así: sigue valiendo. " +
+      "Si cambió un marcador por otro dato, también se queda como lo dejó. Antes se guarda una versión."),
+  ];
+  const choice = await ask({ title: toSql ? "Ver nombres del SQL en el Word" : "Ver nombres de Reports en el Word",
+    body, buttons: [{ label: "Cancelar", value: null },
+                    { label: toSql ? "Cambiar a nombres del SQL" : "Volver a nombres de Reports", value: true, primary: true }] });
+  if (!choice) return;
+  const word = await wordMustClose("Los nombres se cambian en el Word");
+  if (!word) return;
+  const done = busy(toSql ? "Nombres del SQL" : "Nombres de Reports", "Cambiando los nombres y comprobando el reporte…");
+  let result;
+  try { result = await call("switch_names", target, word.close, word.save); } finally { done(); }
+  await refreshNames();
+  if (!result.changed) {
+    toast("No había marcadores que cambiar.");
+  } else {
+    const parts = [el("p", {}, `Se cambiaron ${plural(result.changed, "marcador", "marcadores")}. El reporte sale igual.`)];
+    if (result.added.length) {
+      parts.push(el("p", {}, "Nombres nuevos para fórmulas, totales y columnas que Reports llamaba distinto:"),
+        el("table", { class: "admin-table names-added" },
+          el("thead", {}, el("tr", {}, el("th", {}, "En el Word"), el("th", {}, "En Reports"))),
+          el("tbody", {}, ...result.added.map((item) =>
+            el("tr", {}, el("td", {}, el("code", {}, item.name)), el("td", {}, el("code", {}, item.reports)))))));
+    }
+    if (result.kept.length) {
+      parts.push(el("p", {}, `Se quedaron como estaban (${result.kept.length}):`),
+                 el("ul", {}, ...result.kept.map((text) => el("li", {}, text))));
+    }
+    if (result.version) parts.push(el("p", { class: "hint" }, `El Word anterior quedó en la versión ${result.version}.`));
+    await ask({ title: toSql ? "Word con nombres del SQL" : "Word con nombres de Reports", body: parts,
+                buttons: [{ label: "Aceptar", value: true, primary: true }] });
+  }
+  state.markersAt = null;
+  if (result.reopen) run(() => call("open_word"));
+}
+
 // LAYOUT-DBLINK-001/002: el nombre y el DB link salen del mensaje («La tabla X se usa sin DB link … usa @L.»).
 const DBLINK_CODES = new Set(["LAYOUT-DBLINK-001", "LAYOUT-DBLINK-002"]);
 
@@ -2803,6 +3184,7 @@ function bind() {
     renderLibrary();
   });
   $("delete-project").addEventListener("click", () => run(() => deleteProject(state.project.id)));
+  $("export-packages").addEventListener("click", () => run(exportPackages));
   $("new-docx").addEventListener("click", () => run(newFromDocx));
   $("new-help").addEventListener("click", () => run(() => showWordHelp()));
   $("back").addEventListener("click", () => run(showLibrary));
@@ -2813,12 +3195,16 @@ function bind() {
   }));
   $("dock-word").addEventListener("click", () => run(() => dockWord(0, false)));
   $("replace-word").addEventListener("click", () => run(replaceWord));
+  $("names-view").addEventListener("click", () => run(() => switchNames($("names-view").dataset.target)));
   const wordMenu = document.querySelector(".word-menu");
   for (const button of wordMenu.querySelectorAll("[data-word-action]")) {
     button.addEventListener("click", () => {
       wordMenu.open = false;
       $(button.dataset.wordAction).click();
     });
+  }
+  for (const [id, target] of [["menu-names-sql", "sql"], ["menu-names-reports", "reports"]]) {
+    $(id).addEventListener("click", () => { wordMenu.open = false; run(() => switchNames(target)); });
   }
   document.addEventListener("click", (event) => { if (!wordMenu.contains(event.target)) wordMenu.open = false; });
   $("dock-auto").checked = dockWanted();
@@ -2842,6 +3228,7 @@ function bind() {
   }
   $("sql-file").addEventListener("change", (event) => run(() => openSql(event.target.value)));
   $("sql-new").addEventListener("click", () => run(createSqlQuery));
+  $("sql-calc").addEventListener("click", () => run(newCalculation));
   $("sql-remove").addEventListener("click", () => run(removeSqlQuery));
   $("sql-activate").addEventListener("click", () => run(activateSqlQuery));
   $("sql-save").addEventListener("click", () => run(() => saveSql()));

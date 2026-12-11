@@ -46,12 +46,18 @@ _SEC_PROJECT = "Guía para IA › Archivos del proyecto"
 _SEC_REPORTS = "Guía para IA › Migración desde Oracle Reports"
 _SEC_SQL = "Guía para IA › SQL que acompaña al Word"
 _SEC_FILES = "Manual de uso › 03 · Carga el Word y abre el proyecto"
+_SEC_CALC = "Guía para IA › Cálculos: columnas calculadas, datos del reporte y totales"
+_SEC_NAMES = "Guía para IA › Nombres del SQL y de Reports en el Word"
 
 # Del prefijo más largo al más corto: LAYOUT-TOKEN antes que LAYOUT.
 FAMILIES: tuple[Family, ...] = (
     Family("LAYOUT-TOKEN", "Marcadores del Word",
            "Corrija el marcador en el Word; la pestaña Insertar de la ventana los escribe bien.", _SEC_WORD),
     Family("LAYOUT-PROJECT", "Proyecto (.report.json)", _JSON, _SEC_PROJECT),
+    Family("LAYOUT-CALC", "Cálculos del proyecto",
+           "Corrija el cálculo en la pestaña SQL (archivo generado/calculos/…) o en «+ Cálculo».", _SEC_CALC),
+    Family("LAYOUT-NAMES", "Nombres del SQL y de Reports",
+           "Corrija sql_names en el .report.json o vuelva a usar Word › Ver nombres del SQL.", _SEC_NAMES),
     Family("LAYOUT-REPORTS", "Código y modelo de Oracle Reports", None, _SEC_REPORTS),
     Family("LAYOUT-DBLINK", "Esquemas y DB links", None, _SEC_REPORTS),
     Family("LAYOUT-TABLE", "Tablas del Word", None, _SEC_WORD),
@@ -211,6 +217,30 @@ _ENTRIES: tuple[tuple[str, str, str | None, str | None], ...] = (
     ("LAYOUT-REPORTS-015", "Una función de Reports choca con un nombre del package generado.", "Renómbrela.", None),
     ("LAYOUT-REPORTS-016", "Una función perdió su prefijo de paquete o esquema.",
      "Revise el override: al quitar solo el DB link debe conservarse el prefijo.", None),
+    # ---------------------------------------------------------------- layout: cálculos del proyecto
+    ("LAYOUT-CALC-001", "'calculated' o 'totals' no tiene la forma esperada.", _JSON, None),
+    ("LAYOUT-CALC-002", "El nombre de un cálculo no es CONSULTA.NOMBRE.", _JSON, None),
+    ("LAYOUT-CALC-003", "El tipo de una columna calculada no es NUMBER, VARCHAR2 ni DATE.", None, None),
+    ("LAYOUT-CALC-004", "No se pudo leer el archivo de una columna calculada.", None, None),
+    ("LAYOUT-CALC-005", "Un total con nombre pertenece a REPORTE.", "Use CONSULTA.NOMBRE para el total.", None),
+    ("LAYOUT-CALC-006", "La función de un total no es SUM, COUNT, AVG, MIN ni MAX.", None, None),
+    ("LAYOUT-CALC-007", "Un total que no es acumulado indica cuándo vuelve a cero.", None, None),
+    ("LAYOUT-CALC-010", "Un cálculo pertenece a una consulta que no está en el proyecto.", None, None),
+    ("LAYOUT-CALC-011", "El nombre de un cálculo ya se usa en el reporte.", "Cambie el nombre del cálculo.", None),
+    ("LAYOUT-CALC-012", "El total no tiene una columna válida para acumular o para volver a cero.", None, None),
+    ("LAYOUT-CALC-014", "El archivo de una columna calculada está vacío o no es una cuenta válida.", None, None),
+    ("LAYOUT-CALC-015", "Un cálculo lee un nombre que el proyecto no tiene.", None, None),
+    ("LAYOUT-CALC-016", "Un cálculo lee una columna que no está en su fila.", None, None),
+    ("LAYOUT-CALC-017", "Un cálculo se lee a sí mismo o forma un ciclo con otros.", None, None),
+    ("LAYOUT-CALC-018", "Una consulta se llama REPORTE, el nombre de los datos del reporte.",
+     "Cambie el nombre de la consulta.", None),
+    ("LAYOUT-CALC-019", "El Word usa un dato del reporte (REPORTE.NOMBRE) que no existe.",
+     "Créelo con «+ Cálculo» o corrija el marcador.", None),
+    ("LAYOUT-CALC-020", "Un cálculo no se usa en el Word ni en otro cálculo.", "Insértelo en el Word o quítelo.", None),
+    ("LAYOUT-NAMES-001", "'sql_names' no es un objeto CONSULTA.NOMBRE -> nombre de Reports.", None, None),
+    ("LAYOUT-NAMES-002", "Un nombre del SQL apunta a un dato que no está en el Modelo de Datos de Reports.", None, None),
+    ("LAYOUT-NAMES-003", "Un nombre del SQL ya es una columna, un cálculo u otro nombre del reporte.",
+     "Quítelo de sql_names o cámbiele el nombre.", None),
     ("LAYOUT-REPORTS-020", "Un disparador del RDF que oculta datos no se convirtió.",
      "Vea el detalle: referencias, reglas que ya aplica la tabla y opciones según el alcance.", None),
     ("LAYOUT-REPORTS-021", "Un disparador de campo o texto fijo del RDF no coincide con el Word.",

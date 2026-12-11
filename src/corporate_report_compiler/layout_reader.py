@@ -63,6 +63,7 @@ from .docx_reader import (
     _validate_page_size,
 )
 from .placeholders import report_empty_marker
+from . import reports_names
 from .reports_model import ascii_name
 from .security import inspect_docx_zip
 from .source_map import SourceLocator, build_source_map
@@ -293,15 +294,22 @@ class _Reader:
         self.diagnostics.group_levels = self._group_levels
         self._footer_levels: dict[int, int] = {}
         self._node_origins: dict[int, tuple[dict[str, Any], dict[str, Any]]] = {}
+        # Marcadores con nombres del SQL que se leen con su nombre de Reports (reports_names.py):
+        # párrafo -> {como se leen: como están escritos en el Word}.
+        self._annotated: dict[Any, dict[str, str]] = {}
+        self._locations: dict[Any, tuple[str, int]] = {}   # párrafo -> (parte, posición) en el archivo
         normal = document.styles["Normal"].font
         self.default_size = float(normal.size.pt) if normal.size is not None else 11.0
 
     # ------------------------------------------------------------- marcadores
     def resolve_text(self, text: str, location: str,
-                     auto_kind: str | dict[str, str] | None = "FIELD") -> str:
+                     auto_kind: str | dict[str, str] | None = "FIELD", *, collect: bool = True) -> str:
         """Con el Modelo de Datos de Reports, completa la consulta de los marcadores.
 
         {{COLUMN:F_115}} o {{COLUMN:INTERES2}} -> {{COLUMN:AMORTIZACIONES.INTERES2|99,999.00}}
+
+        ``collect``: anotar cada cambio en Diagnostics.reports_names (para «Ver nombres del SQL»);
+        False si el texto no es el del párrafo (nombres de SHOW_IF_NONZERO, imágenes).
         """
 
         original_text = text
@@ -310,7 +318,11 @@ class _Reader:
             self._remember_origins(original_text, text)
             return text
 
+        changed: dict[int, dict[str, Any]] = {}
+        positions = iter(range(1 << 30))
+
         def replace(match: re.Match) -> str:
+            position = next(positions)
             unqualified = UNQUALIFIED_PATTERN.match(match.group(1))
             if unqualified is None:
                 return match.group(0)
@@ -343,11 +355,31 @@ class _Reader:
                             token=match.group(0))
                 return match.group(0)
             mask = None if kind in {"GROUP", "GROUP_END_BREAK", "GROUP_BOTTOM"} else unqualified.group("mask") or resolution.mask
+            if resolution.marker != name.upper():
+                changed[position] = {"kind": marker_kind, "auto": unqualified.group("kind").upper() == "AUTO",
+                                     "name": name.upper(), "marker": resolution.marker, "mask": mask,
+                                     "explicit": unqualified.group("mask") is not None}
             return "{{" + f"{marker_kind}:{resolution.marker}" + (f"|{mask}" if mask else "") + "}}"
 
         resolved = TOKEN_PATTERN.sub(replace, text)
         self._remember_origins(original_text, resolved)
+        place = self._locations.get(self._current_paragraph)
+        if changed and collect and place is not None:
+            written = [m.group(0) for m in TOKEN_PATTERN.finditer(original_text)]
+            already = self._annotated.get(self._current_paragraph, {})
+            if len(written) == next(positions):
+                for position, change in sorted(changed.items()):
+                    if written[position] not in already:      # ya escrito con nombres del SQL
+                        self.diagnostics.reports_names.append(
+                            {"part": place[0], "paragraph": place[1], "written": written[position], **change})
         return resolved
+
+    def _written(self, token: str, paragraph: Any = None, origins: dict[str, str] | None = None) -> str:
+        """El marcador como está escrito en el Word (con nombres del SQL, aunque se lea con los de Reports)."""
+
+        written = (self._origins if origins is None else origins).get(token, token)
+        own = self._annotated.get(self._current_paragraph if paragraph is None else paragraph, {})
+        return own.get(written, written)
 
     def _error(self, code: str, message: str, *, location: str | None = None,
                suggestion: str | None = None, token: str | None = None, fix: str | None = None) -> None:
@@ -358,7 +390,7 @@ class _Reader:
         """
 
         token = token or self._current_token
-        written = self._origins.get(token, token) if token else None
+        written = self._written(token) if token else None
         if fix is not None:
             suggestion = ((suggestion + " ") if suggestion else "") + f"Corrección propuesta: {fix}."
         self.diagnostics.error(code, message, location=location, suggestion=suggestion)
@@ -378,7 +410,7 @@ class _Reader:
     def _fixed_kind(self, kind: str) -> str | None:
         """Marcador escrito con otro tipo: {{SUM:X}} -> {{COLUMN:X}} (conserva nombre y formato)."""
 
-        written = self._origins.get(self._current_token or "", self._current_token or "")
+        written = self._written(self._current_token or "")
         fixed = re.sub(r"^\{\{\s*[A-Z_0-9]+\s*:", "{{" + kind + ":", written, count=1, flags=re.IGNORECASE)
         return fixed if fixed != written else None
 
@@ -393,12 +425,12 @@ class _Reader:
     def original_text(self, text: str) -> str:
         """El texto con cada marcador tal como está escrito en el Word."""
 
-        return TOKEN_PATTERN.sub(lambda m: self._origins.get(m.group(0), m.group(0)), text)
+        return TOKEN_PATTERN.sub(lambda m: self._written(m.group(0)), text)
 
     def _show(self, token: str) -> str:
         """Marcador para un mensaje: como está en el Word y, si cambió, cómo se interpretó."""
 
-        written = self._origins.get(token)
+        written = self._written(token)
         if written and written != token:
             return f"{written} (el compilador lo interpretó como {token})"
         return token
@@ -841,7 +873,7 @@ class _Reader:
         columns: list[str] = []
         for text in texts:
             for raw in [part.strip() for part in text.split(",") if part.strip()]:
-                resolved = self.resolve_text("{{FIELD:" + raw + "}}", location, auto_kind="FIELD")
+                resolved = self.resolve_text("{{FIELD:" + raw + "}}", location, auto_kind="FIELD", collect=False)
                 match = re.fullmatch(r"\{\{FIELD:(" + IDENT + r")\.(" + IDENT + r")(?:\|[^{}]*)?\}\}", resolved,
                                      re.IGNORECASE)
                 if match is None:
@@ -939,7 +971,7 @@ class _Reader:
                     auto_kind: str | dict[str, str] | None) -> str:
         """Nombre del archivo de Static Application Files; admite {{FIELD:...}} (y {{COLUMN:...}} en filas de datos)."""
 
-        name = self.resolve_text(name, location, auto_kind=auto_kind)
+        name = self.resolve_text(name, location, auto_kind=auto_kind, collect=False)
         if query and zone in {"data-body", "data-group"}:
             # Como en el texto: en una fila que se repite, un campo de su consulta es el valor de cada fila.
             name = re.sub(r"\{\{\s*FIELD\s*:\s*" + re.escape(query) + r"\.", "{{COLUMN:" + query + ".",
@@ -2102,8 +2134,7 @@ class _Reader:
                 refs = self._marker_refs(match.group(0))
                 if refs and refs[0][0] in {"FIELD", "COLUMN"} and refs[0][1] == query and refs[0][2] == column:
                     cell = next(paragraph.iterancestors(qn("w:tc")), None)
-                    origins = self._cell_origins.get(cell, {})
-                    return paragraph, origins.get(match.group(0), match.group(0))
+                    return paragraph, self._written(match.group(0), paragraph, self._cell_origins.get(cell, {}))
         return None
 
     def _infer_notice(self, code: str, message: str, *, location: str, suggestion: str,
@@ -2574,6 +2605,9 @@ def read_layout_template(path: Path, diagnostics: Diagnostics, model: Any = None
         diagnostics.error("DOCX-STRUCT-001", f"No se pudo abrir la plantilla. {explain_error(exc, path)}", location=str(path))
         return None
     _scan_prohibited_elements(document, diagnostics, allowed=frozenset({"drawing"}))
+    # Nombres del SQL anotados (o de sql_names): se leen con su nombre de Reports, como antes de cambiarlos.
+    locations = reports_names.locations(document)
+    annotated = reports_names.revert_in_memory(document, model)
     if not document.sections or document.element.body.find(qn("w:sectPr")) is None:
         diagnostics.error("DOCX-STRUCT-002", "Faltan las propiedades de la sección final de Word.")
         return None
@@ -2600,6 +2634,7 @@ def read_layout_template(path: Path, diagnostics: Diagnostics, model: Any = None
     template = LayoutTemplate(path, sha256(path.read_bytes()).hexdigest(), {})
     reader = _Reader(document, diagnostics, template, model)
     reader.explicit = explicit
+    reader._annotated, reader._locations = annotated, locations
     reader._native_items, reader._native_openings, reader._native_lanes = _native_column_items(document, diagnostics, content_width)
     if diagnostics.has_errors:
         return None

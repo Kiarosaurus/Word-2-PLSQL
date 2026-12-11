@@ -86,6 +86,8 @@ class ReportsPlan:
     nulls: dict[str, str] = field(default_factory=dict)           # columna/total -> «Valor si es nulo»
     # Disparadores del RDF (marcos y filtros de grupo): cómo quedó cada uno. Solo informativo.
     triggers: list[dict] = field(default_factory=list)
+    # Funciones de las columnas calculadas del proyecto (calculations.py), no de Reports.
+    calculated: set[str] = field(default_factory=set)
 
     @property
     def empty(self) -> bool:

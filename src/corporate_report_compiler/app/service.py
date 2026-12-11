@@ -23,11 +23,13 @@ import threading
 import time
 from typing import Any, Callable
 
-from .. import border_overrides
+from .. import __version__, border_overrides, calculations as calc_module, reports_names
 from ..apex_guide import process_code
 from ..compiler import CompilationResult, compile_project, validate_project
 from ..diagnostics import Diagnostics
-from ..layout_compiler import is_layout_project, load_layout_project
+from ..emitter import COMPILER_NAME
+from ..layout_compiler import build_package, is_layout_project, load_layout_project
+from ..messages import explain_error
 from ..project import project_template
 from ..preview import MODES as PREVIEW_MODES, header_template, render as render_preview
 from ..project_names import ProjectNameError, find_folder, page_part, parse_folder, rename_folder
@@ -338,6 +340,7 @@ class Workbench:
         self._definition_at = ""
         self._definition_stale = False
         self._source_map: dict[str, dict[str, Any]] = {}
+        self._export_plan: dict[str, Any] | None = None    # lo aprobado por check_exports
         self._border_versions: dict[str, float] = {}         # proyecto -> cuándo se guardó la versión de bordes
         self._source_docx_mtime_ns = 0
         self._preview_revision = 0
@@ -380,6 +383,127 @@ class Workbench:
             })
         return {"root": str(self.root), "projects": projects}
 
+    # ------------------------------------------------------------ exportar todos los packages
+    def _export_stamp(self, projects: list[ProjectRef]) -> tuple:
+        """Lo que hay en disco de cada proyecto: si cambia entre revisar y guardar, se vuelve a revisar."""
+
+        stamp = []
+        for project in projects:
+            for path in [project.report, project.docx, *editable_sql(project)]:
+                if path is not None and path.exists():
+                    stat = path.stat()
+                    stamp.append((str(path), stat.st_mtime_ns, stat.st_size))
+        return tuple(stamp)
+
+    def check_exports(self, progress: Callable[[int, int, str], Any] | None = None) -> dict[str, Any]:
+        """Revisa qué proyectos entrarían en el .sql de todos los packages (sin la demo).
+
+        Cada proyecto se valida en memoria igual que al compilar (también el SQL frente al Word): no se
+        escribe nada en las carpetas de los proyectos ni se guardan versiones. Los que no pasan, los que
+        tienen SQL provisional y los que repiten el package de otro quedan fuera, con el motivo. Lo que sí
+        entra se guarda para ``save_exports``.
+        """
+
+        projects = [project for project in find_projects(self.root) if project.id != DEMO_ID]
+        projects.sort(key=lambda project: (int(project.naming().get("page") or 10**9),
+                                           (project.naming().get("code") or project.name).casefold()))
+        stamp = self._export_stamp(projects)
+        started = time.perf_counter()
+        exported: list[dict[str, Any]] = []
+        failed: list[dict[str, Any]] = []
+        packages: dict[str, str] = {}                      # PACKAGE -> nombre del proyecto que lo trae
+        sections: list[str] = []
+        for index, project in enumerate(projects):
+            if progress is not None:
+                progress(index, len(projects), project.name)
+            entry = {"id": project.id, "name": project.name}
+            try:
+                result = validate_project(project.report, strict=True)
+                errors = [item for item in result.diagnostics.items if item.severity == "ERROR"]
+                pending = pending_reason(result.diagnostics)
+                if not result.valid or result.definition is None:
+                    first = errors[0] if errors else None
+                    reason = (f"{first.code}: {first.message}" if first else "No pasa la validación.")
+                    if len(errors) > 1:
+                        reason += f" (y {len(errors) - 1} error{'es' if len(errors) > 2 else ''} más)"
+                    failed.append({**entry, "reason": reason})
+                    continue
+                if pending:
+                    failed.append({**entry, "reason": f"Compilaría, pero {pending}: complételo antes de exportarlo."})
+                    continue
+                package = str(result.definition["report"]["package"]).upper()
+                if package in packages:
+                    failed.append({**entry, "reason": f"Usa el mismo package ({package}) que «{packages[package]}»: "
+                                                      "en la base, uno reemplazaría al otro."})
+                    continue
+                text = build_package(result.definition)
+            except Exception as exc:              # un proyecto dañado no detiene la revisión de los demás
+                failed.append({**entry, "reason": explain_error(exc)})
+                continue
+            packages[package] = project.name
+            exported.append({**entry, "package": package})
+            sections.append("\n".join([f"-- {'=' * 76}", f"-- {project.name} · {package}", f"-- {'=' * 76}",
+                                        text.rstrip("\n"), ""]))
+        if progress is not None:
+            progress(len(projects), len(projects), "")
+        self._export_plan = {"stamp": stamp, "ids": [project.id for project in projects],
+                             "exported": exported, "sections": sections}
+        return {"exported": exported, "failed": failed, "total": len(projects),
+                "elapsed": round(time.perf_counter() - started, 1)}
+
+    def save_exports(self, destination: str | Path) -> dict[str, Any]:
+        """Escribe el .sql con lo que aprobó la última ``check_exports``, si nada cambió desde entonces."""
+
+        plan = self._export_plan
+        if not plan or not plan["exported"]:
+            raise ServiceError("No hay packages para exportar: pulse «Exportar todos los packages…» otra vez.")
+        projects = [project for project in find_projects(self.root) if project.id != DEMO_ID]
+        projects.sort(key=lambda project: plan["ids"].index(project.id) if project.id in plan["ids"] else 10**9)
+        if [project.id for project in projects] != plan["ids"] or self._export_stamp(projects) != plan["stamp"]:
+            self._export_plan = None
+            raise ServiceError("Algún proyecto cambió desde la revisión: pulse «Exportar todos los packages…» "
+                               "otra vez para revisarlos de nuevo.")
+        target = Path(destination)
+        if target.suffix.lower() != ".sql":
+            target = target.with_suffix(".sql")
+        if target.exists() and not target.is_file():
+            raise ServiceError(f"{target} no es un archivo.")
+        exported = plan["exported"]
+        names = ", ".join(f"'{item['package']}'" for item in exported)
+        header = [
+            f"-- Packages de {len(exported)} reporte{'' if len(exported) == 1 else 's'} exportados por "
+            f"{COMPILER_NAME} {__version__} el {datetime.now():%d/%m/%Y %H:%M}.",
+            "-- Requiere RPT_PDF y RPT_LAYOUT instalados en el mismo esquema (sql/install.sql).",
+            "-- Ejecútelo en SQL Workshop > SQL Scripts (o con SQLcl/SQL*Plus). El proceso APEX de cada",
+            "-- página (apex_process.sql) no va aquí: se pega en su página.",
+            "--",
+            *(f"--   {item['package']:<32} {item['name']}" for item in exported),
+            "",
+        ]
+        footer = ["-- Al terminar, todos deben quedar VALID:",
+                  "SELECT object_name, object_type, status",
+                  "  FROM user_objects",
+                  f" WHERE object_name IN ({names})",
+                  " ORDER BY object_name, object_type;", ""]
+        content = "\n".join([*header, *plan["sections"], *footer])
+        staging = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            staging.write_text(content, encoding="utf-8", newline="\n")
+            os.replace(staging, target)
+        except OSError as exc:
+            staging.unlink(missing_ok=True)
+            raise ServiceError(f"No se pudo guardar {target.name}. {explain_error(exc)}") from exc
+        return {"path": str(target), "count": len(exported)}
+
+    def export_packages(self, destination: str | Path,
+                        progress: Callable[[int, int, str], Any] | None = None) -> dict[str, Any]:
+        """Revisar y guardar de una vez (línea de comandos y pruebas)."""
+
+        checked = self.check_exports(progress)
+        path = self.save_exports(destination)["path"] if checked["exported"] else None
+        return {**checked, "path": path}
+
     def _project(self, project_id: str) -> ProjectRef:
         project = next((item for item in find_projects(self.root) if item.id == project_id), None)
         if project is None:
@@ -415,6 +539,9 @@ class Workbench:
         raw = json.loads(project.report.read_text(encoding="utf-8-sig"))
         custom = set(raw.get("custom_queries", []))
         paths = {file: name for name, file in raw.get("queries", {}).items()}
+        calc_files = {str(entry.get("file") or calc_module.calc_file(*key.split(".", 1))): key.upper()
+                      for key, entry in (raw.get("calculated") or {}).items()
+                      if isinstance(entry, dict) and "." in key}
         return {
             "id": project.id, "name": project.name, "folder": str(project.folder), **project.naming(),
             "demo": project.id == DEMO_ID,
@@ -423,7 +550,8 @@ class Workbench:
             "docx_name": project.docx.name if project.docx else None,
             "sql": [{**self._sql_entry(project, path),
                      "query": paths.get(path.relative_to(project.generated).as_posix()),
-                     "custom": paths.get(path.relative_to(project.generated).as_posix()) in custom}
+                     "custom": paths.get(path.relative_to(project.generated).as_posix()) in custom,
+                     "calc": calc_files.get(path.relative_to(project.generated).as_posix())}
                     for path in editable_sql(project)],
             "disabled_queries": self.disabled_queries(),
             "versions": self.versions()["versions"],
@@ -825,6 +953,167 @@ class Workbench:
         raw["custom_queries"] = sorted(set(raw.get("custom_queries", [])) | {name})
         project.report.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
         return {"name": name, "path": filename, **self.versions()}
+
+    # ------------------------------------------------------------ cálculos
+    # ------------------------------------------------------------ Word: nombres del SQL o de Reports
+    def names_view(self) -> dict[str, Any]:
+        """Si el Word puede mostrar nombres del SQL o de Reports y cuántos marcadores tiene de cada forma."""
+
+        project = self._require()
+        try:
+            return reports_names.available(project.report)
+        except (reports_names.NamesError, OSError, ValueError, KeyError):
+            return {"available": False, "reports": 0, "sql": 0}
+
+    def switch_names(self, target: str, *, close_word: bool = False, save_word: bool = False) -> dict[str, Any]:
+        """«Ver nombres del SQL» (target "sql") o «Ver nombres de Reports» ("reports") en el Word del proyecto."""
+
+        project = self._require()
+        reopen = False
+        if close_word and project.docx is not None and self.word_state().get("open"):
+            self._in_word(lambda: self._word().close(project.docx, save=save_word))
+            reopen = True
+        try:
+            outcome = reports_names.switch(project.report, target)
+        except (reports_names.NamesError, VersionError) as exc:
+            if reopen:
+                self.open_word()
+            raise ServiceError(str(exc)) from exc
+        return {"changed": outcome.changed, "kept": outcome.kept,
+                "added": [{"name": name, "reports": reports} for name, reports in sorted(outcome.added.items())],
+                "version": outcome.version.id if outcome.version else None, "reopen": reopen}
+
+    def calculations(self) -> dict[str, Any]:
+        """Los cálculos del proyecto, con lo que la ventana necesita para crearlos y explicarlos."""
+
+        project = self._require()
+        raw = json.loads(project.report.read_text(encoding="utf-8-sig"))
+        found = calc_module.read_calculations(raw, project.generated, project.folder, Diagnostics(strict=False))
+        items = [{"key": calc.key, "owner": calc.owner, "name": calc.name, "kind": calc.kind,
+                  "type": calc.type, "file": calc.file, "function": calc.function, "column": calc.column,
+                  "running": calc.running, "restart": calc.restart, "text": calc.describe()}
+                 for calc in found]
+        return {"items": items, "queries": self._query_columns(), "report": calc_module.REPORT_SCOPE,
+                "parameters": [str(entry.get("name", "")).upper() for entry in raw.get("parameters") or []
+                               if isinstance(entry, dict)],
+                "constants": sorted(str(name).upper() for name in (raw.get("constants") or {}))}
+
+    def _calc_entry(self, spec: dict[str, Any], raw: dict[str, Any], *, editing: str | None = None) -> tuple[str, str, dict]:
+        """Comprueba lo que se pide en la ventana y devuelve (clave, sección, entrada)."""
+
+        kind = "total" if spec.get("kind") == "total" else "formula"
+        owner = str(spec.get("owner") or "").strip().upper()
+        name = str(spec.get("name") or "").strip().upper()
+        if not calc_module.IDENT.fullmatch(name):
+            raise ServiceError("Use un nombre de 1 a 30 caracteres: letras, números y guion bajo; empiece con una letra.")
+        queries = self._query_columns()
+        report = calc_module.REPORT_SCOPE
+        if owner == report and kind == "total":
+            raise ServiceError("Un total recorre las filas de una consulta: elija la consulta.")
+        if owner != report and owner not in queries:
+            raise ServiceError(f"La consulta {owner or '(ninguna)'} no está en el proyecto.")
+        key = f"{owner}.{name}"
+        taken = {str(other).split(".", 1)[-1].upper(): str(other).upper()
+                 for section in ("calculated", "totals") for other in (raw.get(section) or {})}
+        if name in taken and taken[name] != (editing or "").upper():
+            raise ServiceError(f"Ya existe el cálculo {taken[name]}: cada cálculo necesita un nombre propio.")
+        owners = [query for query, columns in queries.items() if name in columns]
+        if owners:
+            raise ServiceError(f"{name} ya es una columna del SELECT de {', '.join(owners)}. Elija otro nombre "
+                               f"(por ejemplo {name[:25]}_CALC).")
+        aliases = {str(item).upper(): str(target) for item, target in (raw.get(reports_names.KEY) or {}).items()}
+        if key in aliases:
+            raise ServiceError(f"{key} ya es el nombre del SQL de {aliases[key]} (de Reports). Elija otro nombre.")
+        named = {str(entry.get("name", "")).upper() for entry in raw.get("parameters") or [] if isinstance(entry, dict)}
+        if name in named or name in {str(item).upper() for item in raw.get("constants") or {}}:
+            raise ServiceError(f"{name} ya es un parámetro o una constante del proyecto.")
+        if kind == "formula":
+            type_ = str(spec.get("type") or "NUMBER").upper()
+            if type_ not in calc_module.TYPES:
+                raise ServiceError("Elija si el resultado es un número, un texto o una fecha.")
+            return key, "calculated", {"file": calc_module.calc_file(owner, name), "type": type_}
+        function = str(spec.get("function") or "SUM").upper()
+        column = str(spec.get("column") or "").strip().upper()
+        if function not in calc_module.FUNCTIONS:
+            raise ServiceError("Elija la función del total.")
+        own_formulas = {str(other).split(".", 1)[1].upper() for other in (raw.get("calculated") or {})
+                        if str(other).upper().startswith(f"{owner}.")}
+        if column not in queries.get(owner, []) and column not in own_formulas:
+            raise ServiceError(f"Elija una columna de {owner} para el total.")
+        entry: dict[str, Any] = {"function": function, "column": column}
+        restart = [str(item).strip().upper() for item in spec.get("restart") or [] if str(item).strip()]
+        if spec.get("running"):
+            entry["running"] = True
+            if restart:
+                entry["restart"] = restart
+        return key, "totals", entry
+
+    def create_calculation(self, spec: dict[str, Any]) -> dict[str, Any]:
+        project = self._require()
+        if not is_layout_project(project.report):
+            raise ServiceError("Este proyecto no admite cálculos.")
+        raw = json.loads(project.report.read_text(encoding="utf-8-sig"))
+        key, section, entry = self._calc_entry(spec or {}, raw)
+        path = None
+        if section == "calculated":
+            path = project.generated / entry["file"]
+            if path.exists():
+                raise ServiceError(f"Ya existe {entry['file']}; elija otro nombre o bórrelo.")
+        try:
+            save_version(project.folder, f"antes de agregar el cálculo {key}")
+        except VersionError as exc:
+            raise ServiceError(str(exc)) from exc
+        if path is not None:
+            owner, name = key.split(".", 1)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(calc_module.starter(owner, name, entry["type"], self._query_columns().get(owner, [])),
+                            encoding="utf-8", newline="\n")
+        raw.setdefault(section, {})[key] = entry
+        self._write_report(project, raw)
+        return {"key": key, "path": entry.get("file"), **self.versions()}
+
+    def update_total(self, key: str, spec: dict[str, Any]) -> dict[str, Any]:
+        project = self._require()
+        raw = json.loads(project.report.read_text(encoding="utf-8-sig"))
+        current = next((other for other in raw.get("totals") or {} if str(other).upper() == str(key).upper()), None)
+        if current is None:
+            raise ServiceError(f"El total {key} no está en el proyecto.")
+        owner, name = current.upper().split(".", 1)
+        new_key, _section, entry = self._calc_entry({**(spec or {}), "kind": "total", "owner": owner, "name": name},
+                                                    raw, editing=current)
+        try:
+            save_version(project.folder, f"antes de cambiar el total {current}")
+        except VersionError as exc:
+            raise ServiceError(str(exc)) from exc
+        raw["totals"][current] = entry
+        self._write_report(project, raw)
+        return {"key": new_key, **self.versions()}
+
+    def remove_calculation(self, key: str) -> dict[str, Any]:
+        project = self._require()
+        raw = json.loads(project.report.read_text(encoding="utf-8-sig"))
+        section, current = next(((section, other) for section in ("calculated", "totals")
+                                 for other in raw.get(section) or {} if str(other).upper() == str(key).upper()),
+                                (None, None))
+        if section is None:
+            raise ServiceError(f"El cálculo {key} no está en el proyecto.")
+        try:
+            save_version(project.folder, f"antes de quitar el cálculo {current}")
+        except VersionError as exc:
+            raise ServiceError(str(exc)) from exc
+        entry = raw[section].pop(current)
+        if not raw[section]:
+            raw.pop(section)
+        if section == "calculated":
+            path = (project.generated / str(entry.get("file") or "")).resolve()
+            if path.is_file() and path.parent == (project.generated / calc_module.CALC_DIR).resolve():
+                path.unlink()
+        self._write_report(project, raw)
+        return {"key": current, **self.versions()}
+
+    @staticmethod
+    def _write_report(project: ProjectRef, raw: dict[str, Any]) -> None:
+        project.report.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
 
     def remove_query(self, relative: str) -> dict[str, Any]:
         project = self._require()
@@ -1598,7 +1887,35 @@ class Workbench:
                 spec["popup"] = _POPUPS[spec["kind"]]
         # Lo que abre va antes de lo que cierra (GROUP … GROUP_END_BREAK, KEEP … KEEP_END).
         catalog.sort(key=lambda spec: _PALETTE_RANK.get(spec["kind"], len(_PALETTE_RANK)))
-        return {"project": project.id, "catalog": catalog, "queries": self._query_columns()}
+        queries = self._query_columns()
+        calculated: dict[str, str] = {}
+        try:
+            raw = json.loads(project.report.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            raw = {}
+        # Los cálculos se insertan como una columna más de su consulta (o de REPORTE).
+        for section, kind in (("calculated", "formula"), ("totals", "total")):
+            for key in raw.get(section) or {}:
+                owner, _dot, name = str(key).upper().partition(".")
+                if not name or (owner != calc_module.REPORT_SCOPE and owner not in queries):
+                    continue
+                queries.setdefault(owner, [])
+                if name not in queries[owner]:
+                    queries[owner].append(name)
+                calculated[f"{owner}.{name}"] = "report" if owner == calc_module.REPORT_SCOPE else kind
+        # Nombres del SQL de datos de Reports («Word › Nombres del SQL»): se insertan como una columna más.
+        aliases: dict[str, dict[str, Any]] = {}
+        for key, target in (raw.get(reports_names.KEY) or {}).items():
+            owner, _dot, name = str(key).upper().partition(".")
+            if not name or not isinstance(target, str) or (owner != reports_names.REPORT_SCOPE and owner not in queries):
+                continue
+            queries.setdefault(owner, [])
+            in_select = name in queries[owner]          # columna que Reports llamaba distinto: sirve para agrupar
+            if not in_select:
+                queries[owner].append(name)
+            aliases[f"{owner}.{name}"] = {"reports": target.upper(), "group": in_select}
+        return {"project": project.id, "catalog": catalog, "queries": queries, "calculated": calculated,
+                "aliases": aliases}
 
     @staticmethod
     def marker_example(kind: str) -> dict[str, Any]:

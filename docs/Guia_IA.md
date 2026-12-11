@@ -66,9 +66,29 @@ SELECT c.nro_cuota,
  ORDER BY c.anio, c.nro_cuota
 ```
 
+## Cálculos: columnas calculadas, datos del reporte y totales
+
+Cuando una cuenta no conviene en el SQL, el proyecto la declara como cálculo. En el Word se usa como cualquier columna, siempre con la forma `CONSULTA.NOMBRE`. Se crean con **SQL → + Cálculo** o en **Proyecto → Cálculos**, y sirven en cualquier reporte, venga o no de Oracle Reports.
+
+| Necesidad | Cálculo | En el Word |
+|---|---|---|
+| Una cuenta con los datos de cada fila (saldo = total − pagado) | **Columna calculada** de la consulta: se calcula en cada fila | `{{COLUMN:CUOTAS.SALDO}}` en la fila que se repite, o `{{FIELD:CUOTAS.SALDO}}` |
+| Un valor que se calcula una sola vez (un porcentaje general, un texto con parámetros) | **Dato del reporte**, dueño `REPORTE` | `{{FIELD:REPORTE.PERIODO}}` |
+| Sumar, contar, promediar, mínimo o máximo de una columna, para usarlo en otra cuenta | **Total con nombre** | `{{FIELD:CUOTAS.TOTAL_PAGADO}}` |
+| Un saldo que va sumando fila a fila, que puede volver a cero cuando cambia una columna | **Total con nombre, acumulado** | `{{COLUMN:CUOTAS.ACUMULADO}}` |
+
+- Si solo necesitas el total al pie de una tabla, no hace falta un cálculo: `{{SUM:CUOTAS.MONTO}}` basta.
+- Cada columna calculada o dato del reporte tiene su archivo en `generado\calculos\` (por ejemplo `cuotas.saldo.sql`). Lleva solo la cuenta en PL/SQL, sin `SELECT` ni punto y coma: `NVL(:TOTAL, 0) - NVL(:PAGADO, 0)`. Si necesita varios pasos, escribe un bloque con sus variables antes de `BEGIN` y un `RETURN`. El compilador arma la función.
+- Los nombres se leen con dos puntos. Una columna calculada lee las columnas de su fila, los parámetros, las constantes, los totales con nombre y los otros cálculos de su consulta o del reporte. Un dato del reporte no lee columnas, porque no tiene fila: usa un total con nombre.
+- El nombre del cálculo no puede repetir una columna del `SELECT`, un parámetro, una constante ni otro cálculo. Una consulta no puede llamarse `REPORTE`.
+- Sin acumular, un total con nombre vale lo de la tabla o el grupo donde está en el Word, como `SUM`.
+- Los errores salen en **Problemas** con códigos `LAYOUT-CALC-…`: dicen qué nombre falta o no se puede leer y qué hacer.
+- En las columnas que lee, el cálculo recibe como texto lo que no es claramente número o fecha en el `SELECT`. Oracle lo convierte solo en una cuenta numérica; si necesitas otra cosa, usa `TO_NUMBER` o `TO_DATE`.
+- La vista previa local muestra datos inventados en los cálculos: el valor real se prueba en APEX.
+
 ## Archivos del proyecto
 
-Cada reporte vive en su carpeta de trabajo; la demo se abre en `proyectos\demo\cuenta_academica\`. Allí están el Word y, después de compilar, `rpt_cuenta_academica.sql` y `apex_process.sql`. En `generado\` están `cuenta_academica.report.json`, un `q_*.sql` por consulta y los resultados de compilación (`layout.json`, `validation.json`). En una migración puede existir `codigo_reports\` con fórmulas convertidas. `.versiones\` conserva las tres copias no permanentes más recientes, las permanentes y la última válida; una restauración crea una copia nueva del estado restaurado.
+Cada reporte vive en su carpeta de trabajo; la demo se abre en `proyectos\demo\cuenta_academica\`. Allí están el Word y, después de compilar, `rpt_cuenta_academica.sql` y `apex_process.sql`. En `generado\` están `cuenta_academica.report.json`, un `q_*.sql` por consulta y los resultados de compilación (`layout.json`, `validation.json`). En una migración puede existir `codigo_reports\` con fórmulas convertidas; los cálculos del proyecto van en `calculos\`. `.versiones\` conserva las tres copias no permanentes más recientes, las permanentes y la última válida; una restauración crea una copia nueva del estado restaurado.
 
 El `.report.json` se crea solo al cargar el Word y es JSON estricto: sin comentarios ni coma final. Sus claves:
 
@@ -79,6 +99,8 @@ El `.report.json` se crea solo al cargar el Word y es JSON estricto: sin comenta
 | `queries` | Cada consulta y su archivo; en la demo, `"CUOTAS": "q_cuotas.sql"` |
 | `parameters` | Un filtro por cada `:BIND` que no es columna de otra consulta: `name`, `item` (Page Item `P<página>_NOMBRE`), `type` (`VARCHAR2`, `NUMBER` o `DATE`), `required`, `format_mask` (obligatoria en `DATE`) y `default` |
 | `constants` | Textos fijos de `{{FIELD:NOMBRE}}` que no son parámetro ni columna; en la demo, `"SISTEMA": "ACADEMIA DEMO"`. No declares `APP_USER` ni `GENERATED_AT` |
+| `calculated` y `totals` | Los cálculos del proyecto (ver «Cálculos»). `calculated`: `"CUOTAS.SALDO": {"file": "calculos/cuotas.saldo.sql", "type": "NUMBER"}` (`NUMBER`, `VARCHAR2` o `DATE`). `totals`: `"CUOTAS.ACUMULADO": {"function": "SUM", "column": "MONTO", "running": true, "restart": ["ANIO"]}` (`SUM`, `COUNT`, `AVG`, `MIN` o `MAX`). Se crean y cambian desde la ventana. |
+| `sql_names` | Solo en proyectos migrados: los nombres del SQL que el proyecto da a fórmulas, totales y columnas que Reports llama distinto que el `SELECT` (ver «Nombres del SQL y de Reports en el Word»); por ejemplo, `"CUOTAS.SALDO": "CF_SALDO"`. Los escribe **Word → Nombres del SQL**. |
 | `custom_queries` y `disabled_queries` | Consultas creadas desde la aplicación y consultas importadas del `.rdf` que se desactivaron, respectivamente. Para editarlas, usa **SQL**. |
 | `preview_fields` | Preferencias de datos ficticios de Vista previa. No cambian el SQL ni el PDF compilado. |
 | `border_overrides` | Bordes de celdas de tablas de datos elegidos en **Vista previa → Bordes** (`null` = sin línea). Sí llegan al PDF. Cada ajuste apunta a una celda del Word por su ubicación y su texto; si la celda cambia, no se aplica y sale `LAYOUT-BORDER-003`. |
@@ -99,6 +121,24 @@ Al crear el proyecto con **Nuevo desde Word…**, adjunta el `.rdf` o el XML exp
 - Un `initialValue` literal del `.rdf` vuelve opcional el argumento del package; `apex_process.sql` marca esa línea con `-- comentable. Valor default: …`.
 - Los nombres con tildes o eñes (`DEMOSTRACIÓN`) pasan a nombres internos sin ellas (`DEMOSTRACION`). En el Word sirven las dos formas.
 - **DB links.** Si una tabla o función del reporte usa un DB link, todas las demás externas deben usarlo también (`LAYOUT-DBLINK-…`), salvo las declaradas en `local_objects`. En **Proyecto → Tablas y funciones**, marca los objetos concretos o usa **Seleccionar todas** (omite objetos locales), escribe esquema y DB link y pulsa **Aplicar a seleccionadas**. Deja vacío el componente que quieras quitar. **Restaurar desde el RDF** devuelve una función a su nombre original.
+
+## Nombres del SQL y de Reports en el Word
+
+Un Word migrado usa los nombres del diseño de Reports (`{{FIELD:F_96}}`, `{{COLUMN:CF_SALDO}}`). Con **Word → Nombres del SQL** (o, con la ventana angosta, **Word ▾ → Ver nombres del SQL**), cada marcador pasa a la forma `CONSULTA.NOMBRE` de las consultas del proyecto, la misma que usa un reporte hecho desde cero:
+
+| En Reports | Con nombres del SQL |
+|---|---|
+| Campo o columna: `{{FIELD:F_96}}` | La columna del `SELECT`, con el formato del campo escrito: `{{FIELD:CUOTAS.NRO_CUOTA\|999,990.00}}` |
+| Columna que Reports llama distinto que el `SELECT` (`NRO_SOL1`) | El alias del `SELECT`: `{{COLUMN:PRESTAMOS.NRO_SOL}}` |
+| Fórmula, marcador de posición o total: `CF_SALDO`, `CP_TOTAL`, `CS_PAGOS` | Un nombre propio bajo su consulta, sin el prefijo: `CUOTAS.SALDO`, `CUOTAS.TOTAL`, `CUOTAS.PAGOS` |
+| Fórmula que Reports calcula una sola vez para todo el reporte | Bajo `REPORTE`: `{{FIELD:REPORTE.PERIODO}}` |
+
+- El reporte no cambia. Cada marcador cambiado guarda su nombre de Reports en una anotación oculta del Word, y el compilador sigue aplicando lo de su campo: repetirse en cada hoja, cortar el texto que no cabe y sus disparadores de formato. Antes de tocar el Word, comprueba que el resultado sea el mismo; si no lo es, no cambia nada.
+- Los nombres nuevos de fórmulas, totales y columnas renombradas quedan en `sql_names` del `.report.json`. Valen en cualquier marcador, también en los que escribas después; **Insertar** los muestra con su nombre de Reports al lado. Si un nombre ya existe (una columna del `SELECT`, un cálculo), se agrega `_CALC`, `_TOTAL` o `_VALOR`.
+- **Word → Nombres de Reports** devuelve cada marcador anotado a su nombre de Reports. Lo que escribiste nuevo con nombres del SQL se queda así, y también un marcador anotado que cambiaste por otro dato.
+- `{{SHOW_IF_NONZERO:…}}` también pasa a nombres del SQL, pero no vuelve: con los dos nombres hace lo mismo.
+- Si el Word tiene errores, primero corrígelos: el cambio necesita leerlo completo. Antes de cambiar se guarda una versión, y si el Word está abierto, la ventana pide guardarlo o descartar los cambios.
+- Los problemas de `sql_names` salen con códigos `LAYOUT-NAMES-…`.
 
 ## Casos especiales
 
@@ -124,11 +164,11 @@ Cada mensaje tiene un código `FAMILIA-NNN`. Los **errores** detienen la compila
 ## Dónde actuar en el programa
 
 - **Problemas** reúne diagnósticos del Word y observaciones de SQL. Usa **Ir al lugar en Word** cuando la tarjeta tenga origen. Revisa una propuesta antes de aplicarla.
-- **SQL** permite seleccionar la consulta, editarla, guardar con **Ctrl+S** y leer observaciones. Los proyectos migrados pueden mostrar comparación con la versión base (el SQL importado del `.rdf`).
+- **SQL** permite seleccionar la consulta o el cálculo, editarlo, guardar con **Ctrl+S** y leer observaciones. **+ Cálculo** crea una columna calculada, un dato del reporte o un total con nombre. Los proyectos migrados pueden mostrar comparación con la versión base (el SQL importado del `.rdf`).
 - **Vista previa** enseña datos ficticios en **Normal**, **Estrés** y **Extremo**. Permite resaltar datos, márgenes, tablas físicas del Word y tablas lógicas; simular reglas de visibilidad; cambiar la muestra de un campo; editar filas o rótulos del Word desde sus controles; y, con **Bordes**, elegir ancho, tipo y color (o quitar) las líneas de las celdas, copiarlas y pegarlas. Para verificar datos, filtros y fórmulas usa Oracle/APEX. Si Word está abierto y la opción está activada en **Ajustes**, la ventana se maximiza al entrar.
-- **Insertar** muestra marcadores según la consulta y columna. Elige **Tipo de formato** y una máscara predefinida o **Personalizado**. Puedes copiar, insertar en el cursor de Word y preparar una tabla de datos. Los grupos se resaltan por nivel al guardar con Word abierto.
+- **Insertar** muestra marcadores según la consulta y columna; los cálculos aparecen como columnas de su consulta (o de `REPORTE`), con su tipo entre paréntesis. Elige **Tipo de formato** y una máscara predefinida o **Personalizado**. Puedes copiar, insertar en el cursor de Word y preparar una tabla de datos. Los grupos se resaltan por nivel al guardar con Word abierto.
 - **Versiones** permite guardar, describir, comparar, restaurar, marcar como permanente o eliminar una copia no permanente. Antes de una modificación grande, guarda una versión con descripción. Para sustituir solo la plantilla del proyecto abierto, usa **Reemplazar Word**.
-- **Proyecto** administra nombre, **Page Items**, fuentes y objetos del SQL según el proyecto. En **Archivos y APEX** están la carpeta y el asistente de publicación. **Ajustes** guarda en este equipo la disposición de Word, la maximización de Vista previa y su modo inicial.
+- **Proyecto** administra nombre, **Page Items**, **Cálculos**, fuentes y objetos del SQL según el proyecto. En **Archivos y APEX** están la carpeta y el asistente de publicación. **Ajustes** guarda en este equipo la disposición de Word, la maximización de Vista previa y su modo inicial. **Exportar todos los packages…** primero valida cada proyecto (sin escribir en ellos) y muestra cuáles quedarían fuera, con su motivo y un botón para abrirlos; al aceptar, guarda en un solo `.sql` el package de los que compilan. No incluye la demo ni los `apex_process.sql`.
 
 Los selectores de **Nuevo desde Word…**, **Reporte original** (RDF o XML) y **Reemplazar Word** recuerdan carpetas independientes. Si la persona pregunta por un archivo que no aparece en el diálogo, indica primero qué selector está usando.
 

@@ -498,10 +498,14 @@ def _reports_model(reports: Path | None, diagnostics: Diagnostics):
 def _project_queries(template, model) -> tuple[set[str], object]:
     """Consultas del proyecto: las del Word y las que necesitan las fórmulas, totales y Data Links."""
 
+    from .calculations import REPORT_SCOPE
+
+    # REPORTE.X es un dato calculado del reporte (pestaña SQL › + Cálculo), no una consulta.
+    used = set(template.queries) - {REPORT_SCOPE}
     if model is None:
-        return set(template.queries), None
+        return used, None
     plan = plan_conversion(model, _reports_names(template, model))
-    return set(template.queries) | {query for query in plan.queries if query in model.queries}, plan
+    return used | {query for query in plan.queries if query in model.queries}, plan
 
 
 def _reports_names(template, model) -> set[str]:
@@ -1165,6 +1169,10 @@ def update_docx(project_path: Path, docx_path: Path) -> DocxUpdate:
             diagnostics.error("IO-011", f"No se pudo leer el código de Reports. {_io_message(exc)}",
                               location=str(code_dir))
             return result
+        from .reports_names import attach
+
+        attach(model, raw, diagnostics, calculations=[
+            key for section in ("calculated", "totals") if isinstance(raw.get(section), dict) for key in raw[section]])
     template = read_layout_template(source, diagnostics, model)
     if template is None or diagnostics.has_errors:
         return result                      # el Word nuevo tiene errores: no se toca nada
@@ -1182,7 +1190,10 @@ def update_docx(project_path: Path, docx_path: Path) -> DocxUpdate:
                                                                    model.queries[name]["sql"])
                                 if bind.upper() in model.parameters}
         else:
-            files[name] = _layout_query_skeleton(name, template.queries.get(name, set()))
+            # Las columnas que ya son cálculos del proyecto no van al SELECT.
+            calculated = {str(key).split(".", 1)[-1].upper() for section in ("calculated", "totals")
+                          for key in (raw.get(section) or {}) if str(key).upper().startswith(f"{name}.")}
+            files[name] = _layout_query_skeleton(name, template.queries.get(name, set()) - calculated)
     result.unused_queries = sorted(set(queries) - needed)
     if plan is not None:
         for unit in plan.units:

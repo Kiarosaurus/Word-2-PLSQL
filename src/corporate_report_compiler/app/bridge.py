@@ -8,11 +8,13 @@ pide la página (validando, validado, archivos cambiados) se envían con ``app.r
 from __future__ import annotations
 
 import ctypes
+from datetime import datetime
 import json
 import logging
 import os
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 import threading
 import traceback
@@ -58,6 +60,7 @@ class Api:
         self._review = Coalescer(self._review_current, self._reviewed)   # revisión del SQL, aparte
         self._preview_window: Any = None                  # vista previa en grande (segunda ventana)
         self._preview_mode = "normal"
+        self._exported: str | None = None                  # último .sql de «Exportar todos los packages»
 
     # ------------------------ AVISOS A LA PÁGINA ------------------------
     def _attach(self, window) -> None:
@@ -327,6 +330,18 @@ class Api:
         return result
 
     @_guard
+    def names_view(self) -> dict[str, Any]:
+        return self._workbench.names_view()
+
+    @_guard
+    def switch_names(self, target: str, close_word: bool = False, save_word: bool = False) -> dict[str, Any]:
+        with self._busy:
+            result = self._workbench.switch_names(str(target), close_word=bool(close_word), save_word=bool(save_word))
+        self._rebase()
+        self._validation.request()
+        return result
+
+    @_guard
     def compile(self, accept_sql: bool = False) -> dict[str, Any]:
         with self._busy:
             compiled = self._workbench.compile(bool(accept_sql))
@@ -589,6 +604,32 @@ class Api:
         self._validation.request()
         return result
 
+    # ------------------------ CÁLCULOS ------------------------
+    @_guard
+    def calculations(self) -> dict[str, Any]:
+        return self._workbench.calculations()
+
+    @_guard
+    def create_calculation(self, spec: dict[str, Any]) -> dict[str, Any]:
+        result = self._workbench.create_calculation(spec)
+        self._rebase()
+        self._validation.request()
+        return result
+
+    @_guard
+    def update_total(self, key: str, spec: dict[str, Any]) -> dict[str, Any]:
+        result = self._workbench.update_total(key, spec)
+        self._rebase()
+        self._validation.request()
+        return result
+
+    @_guard
+    def remove_calculation(self, key: str) -> dict[str, Any]:
+        result = self._workbench.remove_calculation(key)
+        self._rebase()
+        self._validation.request()
+        return result
+
     # ------------------------ VERSIONES ------------------------
     @_guard
     def versions(self) -> dict[str, Any]:
@@ -646,6 +687,44 @@ class Api:
         self._rebase()
         self._validation.request()
         return restored
+
+    # ------------------------ EXPORTAR TODOS LOS PACKAGES ------------------------
+    @_guard
+    def check_exports(self) -> dict[str, Any]:
+        """Primer paso: revisa todos los proyectos y dice cuáles entrarían en el .sql."""
+
+        def progress(done: int, total: int, name: str) -> None:
+            self._send({"type": "export-progress", "done": done, "total": total, "name": name})
+
+        with self._busy:
+            return self._workbench.check_exports(progress)
+
+    @_guard
+    def save_exports(self, directory: str | None = None) -> dict[str, Any]:
+        """Segundo paso, tras «Aceptar»: pide dónde guardar y escribe el .sql revisado."""
+
+        import webview
+
+        initial = directory if directory and os.path.isdir(directory) else str(self._workbench.root.parent)
+        chosen = self._window.create_file_dialog(
+            webview.FileDialog.SAVE, directory=initial,
+            save_filename=f"reportes_{datetime.now():%Y%m%d}.sql", file_types=("Script SQL (*.sql)",))
+        if isinstance(chosen, (list, tuple)):
+            chosen = chosen[0] if chosen else None
+        if not chosen:
+            return {"cancelled": True}
+        with self._busy:
+            result = self._workbench.save_exports(str(chosen))
+        self._exported = result["path"]
+        return {**result, "directory": str(Path(result["path"]).parent)}
+
+    @_guard
+    def show_export(self) -> None:
+        """Abre el Explorador con el último .sql exportado seleccionado."""
+
+        if not self._exported or not os.path.isfile(self._exported):
+            raise ServiceError("El archivo exportado ya no existe.")
+        subprocess.Popen(f'explorer /select,"{os.path.normpath(self._exported)}"')
 
     # ------------------------ CREACIÓN DE PROYECTOS ------------------------
     def _pick(self, types: tuple[str, ...], directory: str | None) -> str | None:
