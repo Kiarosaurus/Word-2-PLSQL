@@ -573,7 +573,7 @@ function issueCard(item) {
     where.append(el("button", { class: "link", onclick: () => selectTab("project") }, "Ir a Tablas y funciones"));
   }
   if (SYNC_CODES.has(item.code)) {
-    where.append(el("button", { title: "Crea lo que falta en el proyecto; antes guarda una versión",
+    where.append(el("button", { title: "Crea lo que falta en el proyecto",
       onclick: () => run(syncProject) }, "Agregar al proyecto lo que pide el Word"));
   }
   if (item.origin && item.origin.part && state.project && state.project.docx) {
@@ -655,8 +655,8 @@ async function showDetail(item) {
       continue;
     }
     const result = await call("review_trigger", name, detail.fingerprint, reason.value.trim());
-    toast(result.version
-      ? `${name} marcado revisado (se guardó una versión antes). Si el RDF cambia, el aviso vuelve.`
+    toast(result.changed
+      ? `${name} marcado revisado. Si el RDF cambia, el aviso vuelve.`
       : `${name} ya estaba revisado con ese motivo.`);
     return;
   }
@@ -682,9 +682,8 @@ function compiledNotice(result) {
     title = "Compilado, pero el SQL o las constantes son provisionales";
     caution = "El package consultaría la tabla de ejemplo o imprimiría textos provisionales: vea las advertencias de abajo.";
   }
-  const version = result.version
-    ? (result.version.valid ? `Versión válida guardada: ${result.version.label}.`
-      : `Versión guardada: ${result.version.label} (no cuenta como válida: ${result.version.reason}).`)
+  const version = result.version && result.version.valid
+    ? `La versión guardada del ${result.version.label} quedó marcada como válida.`
     : null;
   const steps = el("div", { class: "apx-summary" }, "…");
   fillStepsSummary(steps);
@@ -1004,7 +1003,7 @@ window.app = {
         ...(event.registered || []).map((item) => `consulta ${item.name} (${item.file})`),
         ...(event.filters || []).map((item) => `filtro :${item.name} (Page Item ${item.item})`),
       ];
-      if (news.length) toast(`Agregado al proyecto: ${news.join(", ")}. Antes se guardó una versión.`);
+      if (news.length) toast(`Agregado al proyecto: ${news.join(", ")}.`);
       renderStatus();
     } else if (event.type === "error") {
       state.validating = false;
@@ -1421,18 +1420,126 @@ async function insertStaticImage() {
   }
 }
 
+// Íconos propios de la ayuda (SVG en línea, sin recursos externos).
+const HELP_ICONS = {
+  apex: '<svg viewBox="0 0 24 24"><path d="M7 18h10a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.1 9.1 4.5 4.5 0 0 0 7 18Z" fill="#e6edf7" stroke="#24508f" stroke-width="1.6"/><path d="M12 15V9m-2.6 2.6L12 9l2.6 2.6" fill="none" stroke="#24508f" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  library: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2" fill="#f4f1fb" stroke="#6b4fbb" stroke-width="1.6"/><circle cx="9" cy="10" r="1.8" fill="#6b4fbb"/><path d="m4.5 17.5 5-5 3.5 3.5 2.5-2.5 4 4" fill="none" stroke="#6b4fbb" stroke-width="1.6" stroke-linejoin="round"/></svg>',
+  word: '<svg viewBox="0 0 24 24"><path d="M6 3h8l5 5v13H6Z" fill="#fff" stroke="#2b579a" stroke-width="1.5"/><path d="M14 3v5h5" fill="none" stroke="#2b579a" stroke-width="1.5"/><rect x="2.5" y="9" width="11" height="10" rx="1.5" fill="#2b579a"/><path d="m4.6 11.5 1.3 5 1.5-4 1.5 4 1.3-5" fill="none" stroke="#fff" stroke-width="1.3" stroke-linejoin="round"/></svg>',
+  pdf: '<svg viewBox="0 0 24 24"><path d="M6 3h8l5 5v13H6Z" fill="#fff" stroke="#b3261e" stroke-width="1.5"/><path d="M14 3v5h5" fill="none" stroke="#b3261e" stroke-width="1.5"/><rect x="2.5" y="11" width="13" height="7" rx="1.5" fill="#b3261e"/><text x="9" y="16.6" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="5.2" font-weight="700" fill="#fff">PDF</text></svg>',
+  done: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#2d6a3e"/><path d="m7.5 12.3 3 3 6-6.3" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+};
+
+function helpIcon(name) {
+  const span = el("span", { class: "help-icon", "aria-hidden": "true" });
+  span.innerHTML = HELP_ICONS[name];
+  return span;
+}
+
+// Ruta de menús: «A» → «B» → «C», con flechas.
+function menuPath(...parts) {
+  return el("span", { class: "menu-path" }, parts.flatMap((part, index) =>
+    index ? [el("span", { class: "menu-arrow" }, "→"), el("span", { class: "ui-name" }, part)]
+      : [el("span", { class: "ui-name" }, part)]));
+}
+
+// Pasos numerados con el estilo de la ayuda del Word. step: {phase, num, done, icon, title, text, tip, warn, extra}.
+function guideSteps(steps) {
+  const items = [];
+  steps.forEach((step) => {
+    if (step.phase) items.push(el("li", { class: "step-phase" }, step.phase));
+    items.push(el("li", { class: "step" + (step.done ? " done" : "") },
+      el("span", { class: "step-num" + (step.done ? " done" : "") }, step.num),
+      el("div", { class: "step-body" },
+        el("div", { class: "step-title" }, step.icon ? helpIcon(step.icon) : null, step.title,
+          step.done ? el("span", { class: "step-badge" }, helpIcon("done"), "Ya hecho") : null),
+        step.text ? el("p", { class: "step-text" }, ...[].concat(step.text).map((part) =>
+          typeof part === "string" ? richText(part) : part)) : null,
+        step.extra || null,
+        step.tip ? el("p", { class: "step-note tip" }, el("b", {}, "Consejo. "), richText(step.tip)) : null,
+        step.warn ? el("p", { class: "step-note warn" }, el("b", {}, "Importante. "), richText(step.warn)) : null)));
+  });
+  return el("ol", { class: "stepper" }, items);
+}
+
+// Una hoja en miniatura con renglones grises y la imagen de ejemplo en línea, delante o detrás.
+function wrapDemo(kind, picture, title, text) {
+  // picture(kind): la imagen de ejemplo para esa ubicación.
+  const line = (width) => el("span", { class: "wd-line", style: `width:${width}%` });
+  const lines = [line(92), line(78), line(88), line(64), line(84)];
+  const page = el("div", { class: `wd-page wd-${kind}` });
+  if (kind === "inline") {
+    page.append(lines[0], el("div", { class: "wd-row" }, line(30), picture(kind), line(30)), lines[2], lines[3]);
+  } else {
+    page.append(...lines, el("div", { class: "wd-float" }, picture(kind)));
+  }
+  return el("figure", { class: "wd-card" }, page,
+    el("figcaption", {}, el("b", {}, title), el("span", {}, text)));
+}
+
 async function showStaticImageHelp() {
+  if (!images.loaded) await loadImages().catch(() => {});
+  // De ejemplo, la imagen de la librería con la proporción más parecida a un logo (3:2); delante del
+  // texto, un PNG (suele ser un sello con fondo transparente) si hay alguno.
+  const shape = (item) => Math.abs(Math.log((item.pixels[0] / Math.max(item.pixels[1], 1)) / 1.5));
+  const photos = images.list.filter((item) => !/\.png$/i.test(item.name));
+  const sample = [...(photos.length ? photos : images.list)].sort((a, b) => shape(a) - shape(b))[0];
+  const seal = images.list.find((item) => /\.png$/i.test(item.name)) || sample;
+  const picture = (kind) => {
+    const item = kind === "front" ? seal : sample;
+    return item ? el("img", { src: item.url, alt: item.name }) : el("span", { class: "wd-placeholder" }, "logo.jpg");
+  };
+  const libraryCard = sample
+    ? el("figure", { class: "img-example" }, imageThumb(sample),
+        el("figcaption", {}, el("code", { class: "inline" }, sample.name), imageMeta(sample),
+          el("span", { class: "meta" }, "Ejemplo tomado de su librería.")))
+    : el("p", { class: "help-fig-off" }, "Cuando agregue imágenes a la librería, aquí verá una de ejemplo.");
+  const closeAnd = (action) => () => { $("modal-buttons").querySelector("button").click(); run(action); };
+  const steps = [
+    { phase: "Antes de empezar", num: 0, done: true, title: "El motor de imágenes ya está instalado",
+      text: "El esquema de APEX tiene `rpt_pdf`, `rpt_layout` y `rpt_zlib.sql` (este último hace falta para los **PNG**). " +
+        "No tiene que hacer nada más." },
+    { phase: "En APEX", num: 1, icon: "apex", title: "Suba la imagen a Static Application Files",
+      text: ["En su aplicación, abra ",
+        menuPath("Shared Components", "Static Application Files", "Create File"),
+        richText(", elija el `.jpg` o `.png` y pulse «Create».")],
+      warn: "Anote el **nombre exacto**: cuentan las mayúsculas, los espacios y la extensión. `Logo.JPG` no es `logo.jpg`." },
+    { phase: "En esta ventana", num: 2, icon: "library", title: "Guarde una copia en la librería",
+      text: ["Abra ", menuPath("Ajustes", "Abrir la librería de imágenes…", "Agregar imágenes…"),
+        richText(" y use **el mismo nombre** que en APEX.")],
+      extra: el("div", {}, libraryCard,
+        el("div", { class: "step-actions" }, el("button", { onclick: closeAnd(openImageLibrary) }, "Abrir la librería de imágenes…"))),
+      tip: "La copia solo sirve para verla en Word y en «Vista previa». **Nunca pasa al PDF**: el PDF siempre usa el archivo de APEX." },
+    { phase: "En Word", num: 3, icon: "word", title: "Ponga el cursor donde va la imagen",
+      text: "En el Word del reporte, haga clic en la **celda** o el **párrafo** donde quiere el logo, la firma o el sello." },
+    { num: 4, icon: "word", title: "Inserte la imagen",
+      text: ["En la pestaña «Insertar» de esta ventana, pulse ", el("span", { class: "ui-name" }, "Insertar…"),
+        richText(" junto a «Imagen estática de APEX». Elija la imagen, el **ancho y alto en mm** y la **ubicación**, y pulse " +
+          "«Insertar en Word». Guarde el Word con [[Ctrl]]+[[S]].")],
+      tip: "¿La imagen ya está en el Word? Selecciónela y pulse «Insertar…»: solo se le asigna el archivo de APEX, sin cambiar su tamaño." },
+    { num: 5, title: "Elija la ubicación",
+      text: "Así queda cada una en la hoja:",
+      extra: el("div", { class: "wd-demos" },
+        wrapDemo("inline", picture, "En línea con el texto", "Va dentro del renglón. En una celda se achica para caber, nunca se agranda."),
+        wrapDemo("front", picture, "Delante del texto", "Un sello sobre una firma. Queda centrada en la columna, arriba de su párrafo."),
+        wrapDemo("behind", picture, "Detrás del texto", "Un fondo o una marca de agua, debajo de las letras.")),
+      tip: "Puede moverla en Word. Para que el PDF la ponga en el mismo lugar, su posición debe ser respecto de " +
+        "**Columna, Margen o Página** (horizontal) y **Párrafo, Margen o Página** (vertical). " +
+        "En el encabezado se repite en cada hoja; dentro de `{{KEEP}}` o `{{REPORT_BOTTOM}}` sigue esas reglas." },
+    { phase: "En el PDF", num: 6, icon: "pdf", title: "Compile y genere el PDF en APEX",
+      text: "Pulse «Compilar», instale el package y genere el reporte. APEX busca el archivo **por su nombre** en " +
+        "Static Application Files de esta aplicación.",
+      extra: el("div", { class: "img-missing" },
+        el("div", { class: "img-missing-box" }, "no_existe.jpg"),
+        el("p", {}, richText("Si APEX **no tiene** un archivo con ese nombre, el PDF muestra el nombre en un recuadro gris " +
+          "punteado, para que se note y se corrija. «Vista previa» lo muestra igual si la librería no tiene la copia."))) },
+  ];
   await openPopup("Imagen estática de APEX", () => [
-    el("p", {}, "El Word define el tamaño y el lugar. Al generar el PDF, APEX busca el archivo por su nombre exacto en Shared Components → Static Application Files de esta aplicación."),
-    el("ol", {},
-      el("li", {}, "Suba un .jpg o .png a Static Application Files y anote su nombre exacto, con mayúsculas, espacios y extensión. Para PNG, instale rpt_zlib.sql en el esquema de APEX."),
-      el("li", {}, "Guarde una copia del mismo archivo en Ajustes → Imágenes de APEX: así la ve en Word y en Vista previa. Solo sirve para ver; nunca pasa al PDF."),
-      el("li", {}, "En Word, ponga el cursor en la celda o el párrafo. Pulse Insertar…, elija la imagen (o escriba su nombre), el tamaño y la ubicación, y pulse Insertar en Word."),
-      el("li", {}, "En línea con el texto: va dentro del renglón; en una celda se achica para caber, nunca se agranda. Para centrarla, centre el párrafo y la celda."),
-      el("li", {}, "Delante del texto (un sello sobre una firma) o detrás (un fondo): queda centrada en la columna y arriba de su párrafo. Puede moverla en Word; la posición debe quedar respecto de Columna, Margen o Página y de Párrafo, Margen o Página."),
-      el("li", {}, "¿La imagen ya está en el Word? Selecciónela y pulse Insertar: solo se le asigna el archivo, sin cambiar su tamaño."),
-      el("li", {}, "Va donde la ponga: en el encabezado se repite en cada hoja, y dentro de {{KEEP}} o {{REPORT_BOTTOM}} sigue esas reglas.")),
-    el("p", { class: "hint" }, "El nombre puede llevar un dato, por ejemplo firma_{{FIELD:EMPLEADO.CODIGO}}.jpg. La Vista previa muestra la copia del catálogo, o su nombre si no está; la imagen real se ve en el PDF de APEX. Si APEX no tiene ese archivo, el PDF muestra su nombre en un recuadro gris punteado, para que se note y se corrija.")
+    el("p", { class: "lead" }, "Un logo, una firma o un sello: el Word decide el **tamaño** y el **lugar**; APEX pone la imagen."
+      .split(/(\*\*[^*]+\*\*)/).filter(Boolean).map((part) => part.startsWith("**") ? el("b", {}, part.slice(2, -2)) : part)),
+    el("div", { class: "img-help" }, guideSteps(steps)),
+    el("p", { class: "step-note tip" }, el("b", {}, "Un dato en el nombre. "),
+      richText("El nombre puede cambiar según el reporte, por ejemplo `firma_{{FIELD:EMPLEADO.CODIGO}}.jpg`: cada empleado " +
+        "usa su propia firma. Suba a APEX un archivo por cada valor.")),
   ]);
 }
 
@@ -2011,7 +2118,7 @@ async function removeSqlQuery() {
     body: [el("p", {}, file.custom
       ? `Se eliminarán ${file.query} y su archivo SQL.`
       : `${file.query} dejará de participar en el proyecto. Su SQL se conservará para reactivarla.`),
-      el("p", {}, "Antes se guardará una versión del proyecto.")],
+      el("p", { class: "hint" }, SAVE_FIRST)],
     buttons: [{ label: "Cancelar", value: null },
               { label: file.custom ? "Eliminar" : "Desactivar", value: true, danger: true }] });
   if (!choice || !(await leaveSql())) return;
@@ -2198,7 +2305,7 @@ async function backToBase(path, adjustment = false) {
   const choice = await ask({ title: "Volver a la versión base",
     body: [el("p", {}, adjustment ? `Se quita ${path.split("/").pop()}: la fórmula vuelve a usar la función del .rdf.`
                                   : `${path.split("/").pop()} volverá a como quedó en la migración.`),
-           el("p", {}, "Antes se guarda una versión del proyecto, así que puede deshacerlo desde «Versiones»."),
+           el("p", { class: "hint" }, SAVE_FIRST),
            sqlDirty() ? el("p", {}, "Los cambios sin guardar de este archivo se descartan.") : null],
     buttons: [{ label: "Cancelar", value: null }, { label: "Volver a la base", value: true, primary: true }] });
   if (!choice) return;
@@ -2222,7 +2329,7 @@ async function allBackToBase() {
   const choice = await ask({ title: "Volver todo el SQL a la versión base",
     body: [el("p", {}, "Todas las consultas y fórmulas de la versión base volverán a como quedaron en la migración, " +
              "y los ajustes de fórmulas hechos después se quitan. Las consultas agregadas después no se tocan."),
-           el("p", {}, "Antes se guarda una versión del proyecto, así que puede deshacerlo.")],
+           el("p", { class: "hint" }, SAVE_FIRST)],
     buttons: [{ label: "Cancelar", value: null }, { label: "Volver todo a la base", value: true, primary: true }] });
   if (!choice || !(await leaveSql())) return;
   const restored = await call("restore_base");
@@ -2393,13 +2500,16 @@ async function toggleDiff(version, path, box, base = false) {
   box.replaceChildren(diffView(diff, "Sin diferencias de texto."));
 }
 
+// Las versiones solo se crean con «Guardar versión»: antes de un cambio grande se recuerda.
+const SAVE_FIRST = "Si quiere poder volver a como está ahora, guarde antes una versión en «Versiones».";
+
 async function restoreVersion(version) {
   if (!(await leaveSql())) return;
   const choice = await ask({
     title: "Restaurar versión",
     body: [el("p", {}, `El proyecto volverá a la versión del ${version.label} (${version.reason}).`),
-           el("p", {}, "Se guarda el estado actual y, tras restaurar, se crea una nueva versión con la fecha de hoy. " +
-             "La versión de origen permanece intacta.")],
+           el("p", {}, "El estado actual no se guarda como versión: si quiere conservarlo, cancele y use antes " +
+             "«Guardar versión». La versión de origen permanece intacta.")],
     buttons: [{ label: "Cancelar", value: null }, { label: "Restaurar", value: true, primary: true }],
   });
   if (!choice) return;
@@ -2413,7 +2523,7 @@ async function restoreVersion(version) {
   if (state.sql.path) await openSql(state.sql.path).catch(() => {});
   state.open.clear();
   renderVersions(restored.versions);
-  toast(`Restaurada la versión del ${restored.restored.label}. Nueva versión: ${restored.restored_copy.label}. Validando…`);
+  toast(`Restaurada la versión del ${restored.restored.label}. Validando…`);
 }
 
 async function saveVersion() {
@@ -2472,7 +2582,7 @@ async function targetWordClosed(path) {
   if (!word.open) return true;
   const body = [el("p", {}, `${word.name} está abierto en Word. Volver a cargarlo reemplaza ese archivo, así que ` +
     "se cierra en Word antes de seguir.")];
-  if (word.unsaved) body.push(el("p", {}, "Tiene cambios sin guardar: guárdelos (quedan en la versión que se guarda antes) o descártelos."));
+  if (word.unsaved) body.push(el("p", {}, "Tiene cambios sin guardar: guárdelos o descártelos."));
   const buttons = [{ label: "Cancelar", value: null }];
   if (word.unsaved) {
     buttons.push({ label: "Descartar los cambios del Word", value: "discard", danger: true },
@@ -2567,10 +2677,11 @@ const HELP_PATHS = {
   },
 };
 
-// [[tecla]] -> <kbd>, «Botón» -> nombre resaltado, `archivo` -> código; el resto, texto.
+// [[tecla]] -> <kbd>, «Botón» -> nombre resaltado, `archivo` -> código, **texto** -> negrita; el resto, texto.
 function richText(text) {
-  return String(text).split(/(\[\[[^\]]+\]\]|«[^»]+»|`[^`]+`)/).filter(Boolean).flatMap((part) =>
+  return String(text).split(/(\[\[[^\]]+\]\]|«[^»]+»|`[^`]+`|\*\*[^*]+\*\*)/).filter(Boolean).flatMap((part) =>
     part.startsWith("[[") ? el("kbd", {}, part.slice(2, -2))
+      : part.startsWith("**") ? el("b", {}, part.slice(2, -2))
       : part.startsWith("«") ? el("span", { class: "ui-name" }, part.slice(1, -1))
       : part.startsWith("`") ? el("code", { class: "inline" }, pageItemParts(part.slice(1, -1), true))
       : pageItemParts(part));
@@ -2650,7 +2761,7 @@ async function newFromDocx() {
     el("p", { class: "hint" }, "Déjelo vacío para usar XX y cambiarlo después."),
     ...descriptionFields(picked.description), ...reportsField()];
   if (replaces.length) {
-    body.push(el("p", {}, "Ya existe un proyecto con ese nombre. Se reemplazarán estos archivos; antes se guarda una versión del proyecto:"),
+    body.push(el("p", {}, "Ya existe un proyecto con ese nombre. Se reemplazarán estos archivos (no se guardan como versión):"),
       el("ul", {}, replaces.map((path) => el("li", { class: "code" }, path))));
   }
   const choice = await ask({ title: "Nuevo proyecto desde Word", body,
@@ -2674,7 +2785,8 @@ async function replaceWord() {
   if (!picked.path) return;
   const choice = await ask({ title: "Reemplazar el Word del proyecto",
     body: [el("p", {}, `Se usará ${picked.name} como nueva plantilla de este proyecto.`),
-      el("p", {}, "Se guardará una versión antes del cambio. Las consultas SQL, los Page Items y los ajustes existentes se conservan."),
+      el("p", {}, "Las consultas SQL, los Page Items y los ajustes existentes se conservan."),
+      el("p", { class: "hint" }, SAVE_FIRST),
       el("p", { class: "hint" }, "El Word nuevo se revisa antes de sustituir el actual. Si tiene errores, no se reemplaza.")],
     buttons: [{ label: "Cancelar", value: null }, { label: "Reemplazar Word", value: true, primary: true }] });
   if (!choice || !(await leaveSql())) return;
@@ -2690,7 +2802,7 @@ async function replaceWord() {
     return;
   }
   enterProject(result.details);
-  toast(result.reopen_warning || (result.version ? "Word reemplazado. Se guardó una versión del anterior." : "Word actualizado."));
+  toast(result.reopen_warning || "Word actualizado.");
 }
 
 async function afterCreation(created, extra) {
@@ -2752,8 +2864,7 @@ function calcSection(data) {
     el("h2", {}, "Cálculos"),
     el("p", { class: "lead" }, "Cuentas que hace el reporte además del SQL. En el Word se usan como cualquier columna."),
     el("p", { class: "hint" }, "Una columna calculada se calcula en cada fila de su consulta; un dato del reporte, una " +
-      "sola vez; un total con nombre suma, cuenta o promedia una columna. Antes de crear, cambiar o quitar uno se " +
-      "guarda una versión."),
+      "sola vez; un total con nombre suma, cuenta o promedia una columna."),
     calcHelp(),
     data.items.length
       ? el("table", { class: "admin-table" },
@@ -2902,7 +3013,7 @@ async function editCalculation(item) {
 async function removeCalculation(key) {
   const choice = await ask({ title: "Quitar cálculo",
     body: [el("p", {}, `Se quitará ${key} del proyecto (y su archivo, si tiene).`),
-           el("p", {}, "Antes se guardará una versión. Si el Word todavía lo usa, la validación lo marcará.")],
+           el("p", {}, "Si el Word todavía lo usa, la validación lo marcará.")],
     buttons: [{ label: "Cancelar", value: null }, { label: "Quitar", value: true, danger: true }] });
   if (!choice) return;
   const file = state.project.sql.find((item) => item.calc === key);
@@ -2927,8 +3038,8 @@ function itemsSection(data) {
   return el("section", { class: "card admin" },
     el("h2", {}, "Page Items"),
     el("p", { class: "lead" }, "Los campos de la página de APEX que el reporte lee (parámetros, formato, orientación)."),
-    el("p", { class: "hint" }, "Los nombres se cambian en el .report.json, los SQL y el proceso APEX; antes se guarda una " +
-      "versión y después se recompila. Cree o renombre los mismos items en la página de APEX."),
+    el("p", { class: "hint" }, "Los nombres se cambian en el .report.json, los SQL y el proceso APEX, y después se " +
+      "recompila. Cree o renombre los mismos items en la página de APEX."),
     data.items.length
       ? el("table", { class: "admin-table" }, el("tr", {}, el("th", {}, "Item"), el("th", {}, "Para qué")), ...rows)
       : el("p", { class: "muted" }, "El proyecto no declara Page Items."),
@@ -2965,7 +3076,6 @@ async function changeItems(page, renames) {
   const lines = Object.entries(result.renamed).map(([old, now]) => el("li", { class: "code" }, `${old} → ${now}`));
   const body = [el("ul", {}, lines),
     el("p", {}, "Cree o renombre esos Page Items en la página de APEX y compile para actualizar el proceso.")];
-  if (result.version) body.push(el("p", { class: "hint" }, `El estado anterior quedó en la versión ${result.version}.`));
   if (result.folder) body.push(el("p", { class: "hint" }, `La carpeta pasó a llamarse «${result.folder}».`));
   if (result.folder_error) body.push(el("p", { class: "hint" }, `La carpeta no se renombró: ${result.folder_error}`));
   await ask({ title: "Page Items renombrados", body, buttons: [{ label: "Aceptar", value: true, primary: true }] });
@@ -3018,7 +3128,7 @@ function sourcesSection(data) {
   return el("section", { class: "card admin" },
     el("h2", {}, "Tablas y funciones"),
     el("p", { class: "lead" }, "Cómo llega APEX a cada tabla y función: ESQUEMA.NOMBRE@DBLINK."),
-    el("p", { class: "hint" }, "Marque las que cambia; antes se guarda una versión. Los valores que aparecen escritos son " +
+    el("p", { class: "hint" }, "Marque las que cambia. Los valores que aparecen escritos son " +
       "los que ya usa el resto del reporte. Un campo vacío deja esa parte del nombre sin esquema o sin DB link."),
     el("div", { class: "row" }, el("label", {}, "Esquema"), schema, el("label", {}, "DB link"), link),
     el("h3", {}, "Tablas (FROM)"), ...controls("tables", data.tables),
@@ -3034,7 +3144,7 @@ async function applySources(kind, schema, link, prefix) {
     body: [el("p", {}, `Se aplicará esta forma a ${plural(names.length, what[0], what[1])}: `,
       el("code", {}, form), "."),
       el("p", {}, el("code", {}, names.join(", "))),
-      el("p", { class: "hint" }, "Antes se guarda una versión del proyecto: si algo no le gusta, vuelve con «Versiones».")],
+      el("p", { class: "hint" }, SAVE_FIRST)],
     buttons: [{ label: "Cancelar", value: null }, { label: "Aplicar", value: true, primary: true }] });
   if (!choice) return;
   await setSources(kind, "set", schema, link, prefix, names);
@@ -3050,7 +3160,7 @@ async function setSources(kind, action, schema, link, prefix, chosen = null) {
   await loadAdmin();
   run(refreshSqlList);
   toast(result.files.length
-    ? `Cambiado en ${result.files.map((file) => file.name).join(", ")}.` + (result.version ? ` Versión anterior: ${result.version}.` : "")
+    ? `Cambiado en ${result.files.map((file) => file.name).join(", ")}.`
     : "No había nada que cambiar.");
 }
 
@@ -3072,7 +3182,7 @@ async function setLocal(add, remove) {
   if (!add.some((name) => name.trim()) && !remove.length) { toast("Escriba el nombre."); return; }
   const result = await call("set_local_objects", add, remove);
   await loadAdmin();
-  toast(result.version ? "Objetos locales actualizados." : "No había nada que cambiar.");
+  toast(result.changed ? "Objetos locales actualizados." : "No había nada que cambiar.");
 }
 
 // ------------------------------------------------------------------ paso a paso para APEX
@@ -3168,7 +3278,7 @@ function dispositionPicker(current, changed) {
   select.addEventListener("change", () => run(async () => {
     const result = await call("set_disposition", select.value);
     describe();
-    toast(result.version ? "Guardado (antes, una versión). Compile para actualizar apex_process.sql." : "Sin cambios.");
+    toast(result.changed ? "Guardado. Compile para actualizar apex_process.sql." : "Sin cambios.");
     await changed();
   }));
   return el("div", { class: "apx-mode" }, el("label", { for: "apx-disposition" }, "Al pulsar el botón en APEX, el PDF:"),
@@ -3259,8 +3369,7 @@ async function applyAllFixes(count) {
   const choice = await ask({ title: "Aplicar las correcciones al Word",
     body: [el("p", {}, `El compilador va a escribir en el Word ${plural(count, "cambio", "cambios")}:`),
       el("ul", {}, pending.map((item) => el("li", {}, fixSentence(item), item.where ? el("span", { class: "muted" }, ` (${item.where})`) : null))),
-      el("p", { class: "hint" }, "Son los mismos que muestra cada tarjeta. Antes se guarda una versión del proyecto: " +
-        "si algo no le gusta, vuelve con «Versiones».")],
+      el("p", { class: "hint" }, "Son los mismos que muestra cada tarjeta. " + SAVE_FIRST)],
     buttons: [{ label: "Cancelar", value: null }, { label: "Aplicar", value: true, primary: true }] });
   if (!choice) return;
   const word = await wordMustClose("Las correcciones se escriben en el Word");
@@ -3270,8 +3379,7 @@ async function applyAllFixes(count) {
   try { result = await call("apply_fixes", word.close, word.save); } finally { done(); }
   if (!result.fixed.length) { toast("No quedaba nada que corregir."); return; }
   await ask({ title: "Word corregido",
-    body: [el("ul", {}, result.fixed.map((fix) => el("li", {}, fixSentence(fix)))),
-           ...(result.version ? [el("p", { class: "hint" }, `El Word anterior quedó en la versión ${result.version}.`)] : [])],
+    body: [el("ul", {}, result.fixed.map((fix) => el("li", {}, fixSentence(fix))))],
     buttons: [{ label: "Aceptar", value: true, primary: true }] });
   if (result.reopen) run(() => call("open_word"));
 }
@@ -3317,13 +3425,12 @@ async function switchNames(target) {
       "un nombre propio bajo su consulta, o bajo REPORTE si se calculan una sola vez; esos nombres valen también " +
       "en los marcadores que escriba después (los muestra Insertar)."),
     el("p", { class: "hint" }, "El reporte no cambia: cada marcador recuerda su nombre de Reports, y el compilador " +
-      "comprueba que el PDF salga igual antes de tocar el Word. Antes se guarda una versión; con " +
-      "«Nombres de Reports» vuelve a como estaba."),
+      "comprueba que el PDF salga igual antes de tocar el Word. Con «Nombres de Reports» vuelve a como estaba."),
   ] : [
     el("p", {}, `${plural(names.sql, "marcador vuelve", "marcadores vuelven")} a su nombre del diseño de Reports, ` +
       "como estaban antes de «Nombres del SQL»."),
     el("p", { class: "hint" }, "Lo que haya escrito nuevo con nombres del SQL se queda así: sigue valiendo. " +
-      "Si cambió un marcador por otro dato, también se queda como lo dejó. Antes se guarda una versión."),
+      "Si cambió un marcador por otro dato, también se queda como lo dejó."),
   ];
   const choice = await ask({ title: toSql ? "Ver nombres del SQL en el Word" : "Ver nombres de Reports en el Word",
     body, buttons: [{ label: "Cancelar", value: null },
@@ -3350,7 +3457,6 @@ async function switchNames(target) {
       parts.push(el("p", {}, `Se quedaron como estaban (${result.kept.length}):`),
                  el("ul", {}, ...result.kept.map((text) => el("li", {}, text))));
     }
-    if (result.version) parts.push(el("p", { class: "hint" }, `El Word anterior quedó en la versión ${result.version}.`));
     await ask({ title: toSql ? "Word con nombres del SQL" : "Word con nombres de Reports", body: parts,
                 buttons: [{ label: "Aceptar", value: true, primary: true }] });
   }
@@ -3369,7 +3475,7 @@ function dblinkButtons(item) {
   const unique = [...new Set(links)];
   const buttons = [];
   if (unique.length === 1) {
-    buttons.push(el("button", { title: "Escribe el DB link en el SQL; antes guarda una versión",
+    buttons.push(el("button", { title: "Escribe el DB link en el SQL",
       onclick: () => run(async () => {
         const result = await call("set_sources", kind, [name], "", unique[0], "set", "auto");
         run(refreshSqlList);

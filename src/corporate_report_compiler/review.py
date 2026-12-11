@@ -19,7 +19,7 @@ from pathlib import Path
 import shutil
 from typing import Any
 
-from .versions import Version, project_folder, save_version
+from .versions import Version, project_folder
 
 from docx import Document
 from docx.oxml import OxmlElement
@@ -225,8 +225,7 @@ def make_revision(docx: Path, issues: list[dict]) -> ReviewResult:
 def apply_fixes(docx: Path, issues: list[dict], *, backup: bool = True) -> ReviewResult:
     """Aplica a la plantilla las correcciones inequívocas.
 
-    Antes guarda una versión del proyecto; si el Word no es de un proyecto, una copia <plantilla>.bak.
-    Si no se puede guardar la versión, lanza VersionError y la plantilla no cambia.
+    Si el Word no es de un proyecto, antes deja una copia <plantilla>.bak (no guarda versiones).
     """
 
     docx = Path(docx)
@@ -248,9 +247,7 @@ def apply_fixes(docx: Path, issues: list[dict], *, backup: bool = True) -> Revie
         result.fixed.append(issue)
     if result.fixed:
         if backup:
-            result.version = (save_version(docx, "antes de aplicar correcciones al Word")
-                              if project_folder(docx) is not None else None)
-            if result.version is None:
+            if project_folder(docx) is None:
                 shutil.copy2(docx, docx.with_name(docx.name + ".bak"))
         document.save(str(docx))
     return result

@@ -59,7 +59,7 @@ from .project import (
 LAYOUT_SCHEMA = "corporate-layout-project/1.0"
 # Lo que el Word pide y el proyecto no tiene: lo agrega update_docx con el mismo Word.
 SYNC_HINT = ("Agréguelo con «Agregar al proyecto lo que pide el Word» en la ventana, o con "
-             "apex-report-compiler sincronizar --project …: crea {what} y antes guarda una versión.")
+             "apex-report-compiler sincronizar --project …: crea {what}.")
 IDENT = re.compile(r"^[A-Z][A-Z0-9_$#]{0,29}$")
 PARAMETER_TYPES = {"VARCHAR2", "NUMBER", "DATE"}
 _MISSING = object()

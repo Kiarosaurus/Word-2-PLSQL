@@ -114,7 +114,7 @@ _ENTRIES: tuple[tuple[str, str, str | None, str | None], ...] = (
     ("FILE-003", "No se pudo leer la plantilla.", "Cierre el Word si lo tiene abierto con bloqueo y repita.", None),
     ("FILE-020", "No se pudo leer el archivo de la consulta SQL.", None, None),
     ("GUIDE-002", "Ya existe un proyecto con ese nombre.",
-     "Confirme en la ventana («Volver a cargar el Word») o use --replace; antes se guarda una versión.", None),
+     "Confirme en la ventana («Volver a cargar el Word») o use --replace.", None),
     ("IO-001", "La ruta de salida existe con otro tipo (archivo en lugar de carpeta, o al revés).",
      "Elija otra ruta de salida.", None),
     ("IO-002", "No se pudieron escribir los archivos generados.", None, None),

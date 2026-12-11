@@ -23,7 +23,7 @@ import re
 from .diagnostics import Diagnostics
 from .reports_convert import BUILTINS, CODE_DIR, tokens
 from .reports_model import load_reports_model
-from .versions import Version, VersionError, save_version
+from .versions import Version
 
 
 # Palabras que terminan la lista de tablas de un FROM (o que no pueden ser un alias).
@@ -364,8 +364,7 @@ class SourceChange:
     tables: list[str] = field(default_factory=list)
     files: list[tuple[Path, int]] = field(default_factory=list)   # archivo, reemplazos
     error: str | None = None
-    version: Version | None = None          # el proyecto antes del cambio
-    saved: bool = field(default=False, repr=False)
+    version: Version | None = None          # ya no se guarda una versión: siempre None
 
 
 @dataclass(slots=True)
@@ -374,16 +373,7 @@ class FunctionChange:
     files: list[tuple[Path, int]] = field(default_factory=list)
     replacements: list[tuple[str, str]] = field(default_factory=list)  # forma actual -> forma nueva
     error: str | None = None
-    version: Version | None = None          # el proyecto antes del cambio
-    saved: bool = field(default=False, repr=False)
-
-
-def _save_before_writing(change: SourceChange | FunctionChange, project_path: Path, reason: str) -> None:
-    """Guarda una versión del proyecto una sola vez, justo antes de la primera escritura."""
-
-    if not change.saved:
-        change.version = save_version(project_path, reason)
-        change.saved = True
+    version: Version | None = None          # ya no se guarda una versión: siempre None
 
 
 def _formula_file(unit: str, code: str) -> str:
@@ -507,9 +497,8 @@ def set_function_source(project_path: Path, functions: list[str] | None,
                         "-- ORIGEN_FUNCIONES_EXTERNAS: administrado por el compilador\n" + new_code)
                 else:
                     content = _function_file(source.unit, new_code)
-            _save_before_writing(change, project_path, "antes de cambiar el origen de funciones")
             source.path.write_text(content, encoding="utf-8", newline="\n")
-        except (OSError, VersionError) as exc:
+        except OSError as exc:
             change.error = f"No se pudo escribir {source.path}: {exc}"
             return change
         change.files.append((source.path, count))
@@ -599,9 +588,8 @@ def restore_function_sources(project_path: Path, functions: list[str] | None) ->
         return change
     for source, code, replacements in planned:
         try:
-            _save_before_writing(change, project_path, "antes de restaurar funciones desde el RDF")
             source.path.write_text(code, encoding="utf-8", newline="\n")
-        except (OSError, VersionError) as exc:
+        except OSError as exc:
             change.error = f"No se pudo restaurar {source.path}: {exc}"
             return change
         change.files.append((source.path, len(replacements)))
@@ -644,7 +632,6 @@ def set_table_source(project_path: Path, tables: list[str] | None, schema: str =
         if not count:
             continue
         try:
-            _save_before_writing(change, project, "antes de cambiar el origen de tablas")
             if source.unit is None:
                 source.path.write_text(new_code, encoding="utf-8", newline="\n")
             else:
@@ -652,7 +639,7 @@ def set_table_source(project_path: Path, tables: list[str] | None, schema: str =
                 content = new_code if source.path.exists() else _formula_file(source.unit, new_code)
                 source.path.write_text(content, encoding="utf-8", newline="\n")
                 wrote_formula = True
-        except (OSError, VersionError) as exc:
+        except OSError as exc:
             change.error = f"No se pudo escribir {source.path}: {exc}"
             return change
         change.files.append((source.path, count))

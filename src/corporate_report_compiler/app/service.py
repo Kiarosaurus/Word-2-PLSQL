@@ -21,6 +21,7 @@ import shutil
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 from typing import Any, Callable
 
 from .. import __version__, border_overrides, calculations as calc_module, reports_names
@@ -54,7 +55,6 @@ from ..workspace import (
 from .watcher import Signature, signature
 
 PROJECT_SUFFIX = ".report.json"
-BORDER_VERSION_GAP = 600      # segundos: cambios de bordes seguidos comparten la versión guardada antes
 PAGE_NUMBER = re.compile(r"0|[1-9][0-9]{0,5}")
 
 
@@ -285,6 +285,25 @@ def _stamp(moment: float | datetime | None) -> str | None:
     return value.strftime("%d/%m/%Y %H:%M")
 
 
+def _last_valid_compilation(generated: Path) -> float | None:
+    """Cuándo se compiló sin errores por última vez (el validation.json de la compilación), o None.
+
+    Solo una compilación sin errores escribe validation.json. No cuenta como válida si el SQL o las
+    constantes eran provisionales o se aceptaron errores del SQL, igual que al marcar una versión.
+    """
+
+    path = generated / "validation.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        moment = path.stat().st_mtime
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not data.get("valid"):
+        return None
+    items = [SimpleNamespace(code=item.get("code")) for item in data.get("diagnostics", []) if isinstance(item, dict)]
+    return moment if pending_reason(SimpleNamespace(items=items)) is None else None
+
+
 def _version_dict(version) -> dict[str, Any]:
     return {"id": version.id, "label": version.label, "reason": version.reason, "note": version.note,
             "valid": version.valid, "permanent": version.permanent, "size": version_size(version),
@@ -342,7 +361,6 @@ class Workbench:
         self._definition_stale = False
         self._source_map: dict[str, dict[str, Any]] = {}
         self._export_plan: dict[str, Any] | None = None    # lo aprobado por check_exports
-        self._border_versions: dict[str, float] = {}         # proyecto -> cuándo se guardó la versión de bordes
         self._source_docx_mtime_ns = 0
         self._preview_revision = 0
         self._preview_cache: _PreviewTempCache | None = None
@@ -358,17 +376,16 @@ class Workbench:
                 pass                                # sin permiso de escritura: la biblioteca sigue sin el ejemplo
         projects = []
         for project in find_projects(self.root):
-            versions = list_versions(project.folder)
-            valid = next((version for version in versions if version.valid), None)
+            compiled = _last_valid_compilation(project.generated)
             sources = [path for path in [project.docx, project.report, *editable_sql(project)]
                        if path is not None and path.exists()]
             modified = max((path.stat().st_mtime for path in sources), default=None)
-            if valid is None:
-                state, text = "new", "Sin compilación válida guardada"
-            elif modified is not None and modified > valid.created.timestamp() + 1:
-                state, text = "changed", f"Cambios desde la versión válida del {_stamp(valid.created)}"
+            if compiled is None:
+                state, text = "new", "Sin compilación válida"
+            elif modified is not None and modified > compiled + 1:
+                state, text = "changed", f"Cambios desde la compilación del {_stamp(compiled)}"
             else:
-                state, text = "valid", f"Compilado sin errores el {_stamp(valid.created)}"
+                state, text = "valid", f"Compilado sin errores el {_stamp(compiled)}"
             naming = project.naming()
             # La página de la carpeta sale de los Page Items: si se cambiaron y la carpeta no, se avisa.
             items_page = page_part(current_page(project.report))
@@ -776,7 +793,6 @@ class Workbench:
         state = self.word_state()
         if state["open"] is None:
             raise ServiceError("No se pudo comprobar el estado del Word; ciérrelo o vuelva a intentar.")
-        save_version(project.folder, "antes de editar el diseño desde Vista previa")
         try:
             if state["open"]:
                 self._in_word(lambda: self._word().edit_preview(docx, origin, action, data))
@@ -835,11 +851,6 @@ class Workbench:
                 raise ServiceError("No se pudo comprobar el estado del Word; ciérrelo o vuelva a intentar.")
         if not data and not fixed:
             return {"data": 0, "word": 0}
-        # Los cambios de bordes se aplican al momento: una versión por tanda, no una por clic.
-        last = self._border_versions.get(project.id)
-        if last is None or time.monotonic() - last > BORDER_VERSION_GAP:
-            save_version(project.folder, "antes de cambiar bordes desde Vista previa")
-            self._border_versions[project.id] = time.monotonic()
         if data:
             raw = json.loads(project.report.read_text(encoding="utf-8-sig"))
             entries = border_overrides.parse(raw.get("border_overrides"))
@@ -948,10 +959,6 @@ class Workbench:
         path = project.generated / filename
         if path.exists():
             raise ServiceError(f"Ya existe {filename}; elija otro nombre.")
-        try:
-            save_version(project.folder, f"antes de agregar {name}")
-        except VersionError as exc:
-            raise ServiceError(str(exc)) from exc
         path.write_text("select 1 as ejemplo\nfrom dual;\n", encoding="utf-8", newline="\n")
         mapping[name] = filename
         raw["queries"] = mapping
@@ -1064,10 +1071,6 @@ class Workbench:
             path = project.generated / entry["file"]
             if path.exists():
                 raise ServiceError(f"Ya existe {entry['file']}; elija otro nombre o bórrelo.")
-        try:
-            save_version(project.folder, f"antes de agregar el cálculo {key}")
-        except VersionError as exc:
-            raise ServiceError(str(exc)) from exc
         if path is not None:
             owner, name = key.split(".", 1)
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -1086,10 +1089,6 @@ class Workbench:
         owner, name = current.upper().split(".", 1)
         new_key, _section, entry = self._calc_entry({**(spec or {}), "kind": "total", "owner": owner, "name": name},
                                                     raw, editing=current)
-        try:
-            save_version(project.folder, f"antes de cambiar el total {current}")
-        except VersionError as exc:
-            raise ServiceError(str(exc)) from exc
         raw["totals"][current] = entry
         self._write_report(project, raw)
         return {"key": new_key, **self.versions()}
@@ -1102,10 +1101,6 @@ class Workbench:
                                 (None, None))
         if section is None:
             raise ServiceError(f"El cálculo {key} no está en el proyecto.")
-        try:
-            save_version(project.folder, f"antes de quitar el cálculo {current}")
-        except VersionError as exc:
-            raise ServiceError(str(exc)) from exc
         entry = raw[section].pop(current)
         if not raw[section]:
             raw.pop(section)
@@ -1131,10 +1126,6 @@ class Workbench:
         path = (project.generated / file).resolve()
         if path.parent != project.generated.resolve() or not path.is_file() or is_generated(path):
             raise ServiceError("El archivo de la consulta no es editable.")
-        try:
-            save_version(project.folder, f"antes de quitar {name}")
-        except VersionError as exc:
-            raise ServiceError(str(exc)) from exc
         del mapping[name]
         custom = set(raw.get("custom_queries", []))
         removed = name in custom
@@ -1158,10 +1149,6 @@ class Workbench:
         path = (project.generated / file).resolve()
         if path.parent != project.generated.resolve() or not path.is_file():
             raise ServiceError("No se encuentra el SQL de la consulta.")
-        try:
-            save_version(project.folder, f"antes de reactivar {name}")
-        except VersionError as exc:
-            raise ServiceError(str(exc)) from exc
         raw.setdefault("queries", {})[name] = disabled.pop(name)
         if not disabled:
             raw.pop("disabled_queries", None)
@@ -1206,7 +1193,7 @@ class Workbench:
     def save_version(self, note: str = "") -> dict[str, Any]:
         project = self._require()
         try:
-            version = save_version(project.folder, "guardada a mano", note=note.strip(), force_new=True)
+            version = save_version(project.folder, "guardada a mano", note=note.strip(), manual=True)
         except VersionError as exc:
             raise ServiceError(str(exc)) from exc
         return {"version": _version_dict(version) if version else None, **self.versions()}
@@ -1255,10 +1242,7 @@ class Workbench:
         if result.error:
             raise ServiceError(result.error)
         return {"written": result.written, "removed": result.removed,
-                "saved": _version_dict(result.saved) if result.saved else None,
-                "restored": _version_dict(result.version),
-                "restored_copy": _version_dict(result.restored_copy) if result.restored_copy else None,
-                **self.versions()}
+                "restored": _version_dict(result.version), **self.versions()}
 
     # ------------------------------------------------------------ versión base del SQL
     @staticmethod
@@ -1293,17 +1277,11 @@ class Workbench:
         return base["files"] if base else []
 
     def restore_base(self, relative: str | None = None) -> dict[str, Any]:
-        """Vuelve un SQL (o todo el SQL) a la versión base; antes guarda una versión."""
+        """Vuelve un SQL (o todo el SQL) a la versión base (el estado actual no se guarda como versión)."""
 
         project = self._require()
         raw = json.loads(project.report.read_text(encoding="utf-8-sig"))
         disabled = raw.get("disabled_queries", {})
-        restoring = isinstance(disabled, dict) and any(relative is None or file == relative for file in disabled.values())
-        if restoring:
-            try:
-                save_version(project.folder, "antes de reactivar consultas de la versión base")
-            except VersionError as exc:
-                raise ServiceError(str(exc)) from exc
         files = None if relative is None else [self._in_project(relative)]
         result = restore_from_base(project.folder, files)
         if result.error:
@@ -1317,7 +1295,7 @@ class Workbench:
             project.report.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
         return {"written": [path.removeprefix("generado/") for path in result.written],
                 "removed": [path.removeprefix("generado/") for path in result.removed],
-                "saved": _version_dict(result.saved) if result.saved else None, **self.versions()}
+                **self.versions()}
 
     # ------------------------------------------------------------ crear proyectos
     @staticmethod
@@ -1603,15 +1581,14 @@ class Workbench:
             raise ServiceError(f"«{wrong[0]}» no es un nombre de tabla o función válido.")
         updated = [name for name in dict.fromkeys(current + add) if name not in drop]
         if updated == current:
-            return {"local": current, "version": None}
-        version = save_version(project.folder, "antes de cambiar local_objects")
+            return {"local": current, "changed": False}
         if updated:
             raw["local_objects"] = updated
         else:
             raw.pop("local_objects", None)
         project.report.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
                                   newline="\n")
-        return {"local": updated, "version": version.id if version else None}
+        return {"local": updated, "changed": True}
 
     def review_trigger(self, name: str, code: str, reason: str = "") -> dict[str, Any]:
         """Marca revisado un disparador del RDF (LAYOUT-REPORTS-020), o lo desmarca si no hay motivo.
@@ -1638,22 +1615,19 @@ class Workbench:
         if reason:
             entry = {"code": code, "reason": reason}
             if reviewed.get(name) == entry:
-                return {"reviewed": True, "version": None}
-            note = f"antes de marcar revisado el disparador {name}"
+                return {"reviewed": True, "changed": False}
             reviewed[name] = entry
         else:
             if name not in reviewed:
-                return {"reviewed": False, "version": None}
-            note = f"antes de quitar la revisión del disparador {name}"
+                return {"reviewed": False, "changed": False}
             reviewed.pop(name)
-        version = save_version(project.folder, note)
         if reviewed:
             raw["reviewed_triggers"] = reviewed
         else:
             raw.pop("reviewed_triggers", None)
         project.report.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
                                   newline="\n")
-        return {"reviewed": bool(reason), "version": version.id if version else None}
+        return {"reviewed": bool(reason), "changed": True}
 
     def set_disposition(self, value: str) -> dict[str, Any]:
         """Qué hace el botón en APEX: ver el PDF en una pestaña (viewer), descargarlo o abrirlo en el navegador."""
@@ -1672,12 +1646,11 @@ class Workbench:
         if not str(raw.get("schema", "")).startswith("corporate-layout-project"):
             raise ServiceError("El proyecto es del antiguo modo simple, ya retirado: vuelva a cargar su Word.")
         if (raw.get("disposition") or "attachment") == value:
-            return {"disposition": value, "version": None}
-        version = save_version(project.folder, "antes de cambiar cómo se entrega el PDF")
+            return {"disposition": value, "changed": False}
         raw["disposition"] = value
         project.report.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
                                   newline="\n")
-        return {"disposition": value, "version": version.id if version else None}
+        return {"disposition": value, "changed": True}
 
     def apex_guide(self) -> str:
         """Las instrucciones detalladas para llevar el reporte a APEX."""
@@ -1741,7 +1714,7 @@ class Workbench:
                 for issue in result.diagnostics.marker_issues if issue.get("fix")]
 
     def apply_fixes(self, *, close_word: bool = False, save_word: bool = False) -> dict[str, Any]:
-        """Aplica al Word del proyecto todas las correcciones inequívocas (antes guarda una versión)."""
+        """Aplica al Word del proyecto todas las correcciones inequívocas."""
 
         from ..review import make_revision
         from ..workspace import update_docx
@@ -2103,7 +2076,6 @@ class Workbench:
         if not added and not filters:
             return nothing
         what = [item["file"] for item in added] + [f":{item['name']}" for item in filters]
-        save_version(project.folder, "antes de agregar " + ", ".join(what))
         for item in added:
             mapping[item["name"]] = item["file"]
         if added:

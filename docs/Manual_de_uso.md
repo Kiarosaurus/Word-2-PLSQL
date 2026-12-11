@@ -1,6 +1,6 @@
 # Manual de uso
 
-Con esta herramienta conviertes un diseño hecho en Word en un reporte PDF que se abre desde Oracle APEX 24.2. ¿Es tu primera vez? Sigue el mapa de la sección 01. ¿Ya tienes un proyecto abierto? Salta directo a lo que necesitas con el índice.
+Con esta herramienta conviertes un diseño hecho en Word en un reporte PDF que se abre desde Oracle APEX 24.2. ¿Es tu primera vez? Sigue el mapa de la [sección 01](#01--elige-por-dónde-empezar). ¿Ya tienes un proyecto abierto? Salta directo a lo que necesitas con el índice.
 
 ### Antes de empezar
 
@@ -22,6 +22,7 @@ Las capturas usan la demo de una cuenta académica, con datos inventados. En tu 
 - [04 · Escribe o ajusta las consultas SQL](#04--escribe-o-ajusta-las-consultas-sql)
   - [04.A · Ajusta las consultas importadas](#04a--ajusta-las-consultas-importadas)
   - [04.B · Agrega consultas nuevas](#04b--agrega-consultas-nuevas)
+  - [04.C · Haz cuentas con cálculos](#04c--haz-cuentas-con-cálculos)
 - [05 · Ajusta el Word en la misma conversación](#05--ajusta-el-word-en-la-misma-conversación)
 - [06 · Revisa Problemas y Vista previa](#06--revisa-problemas-y-vista-previa)
 - [07 · Usa Insertar para colocar marcadores](#07--usa-insertar-para-colocar-marcadores)
@@ -125,7 +126,7 @@ flowchart TD
 3. En **Reporte original**, elige el `.rdf` o `.xml` si estás migrando. Si es un reporte nuevo, déjalo vacío. Pulsa **Crear**.
 4. Pulsa **Abrir Word** para editar la plantilla. Guarda con **Ctrl+S** y mira **Problemas**. Para llegar al lugar de un problema en el Word, usa **Ir al lugar en Word** (cuando aparezca).
 
-**¿Te llegó un Word nuevo para un proyecto que ya tienes?** Ábrelo y pulsa **Reemplazar Word**. El compilador revisa el archivo nuevo antes de cambiarlo y guarda una versión por si quieres volver atrás. Tus consultas SQL, Page Items y ajustes se quedan como estaban. Si el Word está abierto, la ventana te pregunta si lo guardas o descartas los cambios. Con la ventana angosta, **Abrir Word**, **Reemplazar Word** y **Acomodar Word** están dentro del menú **Word**; **Compilar** siempre queda a la vista.
+**¿Te llegó un Word nuevo para un proyecto que ya tienes?** Ábrelo y pulsa **Reemplazar Word**. El compilador revisa el archivo nuevo antes de cambiarlo. Si quieres poder volver atrás, guarda antes una versión en **Versiones**. Tus consultas SQL, Page Items y ajustes se quedan como estaban. Si el Word está abierto, la ventana te pregunta si lo guardas o descartas los cambios. Con la ventana angosta, **Abrir Word**, **Reemplazar Word** y **Acomodar Word** están dentro del menú **Word**; **Compilar** siempre queda a la vista.
 
 Cada selector recuerda su última carpeta: **Nuevo desde Word…**, **Reporte original** (RDF o XML) y **Reemplazar Word** abren cada uno donde lo dejaste.
 
@@ -205,7 +206,7 @@ SELECT c.nro_cuota,
 
 1. Antes de tocar el diseño, ve a **Versiones**, escribe una descripción corta y pulsa **Guardar versión**. En **Problemas**, copia el código y el mensaje de la tarjeta, el texto del párrafo y, si ayuda, una captura.
 2. Vuelve al chat donde se creó el reporte. Adjunta el Word más reciente y, si el problema tiene que ver con datos, solo la consulta que corresponde y sus alias. Cuenta qué esperabas ver y dónde está el fallo.
-3. Pide un cambio concreto y un `.docx` nuevo. Si el cambio es chico, pulsa **Abrir Word** y hazlo tú mismo. Si te llega un archivo completo, pulsa **Reemplazar Word**, elige el `.docx` nuevo y revisa lo que dice la validación. El compilador guarda una versión y mantiene tus consultas SQL, Page Items y ajustes.
+3. Pide un cambio concreto y un `.docx` nuevo. Si el cambio es chico, pulsa **Abrir Word** y hazlo tú mismo. Si te llega un archivo completo, pulsa **Reemplazar Word**, elige el `.docx` nuevo y revisa lo que dice la validación. El compilador mantiene tus consultas SQL, Page Items y ajustes.
 4. Guarda, mira **Problemas** y compara **Vista previa** en **Normal** y **Estrés**. Si algo salió peor, compara versiones o vuelve a la anterior. Repite, con un solo objetivo por vuelta, hasta que el diseño y los nombres queden bien.
 
 > **CONSEJO ·** Un cambio por vuelta. Si pides tres cosas a la vez y algo se rompe, no sabrás cuál fue.
@@ -246,7 +247,7 @@ Si Word está abierto y en **Ajustes** activaste la maximización, el compilador
 
 *Figura 10. Los contornos punteados separan los grupos lógicos; en el recuadro editas la fila seleccionada.*
 
-**Editar desde Vista previa.** Pulsa el lápiz de una fila de títulos o de grupo para elegir si se repite cuando la tabla sigue en otra página. También puedes pulsar un título fijo para cambiar su texto, o abrir **Añadir rótulo en una celda de esta fila**. Con el botón **+** de una tabla de datos eliges un rótulo existente o abres **Crear otra fila de títulos**: revisa las celdas propuestas, cambia sus textos y decide si la fila se repite. Al pulsar **Aplicar al Word**, se guarda una versión, se cambia el documento y se actualiza la Vista previa. Si tienes el Word abierto, ahí también ves el cambio.
+**Editar desde Vista previa.** Pulsa el lápiz de una fila de títulos o de grupo para elegir si se repite cuando la tabla sigue en otra página. También puedes pulsar un título fijo para cambiar su texto, o abrir **Añadir rótulo en una celda de esta fila**. Con el botón **+** de una tabla de datos eliges un rótulo existente o abres **Crear otra fila de títulos**: revisa las celdas propuestas, cambia sus textos y decide si la fila se repite. Al pulsar **Aplicar al Word**, se cambia el documento y se actualiza la Vista previa. Si tienes el Word abierto, ahí también ves el cambio.
 
 **Ajustar bordes.** Cuando una fila se repite, la línea entre dos repeticiones no existe en el Word: sale de juntar el borde de abajo de una fila con el de arriba de la siguiente. Para elegirla tú, marca **Bordes** en la barra de Vista previa:
 
@@ -292,7 +293,7 @@ Los datos, las fórmulas, las condiciones y los permisos reales se prueban al ej
 Un Word que viene de Oracle Reports trae los nombres de su diseño, como `{{FIELD:F_96}}`. Para verlos como en **SQL**, guarda el Word y pulsa **Nombres del SQL**, junto a **Reemplazar Word** (o **Word ▾ → Ver nombres del SQL** si la ventana es angosta). Solo aparece en reportes migrados.
 
 1. Cada marcador pasa a `CONSULTA.NOMBRE` con su formato escrito: `{{FIELD:CUOTAS.NRO_CUOTA|999,990.00}}`. Las fórmulas y los totales pierden el prefijo (`CF_SALDO` pasa a `CUOTAS.SALDO`) o van bajo `REPORTE` si se calculan una sola vez; **Insertar** los muestra con su nombre de Reports.
-2. El PDF sale igual: el compilador lo comprueba antes de tocar el Word y guarda una versión.
+2. El PDF sale igual: el compilador lo comprueba antes de tocar el Word.
 3. Para volver, pulsa **Nombres de Reports**. Lo que escribiste nuevo con nombres del SQL se queda así y sigue funcionando.
 
 ### Pon un logo, firma o sello desde APEX
@@ -313,7 +314,7 @@ Un Word que viene de Oracle Reports trae los nombres de su diseño, como `{{FIEL
 
 *Figura 13. Mira el tamaño y la descripción de cada versión; puedes dejarla como permanente o eliminarla.*
 
-**Versiones.** Guarda un punto de regreso antes de cambiar el Word o los filtros. Cada copia muestra su tamaño y una descripción que puedes editar para reconocerla. Si marcas una copia como **Permanente**, nunca se borra sola; las demás las puedes eliminar después de confirmar. Cuando restauras una versión, el resultado se guarda como versión nueva con la fecha de hoy y la copia original no cambia. El compilador también guarda versiones solo: cuando reemplaza archivos y cuando compila sin errores. Los proyectos migrados tienen una versión base permanente con el SQL importado del `.rdf`, para comparar.
+**Versiones.** Guarda un punto de regreso antes de cambiar el Word o los filtros. Cada copia muestra su tamaño y una descripción que puedes editar para reconocerla. Si marcas una copia como **Permanente**, nunca se borra sola; las demás las puedes eliminar después de confirmar. Las versiones solo se crean cuando pulsas **Guardar versión**: el compilador no guarda ninguna por su cuenta. Cuando restauras una versión, el estado actual no se guarda, así que guárdalo antes si lo quieres conservar; la copia restaurada no cambia. Si compilas sin errores y no cambiaste nada desde la última versión, esa versión queda marcada como válida. Los proyectos migrados tienen una versión base permanente con el SQL importado del `.rdf`, para comparar.
 
 ![Figura 14. En Proyecto cambias la descripción, revisas los Page Items y ves los cálculos del reporte.](capturas_manual/configuracion.png)
 
@@ -418,7 +419,7 @@ Todo lo que haces en la ventana también se puede hacer desde la terminal, por e
 
 | Comando | Para qué sirve |
 |---|---|
-| `validar` | Revisa el Word, el SQL y el proyecto sin escribir nada. `--compatible` acepta aproximaciones como avisos; `--corregir` crea `<plantilla>.revision.docx` con las correcciones seguras y la usa como plantilla (antes guarda una versión) |
+| `validar` | Revisa el Word, el SQL y el proyecto sin escribir nada. `--compatible` acepta aproximaciones como avisos; `--corregir` crea `<plantilla>.revision.docx` con las correcciones seguras y la usa como plantilla |
 | `compilar` | Genera el package y `apex_process.sql`. `--salida CARPETA` los deja en otra carpeta; `--aceptar-sql` compila aunque la revisión del SQL marque columnas que no encuentra |
 | `proyecto crear` | Crea un proyecto desde un Word (`--word`, con `--reports` opcional para importar el RDF o XML) o desde archivos SQL |
 | `proyecto sincronizar` | Agrega al proyecto lo que pide el Word y falta |

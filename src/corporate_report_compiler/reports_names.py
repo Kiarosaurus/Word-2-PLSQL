@@ -494,7 +494,7 @@ class Outcome:
     changed: int = 0
     kept: list[str] = field(default_factory=list)
     added: dict[str, str] = field(default_factory=dict)      # nombres nuevos en sql_names
-    version: Any = None                                      # el proyecto antes del cambio
+    version: Any = None                                      # ya no se guarda una versión: siempre None
 
 
 def _project_model(project: Any, raw: dict[str, Any], aliases: dict[str, str] | None) -> Any:
@@ -550,8 +550,8 @@ def switch(project_path: Any, target: str) -> Outcome:
     """Cambia el Word del proyecto a nombres del SQL (target "sql") o de Reports ("reports").
 
     Lee el Word como lo compila, lo convierte en una copia y comprueba que la copia se lea igual
-    (mismo diseño, mismas consultas, mismos avisos). Solo entonces guarda una versión del proyecto,
-    actualiza sql_names y reemplaza el Word. Si algo no coincide, lanza NamesError y nada cambia.
+    (mismo diseño, mismas consultas, mismos avisos). Solo entonces actualiza sql_names y
+    reemplaza el Word. Si algo no coincide, lanza NamesError y nada cambia.
     """
 
     import json
@@ -563,7 +563,6 @@ def switch(project_path: Any, target: str) -> Outcome:
     from .calculations import select_names
     from .diagnostics import Diagnostics
     from .layout_reader import read_layout_template
-    from .versions import save_version
 
     project = Path(project_path)
     raw = json.loads(project.read_text(encoding="utf-8-sig"))
@@ -603,8 +602,6 @@ def switch(project_path: Any, target: str) -> Outcome:
         if new is None or _reading(new, after) != _reading(old, before):
             raise NamesError("No se cambiaron los nombres: el Word cambiado no daría exactamente el mismo reporte. "
                              "El Word y el proyecto quedan como estaban.")
-        label = "ver los nombres del SQL" if target == "sql" else "ver los nombres de Reports"
-        outcome.version = save_version(project, f"antes de {label} en el Word")
         if aliases != (raw.get(KEY) or {}):
             raw[KEY] = dict(sorted(aliases.items()))
             project.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")

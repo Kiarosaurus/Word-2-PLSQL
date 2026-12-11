@@ -160,10 +160,10 @@
         <input id="note" type="text" maxlength="200" placeholder="Descripción opcional, por ejemplo: antes de cambiar los totales">
         <button id="save-version">Guardar versión</button>
       </div>
-      <p class="hint">Una versión guarda el proyecto completo (Word, SQL y archivos generados). La herramienta crea
-        copias antes de cambiar archivos y al compilar sin errores. La limpieza automática conserva las 3 copias
-        recientes, las permanentes y la última válida. Puede editar la descripción y eliminar manualmente las copias
-        no permanentes.</p>
+      <p class="hint">Una versión guarda el proyecto completo (Word, SQL y archivos generados). Solo se crea al pulsar
+        «Guardar versión»: la herramienta no guarda versiones por su cuenta. Si después compila sin errores y no cambió
+        nada, la versión queda marcada como válida. Se conservan las 3 versiones recientes, las permanentes y la
+        última válida. Puede editar la descripción y eliminar las versiones no permanentes.</p>
       <div id="base-card"></div>
       <div id="versions"></div>
     </div>

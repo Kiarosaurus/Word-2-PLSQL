@@ -117,7 +117,7 @@ def _add_validation_options(parser: argparse.ArgumentParser) -> None:
                              "(amarillo: pendiente; verde: corregido en la copia) con un comentario en cada uno.")
     parser.add_argument("--corregir", action="store_true",
                         help="Crea <plantilla>.revision.docx con las correcciones inequívocas, lo usa como "
-                             "plantilla del proyecto (antes se guarda una versión) y vuelve a validar o compilar.")
+                             "plantilla del proyecto y vuelve a validar o compilar.")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -169,7 +169,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Consulta y su archivo SQL (con --nombre); repita la opción por cada consulta.")
     _add_project_options(create)
     create.add_argument("--reemplazar", "--replace", dest="replace", action="store_true",
-                        help="Vuelve a cargar el Word de un proyecto que ya existe; antes se guarda una versión.")
+                        help="Vuelve a cargar el Word de un proyecto que ya existe.")
     _add_review_options(create)
     create.add_argument("--json", action="store_true", help=JSON_HELP)
     _add_debug(create)
@@ -258,8 +258,8 @@ def build_parser() -> argparse.ArgumentParser:
     action.add_argument("--comparar", metavar="VERSION",
                         help="Muestra qué cambió desde esa versión («base»: el SQL migrado).")
     action.add_argument("--restaurar", metavar="VERSION",
-                        help="Vuelve el proyecto a esa versión (antes guarda el estado actual); "
-                             "«base» vuelve solo el SQL a lo migrado.")
+                        help="Vuelve el proyecto a esa versión (el estado actual no se guarda: guárdelo antes "
+                             "con --guardar si lo quiere conservar); «base» vuelve solo el SQL a lo migrado.")
     versions.add_argument("--json", action="store_true", help=JSON_HELP)
     _add_debug(versions)
 
@@ -314,7 +314,7 @@ def build_parser() -> argparse.ArgumentParser:
     new.add_argument("--docx", "--word", dest="docx", required=True, type=Path, help="Plantilla Word.")
     _add_project_options(new)
     new.add_argument("--replace", "--reemplazar", dest="replace", action="store_true",
-                     help="Vuelve a cargar el Word de un proyecto que ya existe; antes se guarda una versión.")
+                     help="Vuelve a cargar el Word de un proyecto que ya existe.")
     new.add_argument("--reports", type=Path,
                      help="Reporte original de Oracle Reports (.rdf o .xml): resuelve los marcadores con su Modelo "
                           "de Datos.")
@@ -355,7 +355,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 SYNC_DESCRIPTION = ("Agrega al proyecto lo que pide su Word y aún no tiene: consultas (q_<consulta>.sql), constantes "
-                    "y Page Items. Antes guarda una versión; no cambia lo ya ajustado.")
+                    "y Page Items. No cambia lo ya ajustado.")
 
 
 def _add_project_options(parser: argparse.ArgumentParser) -> None:
@@ -560,7 +560,7 @@ def _versions(arguments: argparse.Namespace, out: Output) -> int:
         return _usage_error(f"«{arguments.valor}» sobra: «listar» no lleva valor.", out)
     if arguments.guardar is not None:
         try:
-            version = save_version(arguments.project, "guardada a mano", note=arguments.guardar)
+            version = save_version(arguments.project, "guardada a mano", note=arguments.guardar, manual=True)
         except VersionError as exc:
             out.warn(str(exc))
             return out.emit(EXIT_IO, {})
@@ -596,13 +596,11 @@ def _versions(arguments: argparse.Namespace, out: Output) -> int:
         if restored.error:
             out.warn(restored.error)
             return out.emit(EXIT_IO, {})
-        data = {"version": _version_data(restored.version), "saved": _version_data(restored.saved),
+        data = {"version": _version_data(restored.version),
                 "written": list(restored.written), "removed": list(restored.removed)}
         if not restored.written and not restored.removed:
             out.info("El proyecto ya estaba igual a esa versión: no se cambió nada.")
             return out.emit(EXIT_OK, data)
-        if restored.saved is not None and restored.saved.id != restored.version.id:
-            out.info(f"El estado anterior quedó en la versión {restored.saved.id}.")
         out.info(f"Restaurada la versión {restored.version.id}: {len(restored.written)} archivo(s) escrito(s), "
                  f"{len(restored.removed)} quitado(s). Vuelva a compilar.")
         return out.emit(EXIT_OK, data)
@@ -978,8 +976,6 @@ def _items(arguments: argparse.Namespace, out: Output) -> int:
         return out.emit(EXIT_OK, {"renamed": {}})
     for old, new in change.renamed.items():
         out.info(f"{old:<24} -> {new}")
-    if change.version is not None:
-        out.info(f"Versión guardada antes de cambiar: {change.version.id}.")
     report = _rename_to_page(report, out)
     code, compiled = _recompile(report, out)
     out.info("Cree o renombre esos Page Items en la página de APEX.")
@@ -1034,16 +1030,12 @@ def _origins(arguments: argparse.Namespace, out: Output) -> int:
         return out.emit(EXIT_OK, {"files": []})
     for path, count in change.files:
         out.info(f"{Path(path).name}: {count} cambio(s)")
-    if change.version is not None:
-        out.info(f"Versión guardada antes de cambiar: {change.version.id}.")
     code, compiled = _recompile(report, out)
     return out.emit(code, {"files": [{"path": str(path), "changes": count} for path, count in change.files],
                            "version": _version_data(change.version), **compiled}, compiled["diagnostics"])
 
 
 def _local_objects(report: Path, arguments: argparse.Namespace, out: Output) -> int:
-    from .versions import VersionError, save_version
-
     try:
         raw = json.loads(report.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
@@ -1063,11 +1055,6 @@ def _local_objects(report: Path, arguments: argparse.Namespace, out: Output) -> 
     if updated == current:
         out.info("No había nada que cambiar.")
         return out.emit(EXIT_OK, {"local_objects": current})
-    try:
-        version = save_version(report, "antes de cambiar local_objects")
-    except VersionError as exc:
-        out.warn(str(exc))
-        return out.emit(EXIT_IO, {})
     if updated:
         raw["local_objects"] = updated
     else:
@@ -1079,7 +1066,7 @@ def _local_objects(report: Path, arguments: argparse.Namespace, out: Output) -> 
     for name in remove & set(current):
         out.info(f"{name} quitado de local_objects.")
     code, compiled = _recompile(report, out)
-    return out.emit(code, {"local_objects": updated, "version": _version_data(version), **compiled},
+    return out.emit(code, {"local_objects": updated, **compiled},
                     compiled["diagnostics"])
 
 
@@ -1200,7 +1187,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if arguments.corregir and result.diagnostics.marker_issues:
             revision = _revision(result.diagnostics.marker_issues, out)
             if revision is not None:
-                # La revisión pasa a ser la plantilla del proyecto (antes se guarda una versión).
+                # La revisión pasa a ser la plantilla del proyecto.
                 from .workspace import update_docx
                 update = update_docx(arguments.project, revision)
                 if update.docx is not None:
@@ -1252,8 +1239,8 @@ def _run_project(arguments: argparse.Namespace, out: Output):
             version, warning = record_compilation(result)
             if warning:
                 out.warn(warning)
-            elif version is not None:
-                out.info(f"Versión guardada: {version.id} ({version.describe()}).")
+            elif version is not None and version.valid:
+                out.info(f"La versión {version.id} quedó marcada como válida.")
     return result, version
 
 

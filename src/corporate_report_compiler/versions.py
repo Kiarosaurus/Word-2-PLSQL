@@ -5,18 +5,15 @@ los q_*.sql, el modelo de Reports y las fórmulas, y lo que se compiló), para q
 restaurarla nunca deje el Word desalineado de su SQL. Todo es local: no hay red
 ni control de versiones externo.
 
-Cuándo se guarda una versión (nunca con cada Ctrl+S del Word):
+Una versión se guarda solo cuando el usuario la pide («Guardar versión» en la ventana o
+``versiones --guardar`` en la consola), con una nota opcional. La herramienta no crea
+versiones por su cuenta: ni al compilar, ni antes de cambiar archivos, ni al restaurar.
+Los cambios de varios archivos se protegen con una copia temporal fuera de
+``.versiones`` que se borra al terminar (ver ``restore_version``).
 
-- antes de que la herramienta reemplace o modifique archivos del proyecto
-  (volver a cargar el Word, actualizarlo, cambiar Page Items, esquemas o DB links,
-  aplicar correcciones al Word, restaurar otra versión);
-- al compilar sin errores (queda marcada como válida);
-- cuando el usuario la pide, con una nota.
-
-Si el proyecto no cambió desde la última versión, el guardado automático
-actualiza la última (por ejemplo, queda marcada como válida). El guardado manual
-y la restauración crean una copia nueva. Se conservan las 3 copias no permanentes
-más recientes, las marcadas como permanentes y la última válida.
+Al compilar sin errores, si la última versión tiene exactamente las mismas fuentes,
+queda marcada como válida (no se crea otra). Se conservan las 3 versiones no
+permanentes más recientes, las marcadas como permanentes y la última válida.
 
 Los archivos generados (layout.json, validation.json, apex_process.sql
 y el package) se guardan con la versión, pero no cuentan para decidir si el
@@ -87,8 +84,7 @@ class Version:
 @dataclass(slots=True)
 class RestoreResult:
     version: Version | None = None
-    saved: Version | None = None           # el estado anterior a restaurar
-    restored_copy: Version | None = None   # estado restaurado, guardado como la versión más reciente
+    kept_copy: Path | None = None          # copia temporal conservada si no se pudo deshacer un fallo
     written: list[str] = field(default_factory=list)
     removed: list[str] = field(default_factory=list)
     error: str | None = None
@@ -295,12 +291,18 @@ def _refresh(version: Version, folder: Path, files: list[Path], *, reason: str, 
 
 def save_version(project: Path, reason: str, *, note: str = "", valid: bool | None = None,
                  protect: Iterable[str] = (), now: datetime | None = None,
-                 force_new: bool = False) -> Version | None:
-    """Guarda el estado actual del proyecto. None si no es un proyecto o aún no tiene archivos.
+                 manual: bool = False) -> Version | None:
+    """Guarda el estado actual del proyecto si lo pidió el usuario (``manual=True``).
 
-    Lanza VersionError si no se pudo guardar: quien iba a modificar el proyecto no debe seguir.
+    Las llamadas de la herramienta antes de cambiar archivos (sin ``manual``) no crean
+    versiones: devuelven None, igual que si no fuera un proyecto o aún no tuviera archivos.
+    Un guardado manual siempre crea una versión nueva.
+
+    Lanza VersionError si no se pudo guardar.
     """
 
+    if not manual:
+        return None
     folder = project_folder(project)
     if folder is None:
         return None
@@ -310,8 +312,6 @@ def save_version(project: Path, reason: str, *, note: str = "", valid: bool | No
     try:
         current_print = fingerprint(folder, files)
         versions = list_versions(folder)
-        if versions and not force_new and not versions[0].permanent and versions[0].fingerprint == current_print:
-            return _refresh(versions[0], folder, files, reason=reason, valid=valid, note=note)
         directory = _versions_dir(folder)
         directory.mkdir(parents=True, exist_ok=True)
         when = (now or datetime.now()).replace(microsecond=0)
@@ -355,20 +355,28 @@ def pending_reason(diagnostics) -> str | None:
 
 
 def record_compilation(result) -> tuple[Version | None, str | None]:
-    """Tras compilar sin errores un proyecto de proyectos/, guarda su versión válida.
+    """Tras compilar sin errores, marca si la última versión guardada compila.
 
-    Devuelve (versión, aviso). Un fallo al guardar no deshace la compilación: se avisa.
+    No crea versiones: solo si la última tiene exactamente las fuentes compiladas, queda
+    marcada como válida (o como no válida, si el SQL o las constantes son provisionales) y
+    guarda los archivos generados. Devuelve (versión marcada o None, aviso). Un fallo al
+    marcarla no deshace la compilación: se avisa.
     """
 
     if not getattr(result, "valid", False) or not getattr(result, "artifacts", ()):
         return None, None
-    reason = pending_reason(getattr(result, "diagnostics", None))
+    folder = project_folder(getattr(result, "project_path", None) or Path("."))
+    if folder is None:
+        return None, None
     try:
-        if reason:                   # compiló, pero no es una versión a la que convenga volver como «válida»
-            return save_version(result.project_path, reason, valid=False), None
-        return save_version(result.project_path, "compilación válida", valid=True), None
-    except VersionError as exc:
-        return None, f"La compilación es correcta, pero no se guardó su versión: {exc}"
+        versions = list_versions(folder)
+        files = project_files(folder)
+        if not versions or not files or versions[0].fingerprint != fingerprint(folder, files):
+            return None, None
+        valid = pending_reason(getattr(result, "diagnostics", None)) is None
+        return _refresh(versions[0], folder, files, reason=versions[0].reason, valid=valid, note=""), None
+    except OSError as exc:
+        return None, f"La compilación es correcta, pero no se pudo marcar la última versión: {exc}"
 
 
 def find_version(project: Path, version_id: str) -> Version | None:
@@ -509,7 +517,7 @@ def save_base(project: Path, reason: str, contents: dict[str, str], *, now: date
 def restore_from_base(project: Path, files: Iterable[str] | None = None) -> RestoreResult:
     """Vuelve SQL a como están en la versión base (todos, o los indicados con su ruta en el proyecto).
 
-    Antes guarda una versión del proyecto. Un ajuste de fórmula hecho después de la migración
+    No guarda una versión del estado actual. Un ajuste de fórmula hecho después de la migración
     (``generado/codigo_reports/x.sql`` que la base no tiene) se quita: vuelve a usarse la función
     del .rdf. Las consultas q_*.sql agregadas después no se tocan.
     """
@@ -545,11 +553,16 @@ def restore_from_base(project: Path, files: Iterable[str] | None = None) -> Rest
     touched = changing + removals
     names = ", ".join(Path(relative).name for relative in touched[:3]) + ("…" if len(touched) > 3 else "")
     try:
-        result.saved = save_version(folder, f"antes de volver a la versión base: {names}")
+        safety = _safety_copy(folder)
+    except OSError as exc:
+        result.error = f"No se pudo preparar la copia de seguridad temporal: {exc}."
+        return result
+    try:
         _apply(folder, replace(base, files=tuple(changing)), removals, result)
-    except (OSError, VersionError) as exc:
+    except OSError as exc:
         result.error = f"No se pudo volver a la versión base: {exc}."
-        _rollback_restore(folder, result)
+        _rollback_restore(folder, result, safety)
+    _drop_safety(safety, result)
     return result
 
 
@@ -588,7 +601,11 @@ def _restorable_removal(relative: str, path: Path) -> bool:
 
 
 def restore_version(project: Path, version_id: str) -> RestoreResult:
-    """Vuelve el proyecto a una versión y guarda el estado restaurado con fecha nueva."""
+    """Vuelve el proyecto a una versión. El estado actual no se guarda como versión.
+
+    Mientras se copian los archivos, una copia temporal del proyecto (fuera de .versiones)
+    permite deshacer lo aplicado si algo falla; al terminar se borra.
+    """
 
     if version_id == BASE_ID:
         return restore_from_base(project)
@@ -614,20 +631,41 @@ def restore_version(project: Path, version_id: str) -> RestoreResult:
                         + ", ".join(_relative(folder, path) for path in busy) + ".")
         return result
     try:
-        result.saved = save_version(folder, f"antes de restaurar la versión del {version.label}",
-                                    protect={version.id})
-    except VersionError as exc:
-        result.error = str(exc)
+        safety = _safety_copy(folder)
+    except OSError as exc:
+        result.error = f"No se pudo preparar la copia de seguridad temporal: {exc}."
         return result
     try:
         _apply(folder, version, removals, result)
-        result.restored_copy = save_version(folder, f"restaurada desde {version.label}", note=version.note,
-                                            valid=version.valid, protect={version.id, result.saved.id} if result.saved else
-                                            {version.id}, force_new=True)
-    except (OSError, VersionError) as exc:
+    except OSError as exc:
         result.error = f"No se pudo restaurar la versión: {exc}."
-        _rollback_restore(folder, result)
+        _rollback_restore(folder, result, safety)
+    _drop_safety(safety, result)
     return result
+
+
+def _safety_copy(folder: Path) -> Version:
+    """Copia temporal del proyecto, fuera de .versiones, para deshacer una restauración fallida."""
+
+    files = project_files(folder)
+    directory = Path(tempfile.mkdtemp(prefix="restaurar-"))
+    try:
+        for path in files:
+            target = directory / FILES_DIRNAME / path.relative_to(folder)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, target)
+    except BaseException:
+        shutil.rmtree(directory, ignore_errors=True)
+        raise
+    return Version(id="copia-temporal", path=directory, created=datetime.now().replace(microsecond=0),
+                   reason="copia temporal", files=tuple(_relative(folder, path) for path in files))
+
+
+def _drop_safety(safety: Version, result: RestoreResult) -> None:
+    """Borra la copia temporal, salvo que haga falta para recuperar el proyecto a mano."""
+
+    if result.kept_copy is None:
+        shutil.rmtree(safety.path, ignore_errors=True)
 
 
 def _apply(folder: Path, version: Version, removals: list[str], result: RestoreResult) -> None:
@@ -650,18 +688,17 @@ def _apply(folder: Path, version: Version, removals: list[str], result: RestoreR
             result.removed.append(relative)
 
 
-def _rollback_restore(folder: Path, result: RestoreResult) -> None:
-    """Revierte los archivos aplicados y conserva la versión anterior si falla la reversión."""
+def _rollback_restore(folder: Path, result: RestoreResult, safety: Version) -> None:
+    """Revierte los archivos aplicados; si no puede, conserva la copia temporal y dice dónde está."""
 
-    if result.saved is None:
-        return
     try:
         rollback = RestoreResult()
-        _apply(folder, result.saved, [relative for relative in result.written
-                                      if relative not in result.saved.files], rollback)
+        _apply(folder, safety, [relative for relative in result.written
+                                if relative not in safety.files], rollback)
         result.error += " El proyecto quedó como estaba antes de restaurar."
     except OSError:
-        result.error += f" Recupere el estado anterior con la versión del {result.saved.label}."
+        result.kept_copy = safety.path / FILES_DIRNAME
+        result.error += f" Recupere el estado anterior desde la copia en {result.kept_copy}."
 
 
 # ------------------------ COMPARACIÓN DE VERSIONES ------------------------

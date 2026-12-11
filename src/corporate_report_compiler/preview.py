@@ -1704,7 +1704,7 @@ def render(definition: dict[str, Any], mode: str = "normal", *, title: str = "",
 
     if mode not in MODES:
         raise ValueError(f"Modo de vista previa desconocido: {mode}")
-    label = {"normal": "Datos normales", "estres": "Estrés: 100 filas y textos cerca del ancho disponible",
+    label = {"normal": "", "estres": "Estrés: 100 filas y textos cerca del ancho disponible",
              "extremo": "Extremo: 200 filas y textos de hasta dos líneas"}[mode]
     if not definition.get("layout"):
         raise ValueError("La definición no tiene layout: compile el proyecto para ver la vista previa.")
@@ -1747,9 +1747,7 @@ def render(definition: dict[str, Any], mode: str = "normal", *, title: str = "",
         summary += (f" · {engine.overflows} {'fila o párrafo no cabe' if engine.overflows == 1 else 'filas o párrafos no caben'}"
                     " en una hoja (línea roja): en el PDF se sale por debajo")
     if engine.images:
-        shown = len(engine.picture_classes)
-        summary += (f" · {engine.images} imagen(es): " + ("se muestran las copias del catálogo de Ajustes; " if shown else
-                    "aquí se muestra su lugar; ") + "el PDF usa los archivos de APEX")
+        summary += f" · {engine.images} imagen(es)"
     errors = "".join(f"<div class=\"error\">En APEX el reporte fallaría: {html.escape(message)}.</div>"
                      for message in engine.errors)
     field_names = {match.group(2).upper() for match in VALUE_PATTERN.finditer(
@@ -1761,7 +1759,7 @@ def render(definition: dict[str, Any], mode: str = "normal", *, title: str = "",
         if sample:
             kind = sample.inferred_kind(column)
             inferred[name] = "number" if kind == "integer" else kind
-    return (_PAGE.replace("__TITLE__", html.escape(title or "Vista previa")).replace("__MODE__", html.escape(label))
+    return (_PAGE.replace("__TITLE__", html.escape(title or "Vista previa")).replace("__MODE__", f"<b>{html.escape(label)}</b>" if label else "")
             .replace("__SUMMARY__", html.escape(summary))
             .replace("__NOTE__", "✎ edita filas y rótulos del Word; ＋ crea títulos. "
                                  '<svg class="note-eye" viewBox="0 0 24 24" role="img" aria-label="Ojo abierto">'
@@ -1927,7 +1925,7 @@ _PAGE = """<!doctype html>
   .image.picture { border: 0; padding: 0; }
 </style></head>
 <body>
-<div class="bar"><b>__MODE__</b><span id="summary">__SUMMARY__</span>
+<div class="bar">__MODE__<span id="summary">__SUMMARY__</span>
   <label><input type="checkbox" id="marks"> Resaltar datos</label>
   <label title="Los márgenes de la hoja del Word; arriba y abajo, donde empieza y termina el cuerpo entre el encabezado y el pie"><input type="checkbox" id="guides"> Márgenes</label>
   <label title="Recuadra cada tabla física del Word: verde las de datos, naranja las fijas"><input type="checkbox" id="tables"> Resaltar tablas (Word)</label>
@@ -2535,8 +2533,8 @@ _PAGE = """<!doctype html>
                         : "En las tablas fijas el cambio ya está en el Word: deshágalo en Word o con Versiones";
     document.getElementById("border-paste").disabled = !bRead("preview.borderClipboard");
     document.getElementById("border-note").textContent = fixed
-      ? "Se escribe en el Word. Antes del primer cambio se guarda una versión del proyecto."
-      : "Antes del primer cambio se guarda una versión del proyecto.";
+      ? "Se escribe en el Word."
+      : "Se guarda en el proyecto.";
     const spec = first.b[bSides()[0] || "t"];
     document.getElementById("border-width").value = spec ? String(spec[0]) : "0";
     if (spec) {
