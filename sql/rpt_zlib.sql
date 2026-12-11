@@ -88,7 +88,10 @@ public class RptZlib {
         if (image.getWidth() > 20000 || image.getHeight() > 20000 ||
                 (long) image.getWidth() * image.getHeight() > 40000000L)
             throw new IOException("PNG demasiado grande (máximo 40 millones de píxeles)");
-        if (alpha && !image.getColorModel().hasAlpha()) return null;
+        /* Sin el signo de ampersand en el Java: SQL*Plus y SQL Workshop lo toman como variable de sustitución. */
+        if (alpha) {
+            if (!image.getColorModel().hasAlpha()) return null;
+        }
         BLOB dst = newBlob();
         try {
             Deflater deflater = new Deflater(6);
