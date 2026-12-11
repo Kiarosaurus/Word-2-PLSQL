@@ -1197,26 +1197,82 @@ async function insertMarker(spec) {
   await insertChecked((force) => call("word_marker", ...args, force));
 }
 
-async function copyStaticImageName() {
+// Imagen de Static Application Files: se inserta como un marcador. En Word queda la copia local elegida
+// (o un recuadro gris) con el Texto alternativo static:<archivo>; el PDF usa siempre el archivo de APEX.
+const imagePick = { reference: "", ratio: 0, directory: "" };
+
+function staticImageName() {
   const name = $("mk-image-name").value.trim();
-  if (!name || !/\.(jpe?g|png)$/i.test(name) || /[\r\n]/.test(name)) {
-    toast("Escriba el nombre exacto de un archivo JPG o PNG de Static Application Files.");
-    return;
+  const bad = !name ? "Escriba el nombre exacto del archivo en Static Application Files, por ejemplo logo.jpg."
+    : /[\r\n]/.test(name) ? "El nombre del archivo no puede tener saltos de línea."
+    : !name.includes("{{") && !/\.(jpe?g|png)$/i.test(name) ? "Use un archivo JPG o PNG: el nombre termina en .jpg, .jpeg o .png."
+    : "";
+  if (bad) { toast(bad); $("mk-image-name").focus(); return null; }
+  return name;
+}
+
+function keepImageRatio(changed) {
+  if (!imagePick.ratio) return;
+  const width = $("mk-image-width"), height = $("mk-image-height");
+  const round = (value) => String(Math.round(value * 10) / 10);
+  if (changed === "width" && Number(width.value) > 0) height.value = round(Number(width.value) * imagePick.ratio);
+  if (changed === "height" && Number(height.value) > 0) width.value = round(Number(height.value) / imagePick.ratio);
+}
+
+function showImageReference() {
+  const has = Boolean(imagePick.reference);
+  $("mk-image-reference").textContent = has
+    ? `En Word se verá ${imagePick.reference.split(/[\\/]/).pop()}, en su proporción.`
+    : "Sin imagen elegida: en Word se verá un recuadro gris.";
+  $("mk-image-clear").hidden = !has;
+  $("mk-image-pick").textContent = has ? "Elegir otra…" : "Ver la imagen en Word…";
+}
+
+async function pickStaticImage() {
+  const chosen = await call("pick_image", imagePick.directory || null);
+  if (!chosen.path) return;
+  Object.assign(imagePick, { reference: chosen.path, ratio: chosen.pixels[1] / chosen.pixels[0], directory: chosen.directory });
+  if (!$("mk-image-name").value.trim()) {
+    $("mk-image-name").value = chosen.name;
+    $("mk-image-name").dispatchEvent(new Event("input"));
   }
-  await copyText(`static:${name}`, `Texto alternativo copiado: static:${name}`);
+  $("mk-image-width").value = String(chosen.width);
+  $("mk-image-height").value = String(chosen.height);
+  showImageReference();
+}
+
+function clearStaticImage() {
+  Object.assign(imagePick, { reference: "", ratio: 0 });
+  showImageReference();
+}
+
+async function insertStaticImage() {
+  const name = staticImageName();
+  if (!name) return;
+  const result = await call("word_image", name, Number($("mk-image-width").value), Number($("mk-image-height").value),
+                            $("mk-image-wrap").value, imagePick.reference);
+  toast(result.named
+    ? `La imagen seleccionada en Word ahora usa ${name} de APEX. Guarde con Ctrl+S.`
+    : `Imagen insertada en Word con el archivo ${name} de APEX. Ajústela si hace falta y guarde con Ctrl+S.`);
+}
+
+async function copyStaticImageName() {
+  const name = staticImageName();
+  if (name) await copyText(`static:${name}`, `Texto alternativo copiado: static:${name}`);
 }
 
 async function showStaticImageHelp() {
   await openPopup("Imagen estática de APEX", () => [
-    el("p", {}, "El Word define el tamaño y la posición. Al generar el PDF, APEX busca el archivo por su nombre exacto en Shared Components → Static Application Files de esta aplicación."),
+    el("p", {}, "El Word define el tamaño y el lugar. Al generar el PDF, APEX busca el archivo por su nombre exacto en Shared Components → Static Application Files de esta aplicación."),
     el("ol", {},
-      el("li", {}, "Suba un .jpg o .png a Static Application Files. Para PNG, instale rpt_zlib.sql en el esquema de APEX."),
-      el("li", {}, "En Word, coloque el cursor dentro de la celda o párrafo y use Insertar → Imágenes. Ajuste su tamaño."),
-      el("li", {}, "Abra el Texto alternativo de la imagen y escriba static:nombre-del-archivo.png. Puede copiarlo desde esta sección."),
-      el("li", {}, "Para centrarla en una celda, centre el párrafo horizontalmente y establezca la alineación vertical de la celda en Centro."),
-      el("li", {}, "Si elige Delante del texto o Detrás del texto, use Posición relativa a Columna y Párrafo y alinéela al centro en ambos ejes."),
-      el("li", {}, "Guarde el Word, compile, instale los RPT_PDF y RPT_LAYOUT actualizados y pruebe el PDF en APEX.")),
-    el("p", { class: "hint" }, "La Vista previa local señala la posición, pero solo APEX puede mostrar los archivos estáticos reales. Un nombre inexistente produce un error claro al generar el PDF.")
+      el("li", {}, "Suba un .jpg o .png a Static Application Files y anote su nombre exacto, con mayúsculas, espacios y extensión. Para PNG, instale rpt_zlib.sql en el esquema de APEX."),
+      el("li", {}, "En Word, ponga el cursor en la celda o el párrafo. Aquí escriba el nombre, el tamaño y la ubicación, y pulse Insertar."),
+      el("li", {}, "Con «Ver la imagen en Word…» elige su copia local del mismo archivo: así el Word la muestra en su proporción. Solo sirve de referencia; nunca pasa al PDF."),
+      el("li", {}, "En línea con el texto: va dentro del renglón; en una celda se achica para caber, nunca se agranda. Para centrarla, centre el párrafo y la celda."),
+      el("li", {}, "Delante del texto (un sello sobre una firma) o detrás (un fondo): queda centrada en la columna y arriba de su párrafo. Puede moverla en Word; la posición debe quedar respecto de Columna, Margen o Página y de Párrafo, Margen o Página."),
+      el("li", {}, "¿La imagen ya está en el Word? Selecciónela y pulse Insertar: solo se le asigna el archivo, sin cambiar su tamaño."),
+      el("li", {}, "Va donde la ponga: en el encabezado se repite en cada hoja, y dentro de {{KEEP}} o {{REPORT_BOTTOM}} sigue esas reglas.")),
+    el("p", { class: "hint" }, "El nombre puede llevar un dato, por ejemplo firma_{{FIELD:EMPLEADO.CODIGO}}.jpg. La Vista previa local señala el lugar; la imagen real se ve en el PDF de APEX. Un archivo que no existe produce un error claro al generar el PDF.")
   ]);
 }
 
@@ -3250,6 +3306,14 @@ function bind() {
   updateMarkerFormat(true);
   $("mk-block").addEventListener("click", () => run(insertBlock));
   $("mk-image-copy").addEventListener("click", () => run(copyStaticImageName));
+  $("mk-image-insert").addEventListener("click", () => run(insertStaticImage));
+  $("mk-image-name").addEventListener("input", () => {
+    $("mk-image-code").textContent = `static:${$("mk-image-name").value.trim() || "logo.jpg"}`;
+  });
+  $("mk-image-pick").addEventListener("click", () => run(pickStaticImage));
+  $("mk-image-clear").addEventListener("click", clearStaticImage);
+  $("mk-image-width").addEventListener("input", () => keepImageRatio("width"));
+  $("mk-image-height").addEventListener("input", () => keepImageRatio("height"));
   $("mk-image-help").addEventListener("click", () => run(showStaticImageHelp));
   for (const button of document.querySelectorAll(".segmented button")) {
     button.addEventListener("click", () => setPreviewMode(button.dataset.mode));

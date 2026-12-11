@@ -298,9 +298,9 @@ Un Word que viene de Oracle Reports trae los nombres de su diseño, como `{{FIEL
 ### Pon un logo, firma o sello desde APEX
 
 1. En tu aplicación APEX, abre **Shared Components → Static Application Files** y sube el JPG o PNG. Anota el nombre exacto, con mayúsculas, espacios y extensión. Para PNG, el esquema necesita Oracle JVM y `sql/rpt_zlib.sql` instalado.
-2. En Word, pon el cursor en la celda o el párrafo y usa **Insertar → Imágenes**. Elige una imagen de referencia y dale el tamaño que tendrá en el PDF. Si va centrada en una celda, centra el párrafo y, en la alineación de la celda, elige **Centro** vertical.
-3. Abre el **Texto alternativo** de la imagen. En la pestaña **Insertar** del compilador, busca **Imagen estática de APEX**, escribe el nombre del archivo y pulsa **Copiar texto alternativo**. Pégalo en Word, por ejemplo `static:logo.png`. Si quieres ver las opciones de posición, pulsa **?** junto al título.
-4. Si la imagen va delante o detrás del texto, elige esa opción en Word y alinéala respecto de **Columna** y **Párrafo**. Guarda el Word, compila e instala los motores actualizados. La Vista previa te muestra el lugar reservado; la imagen real la ves al abrir el PDF desde APEX.
+2. En Word, pon el cursor en la celda o el párrafo. En **Insertar → Imagen estática de APEX**, escribe ese nombre, el ancho y el alto en milímetros y la **Ubicación**: **En línea con el texto** para logos y firmas, **Delante del texto** para un sello sobre la firma, **Detrás del texto** para un fondo.
+3. Pulsa **Insertar**. En Word aparece un recuadro gris del tamaño elegido, con el archivo ya anotado. Si prefieres ver la imagen real en Word, usa antes **Ver la imagen en Word…** y elige tu copia del archivo. Solo sirve de referencia: el PDF siempre usa la de APEX.
+4. ¿La imagen ya está en el Word? Selecciónala y pulsa **Insertar**: solo se le asigna el archivo, sin cambiar su tamaño. Guarda el Word, compila e instala los motores actualizados. La Vista previa te muestra el lugar reservado; la imagen real la ves al abrir el PDF desde APEX.
 
 > **RECUERDA ·** El PDF toma el archivo de la aplicación APEX en uso. Si cambias el logo en Static Application Files y mantienes el nombre, el próximo PDF ya sale con el logo nuevo, sin recompilar.
 

@@ -16,6 +16,9 @@ Formato en la definición del layout (mm):
 from __future__ import annotations
 
 import re
+import struct
+import zlib
+from pathlib import Path
 from typing import Any
 
 WP = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
@@ -90,6 +93,61 @@ def _position(frame: Any, axis: str, frames: dict[str, str], aligns: dict[str, s
             + "; use una posición absoluta o una alineación "
             + ("izquierda, centrada o derecha" if axis == "H" else "superior, centrada o inferior"))
     return {frame_key: frames[relative], align_key: aligns[value]}
+
+
+def name_problem(name: str) -> str | None:
+    """Por qué ``name`` no sirve como archivo de Static Application Files (None si sirve)."""
+
+    if not name:
+        return "Escriba el nombre exacto del archivo en Static Application Files, por ejemplo logo.jpg."
+    if len(name) > MAX_NAME_LENGTH or re.search(r"[\x00-\x1f\x7f]", name):
+        return "El nombre del archivo es demasiado largo o tiene saltos de línea."
+    if "{{" not in name and not re.search(r"\.(?:jpe?g|png)$", name, re.IGNORECASE):
+        return "Use un archivo JPG o PNG: el nombre termina en .jpg, .jpeg o .png."
+    return None
+
+
+def image_pixels(path: Path) -> tuple[int, int]:
+    """Ancho y alto en píxeles de un JPG o PNG, leídos de su cabecera."""
+
+    data = Path(path).read_bytes()
+    if data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR":
+        return struct.unpack(">II", data[16:24])
+    if data[:2] == b"\xff\xd8":
+        position = 2
+        while position + 9 < len(data):
+            if data[position] != 0xFF:
+                position += 1
+                continue
+            mark = data[position + 1]
+            if mark in (0xD8, 0x01) or 0xD0 <= mark <= 0xD7 or mark == 0xFF:
+                position += 1 if mark == 0xFF else 2
+                continue
+            length = struct.unpack(">H", data[position + 2:position + 4])[0]
+            if 0xC0 <= mark <= 0xCF and mark not in (0xC4, 0xC8, 0xCC):
+                height, width = struct.unpack(">HH", data[position + 5:position + 9])
+                return width, height
+            position += 2 + length
+    raise ValueError("El archivo no es un JPG o PNG que se pueda leer.")
+
+
+def placeholder_png(width_mm: float, height_mm: float) -> bytes:
+    """Recuadro gris claro con borde, en la proporción pedida: marca el lugar de la imagen en el Word."""
+
+    scale = min(4.0, 1200 / max(width_mm, height_mm))
+    width, height = max(4, round(width_mm * scale)), max(4, round(height_mm * scale))
+    edge = max(2, round(min(width, height) / 40))
+    fill, line = b"\xe4\xe8\xee", b"\x8a\x96\xa8"
+    plain = b"\x00" + line * edge + fill * (width - 2 * edge) + line * edge
+    solid = b"\x00" + line * width
+    rows = [solid if y < edge or y >= height - edge else plain for y in range(height)]
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(b"".join(rows), 9))
+            + chunk(b"IEND", b""))
 
 
 def read_picture(drawing: Any, *, in_cell: bool = False) -> dict[str, Any]:

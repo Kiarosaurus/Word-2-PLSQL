@@ -135,12 +135,31 @@
       <h3 class="section-title">Imagen estática de APEX
         <button id="mk-image-help" class="mk-example" type="button" title="Cómo colocar una imagen de Static Application Files">?</button>
       </h3>
-      <p class="hint">Suba un JPG o PNG a <strong>Shared Components → Static Application Files</strong> de su aplicación APEX.
-        Inserte una imagen en Word, ajuste su tamaño y escriba <code>static:nombre-del-archivo.png</code> en su
-        <strong>Texto alternativo</strong>. La imagen de Word indica el lugar; el PDF usa el archivo de APEX.</p>
-      <div class="block-form">
-        <label>Nombre exacto en APEX <input id="mk-image-name" type="text" placeholder="logo.png" autocomplete="off"></label>
-        <button id="mk-image-copy" type="button">Copiar texto alternativo</button>
+      <p class="hint">Ponga el cursor en Word donde va la imagen y pulse <strong>Insertar</strong>. En el Word queda
+        una imagen que marca el lugar y el tamaño; el PDF usa el archivo de <strong>Shared Components → Static
+        Application Files</strong> con ese nombre. Si en Word tiene una imagen seleccionada, solo se le asigna el archivo.</p>
+      <div class="pick image-pick">
+        <label>Archivo en APEX <input id="mk-image-name" type="text" placeholder="logo.jpg" autocomplete="off"></label>
+        <label>Ubicación <select id="mk-image-wrap">
+          <option value="inline">En línea con el texto</option>
+          <option value="front">Delante del texto (sello)</option>
+          <option value="behind">Detrás del texto (fondo)</option>
+        </select></label>
+        <label>Ancho (mm) <input id="mk-image-width" type="number" min="1" max="400" step="0.5" value="40"></label>
+        <label>Alto (mm) <input id="mk-image-height" type="number" min="1" max="400" step="0.5" value="20"></label>
+      </div>
+      <div class="image-actions">
+        <button id="mk-image-pick" type="button">Ver la imagen en Word…</button>
+        <span id="mk-image-reference" class="hint">Sin imagen elegida: en Word se verá un recuadro gris.</span>
+        <button id="mk-image-clear" type="button" class="link" hidden>Quitar</button>
+      </div>
+      <div class="mk-row image-row">
+        <span class="mk-name"><code id="mk-image-code">static:logo.jpg</code></span>
+        <span class="summary">Texto alternativo de la imagen en Word: el PDF toma ese archivo de APEX.</span>
+        <span class="actions">
+          <button id="mk-image-copy" type="button" class="link" title="Copiar el texto alternativo">Copiar</button>
+          <button id="mk-image-insert" type="button" title="Insertar la imagen en el Word donde está el cursor">Insertar</button>
+        </span>
       </div>
       <h3 class="section-title">Insertar una tabla de datos</h3>
       <p class="hint">Sitúe el cursor en un párrafo vacío del Word, fuera de cualquier tabla. Se insertará una tabla

@@ -38,6 +38,14 @@ WD_COLLAPSE_END = 0
 WD_WITHIN_TABLE = 12
 WD_IN_HEADER_FOOTER = 28
 WD_AUTOFIT_WINDOW = 2
+WD_SELECTION_INLINE_SHAPE = 7
+WD_SELECTION_SHAPE = 8
+WD_WRAP_FRONT = 3                   # «Delante del texto» (wdWrapNone)
+WD_WRAP_BEHIND = 5
+WD_RELATIVE_COLUMN = 2              # horizontal respecto de la columna
+WD_RELATIVE_PARAGRAPH = 2           # vertical respecto del párrafo
+WD_SHAPE_CENTER = -999995
+POINTS_PER_MM = 72 / 25.4
 WD_MINIMIZED = 2
 WD_NORMAL = 0
 SEARCH_LIMIT = 120
@@ -786,6 +794,52 @@ class WordLink:
         document.Range(middle, middle).Select()
         _foreground(document.Windows(1), document.Application)
         return {"inserted": f"{opening} … {closing}"}
+
+    def insert_picture(self, path: Path, picture: Path, alt: str, width_mm: float, height_mm: float,
+                       wrap: str = "inline") -> dict[str, Any]:
+        """Imagen en el cursor con su Texto alternativo; si hay una imagen seleccionada, solo le pone el texto.
+
+        ``wrap``: ``inline`` (en línea con el texto), ``front`` (delante) o ``behind`` (detrás). Las
+        flotantes quedan centradas en la columna y arriba de su párrafo, que es lo que el PDF admite.
+        """
+
+        return self._call(self._insert_picture, Path(path), Path(picture), alt, float(width_mm),
+                          float(height_mm), wrap)
+
+    def _insert_picture(self, path: Path, picture: Path, alt: str, width_mm: float, height_mm: float,
+                        wrap: str) -> dict[str, Any]:
+        document, selection = self._cursor(path)
+        kind = int(selection.Type)
+        if kind == WD_SELECTION_INLINE_SHAPE and int(selection.InlineShapes.Count) == 1:
+            selection.InlineShapes(1).AlternativeText = alt
+            _foreground(document.Windows(1), document.Application)
+            return {"named": alt}
+        if kind == WD_SELECTION_SHAPE and int(selection.ShapeRange.Count) == 1:
+            selection.ShapeRange(1).AlternativeText = alt
+            _foreground(document.Windows(1), document.Application)
+            return {"named": alt}
+        place = selection.Range
+        place.Collapse(WD_COLLAPSE_END)
+        image = document.InlineShapes.AddPicture(str(picture), False, True, place)
+        image.LockAspectRatio = False
+        image.Width = round(width_mm * POINTS_PER_MM, 2)
+        image.Height = round(height_mm * POINTS_PER_MM, 2)
+        image.LockAspectRatio = True
+        image.AlternativeText = alt
+        if wrap in {"front", "behind"}:
+            shape = image.ConvertToShape()
+            shape.WrapFormat.Type = WD_WRAP_BEHIND if wrap == "behind" else WD_WRAP_FRONT
+            shape.LayoutInCell = True
+            shape.RelativeHorizontalPosition = WD_RELATIVE_COLUMN
+            shape.RelativeVerticalPosition = WD_RELATIVE_PARAGRAPH
+            shape.Left = WD_SHAPE_CENTER
+            shape.Top = 0
+            shape.AlternativeText = alt
+            shape.Select()
+        else:
+            image.Select()
+        _foreground(document.Windows(1), document.Application)
+        return {"inserted": alt}
 
     def insert_file(self, path: Path, source: Path) -> dict[str, Any]:
         return self._call(self._insert_file, Path(path), Path(source))

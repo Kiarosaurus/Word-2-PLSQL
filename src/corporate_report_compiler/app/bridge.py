@@ -453,6 +453,18 @@ class Api:
         return self._workbench.word_insert_marker(kind, query, column, mask, force=bool(force))
 
     @_guard
+    def pick_image(self, directory: str | None = None) -> dict[str, Any]:
+        path = self._pick(("Imagen JPG o PNG (*.jpg;*.jpeg;*.png)", "Todos los archivos (*.*)"), directory)
+        if path is None:
+            return {"path": None}
+        return {**self._workbench.reference_image(path), "directory": str(Path(path).parent)}
+
+    @_guard
+    def word_image(self, name: str, width: float, height: float, wrap: str = "inline",
+                   reference: str = "") -> dict[str, Any]:
+        return self._workbench.word_insert_image(name, width, height, wrap, reference or "")
+
+    @_guard
     def word_text(self, text: str, force: bool = False) -> dict[str, Any]:
         return self._workbench.word_insert_text(text, force=bool(force))
 

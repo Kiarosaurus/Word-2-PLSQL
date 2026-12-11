@@ -2214,6 +2214,64 @@ class Workbench:
         document.save(name)
         return Path(name)
 
+    def reference_image(self, path: str) -> dict[str, Any]:
+        """Tamaño sugerido (mm) para la copia local de una imagen: 40 mm de ancho, en su proporción."""
+
+        from ..layout_images import image_pixels
+
+        source = Path(str(path or ""))
+        try:
+            width, height = image_pixels(source)
+        except (OSError, ValueError) as exc:
+            raise ServiceError(f"No se pudo leer {source.name}: elija un archivo JPG o PNG.") from exc
+        if width <= 0 or height <= 0:
+            raise ServiceError(f"{source.name} no indica su tamaño.")
+        return {"path": str(source), "name": source.name, "pixels": [width, height],
+                "width": 40.0, "height": round(40.0 * height / width, 1)}
+
+    def word_insert_image(self, name: str, width: float, height: float, wrap: str = "inline",
+                          reference: str = "") -> dict[str, Any]:
+        """Imagen de Static Application Files en el cursor del Word, como un marcador más.
+
+        El Word solo marca el lugar y el tamaño: se inserta la copia local elegida o un recuadro gris,
+        y su Texto alternativo queda ``static:<name>``. El PDF usa siempre el archivo de APEX.
+        """
+
+        from ..layout_images import STATIC_PREFIX, image_pixels, name_problem, placeholder_png
+
+        name = str(name or "").strip()
+        problem = name_problem(name)
+        if problem:
+            raise ServiceError(problem)
+        wrap = str(wrap or "inline")
+        if wrap not in {"inline", "front", "behind"}:
+            raise ServiceError("Elija si la imagen va en línea con el texto, delante o detrás del texto.")
+        try:
+            width, height = float(width), float(height)
+        except (TypeError, ValueError):
+            raise ServiceError("Escriba el ancho y el alto en milímetros.") from None
+        if not (1 <= width <= 400 and 1 <= height <= 400):
+            raise ServiceError("El ancho y el alto van de 1 a 400 mm.")
+        docx = self._docx()
+        temporary: Path | None = None
+        if reference:
+            picture = Path(reference)
+            try:
+                image_pixels(picture)
+            except (OSError, ValueError) as exc:
+                raise ServiceError(f"No se pudo leer la imagen de referencia {picture.name}.") from exc
+        else:
+            handle, temp_name = tempfile.mkstemp(prefix="imagen_", suffix=".png")
+            os.close(handle)
+            temporary = picture = Path(temp_name)
+            picture.write_bytes(placeholder_png(width, height))
+        try:
+            return self._in_word(lambda: self._word().insert_picture(
+                docx, picture, STATIC_PREFIX + name, width, height, wrap))
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
     def word_insert_block(self, query: str, group: str = "", totals: bool = False) -> dict[str, Any]:
         docx = self._docx()
         block = self.block_document(query, group, totals)

@@ -69,7 +69,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
   outline: 2px solid var(--accent); outline-offset: 1px;
 }
 
-input[type="text"], input[type="search"], select {
+input[type="text"], input[type="search"], input[type="number"], select {
   border: 1px solid var(--rule-strong);
   border-radius: 3px;
   background: var(--sheet);
@@ -473,6 +473,9 @@ code, .code { font-family: var(--mono); font-size: 12px; }
 .pick select, .pick input, .block-form select { min-width: 0; color: var(--ink); }
 .pick select, .pick input { width: 100%; }
 #tab-markers > .hint { max-width: none; }
+.image-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: -4px 0 10px; }
+.image-actions .hint { margin: 0; }
+.image-row { border-top: 1px solid var(--rule); margin-bottom: 14px; }
 .block-form label.check { flex-direction: row; align-items: center; gap: 6px; color: var(--ink); padding-bottom: 6px; }
 .mk-category { margin: 14px 0 4px; font: 600 13px/1.2 var(--display); color: var(--muted); }
 .mk-row {
