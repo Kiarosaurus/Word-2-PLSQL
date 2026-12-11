@@ -153,7 +153,7 @@ def is_generated(path: Path) -> bool:
     path = Path(path)
     if path.name.casefold() in GENERATED_NAMES:
         return True
-    if path.suffix.casefold() != ".sql":
+    if path.suffix.casefold() not in {".sql", ".js"}:
         return False
     try:
         with path.open("r", encoding="utf-8-sig", errors="replace") as handle:

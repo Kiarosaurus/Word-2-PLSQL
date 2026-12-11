@@ -2028,6 +2028,22 @@ _PAGE = """<!doctype html>
   const layoutRevision = __LAYOUT_REVISION__;
   const editorKey = "preview.editor." + __PROJECT_KEY__;
   const icon = node => node instanceof Element ? node.closest(".vis-icon") : null;
+  // Ctrl+ / Ctrl− / Ctrl+0: dentro de la ventana de trabajo, el zoom es el de la ventana; en la vista
+  // previa en grande, el de esa ventana. Abierta en un navegador, el navegador hace su propio zoom.
+  document.addEventListener("keydown", event => {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+    const step = event.key === "+" || event.key === "=" || event.code === "NumpadAdd" ? 1
+      : event.key === "-" || event.code === "NumpadSubtract" ? -1
+      : event.key === "0" || event.code === "Numpad0" ? 0 : null;
+    if (step === null) return;
+    if (window.parent !== window && typeof window.parent.changeZoom === "function") {
+      event.preventDefault();
+      window.parent.run(() => window.parent.changeZoom(step));
+    } else if (window.pywebview?.api?.zoom) {
+      event.preventDefault();
+      window.pywebview.api.zoom(step, "preview");
+    }
+  });
   const value = node => node instanceof Element ? node.closest(".v[data-value-id]") : null;
   const valueGroups = new Map();
   for (const part of document.querySelectorAll(".v[data-value-id]")) {

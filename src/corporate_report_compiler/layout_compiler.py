@@ -72,6 +72,7 @@ ALLOWED_KEYS = {"schema", "report_id", "template", "title", "file_name", "packag
 # viewer = se abre en una pestaña desde RPT_VISOR (ORDS), con su nombre, y se borra al cerrarla.
 DISPOSITIONS = ("attachment", "inline", "viewer")
 LAYOUT_ARTIFACTS = ("layout.json", "validation.json", "apex_process.sql")
+BUTTON_FILE = "apex_button.js"            # JavaScript del botón VER (solo en el modo viewer), junto al proceso
 
 
 @dataclass(slots=True)
@@ -1113,11 +1114,25 @@ def viewer_button_js(definition: dict[str, Any]) -> str:
     ])
 
 
+def viewer_button_file(definition: dict[str, Any]) -> str:
+    """apex_button.js: el JavaScript del botón VER, con un encabezado de comentarios para saber dónde va."""
+
+    report = definition["report"]
+    return "\n".join([
+        f"// JavaScript generado por {COMPILER_NAME} {__version__} para {report['id']}: botón VER.",
+        "// Va en la Dynamic Action del botón: Event: Click > Action: Execute JavaScript Code > Settings > Code.",
+        f"// Llama al proceso Ajax Callback {viewer_process_name(report)} (apex_process.sql).",
+        "",
+        viewer_button_js(definition),
+        "",
+    ])
+
+
 def _viewer_process(definition: dict[str, Any], arguments: list[str]) -> str:
     """Ajax Callback que genera el PDF, lo guarda con RPT_VISOR y devuelve la dirección del visor.
 
-    El JavaScript del botón va en un comentario ANTES de declare: el bloque debe terminar en end;
-    (con un comentario después, APEX agrega un «;» suelto y responde PLS-00103)."""
+    El JavaScript del botón va aparte, en apex_button.js. El bloque debe terminar en end; (con un
+    comentario después, APEX agrega un «;» suelto y responde PLS-00103)."""
 
     report = definition["report"]
     name = viewer_process_name(report)
@@ -1125,12 +1140,7 @@ def _viewer_process(definition: dict[str, Any], arguments: list[str]) -> str:
         f"-- Proceso APEX generado por {COMPILER_NAME} {__version__} para {report['id']}: ver el PDF en una pestaña.",
         f"-- Va en Processing > Ajax Callback, con el nombre {name} (el JavaScript de abajo lo llama así).",
         "-- Requiere RPT_PDF, RPT_LAYOUT, RPT_VISOR (sql/rpt_visor.sql) y el package del reporte.",
-        "/*",
-        "JavaScript del botón: Dynamic Action > Event: Click > Action: Execute JavaScript Code.",
-        "Copie desde la línea siguiente hasta antes del cierre del comentario.",
-        "",
-        viewer_button_js(definition),
-        "*/",
+        f"-- El JavaScript del botón VER está en {BUTTON_FILE}, en esta misma carpeta.",
         "declare",
         "    l_pdf blob;",
         "    l_url varchar2(4000);",
@@ -1185,13 +1195,14 @@ def compile_layout_project(project_path: Path, output_directory: Path, *, strict
     output = Path(output_directory).expanduser().resolve()
     upload_dir = Path(process_directory).expanduser().resolve() if process_directory else output
     package_file = f"{definition['report']['package'].lower()}.sql"
-    destinations = {"apex_process.sql": upload_dir, package_file: upload_dir}
+    destinations = {"apex_process.sql": upload_dir, package_file: upload_dir, BUTTON_FILE: upload_dir}
+    viewer = definition["report"].get("disposition") == "viewer"
     sources = {result.project_path.resolve()}
     sources |= {Path(project_path).parent.joinpath(q["file"]).resolve() for q in definition["queries"].values()}
     if output.exists() and not output.is_dir():
         result.diagnostics.error("IO-001", "La ruta de salida existe y no es una carpeta.", location=str(output))
         return replace(result, definition=None)
-    for name in (*LAYOUT_ARTIFACTS, package_file):
+    for name in (*LAYOUT_ARTIFACTS, package_file, *((BUTTON_FILE,) if viewer else ())):
         destination = destinations.get(name, output) / name
         if destination.resolve() in sources:
             result.diagnostics.error("IO-003", f"La salida sobrescribiría un archivo fuente: {name}.")
@@ -1209,8 +1220,13 @@ def compile_layout_project(project_path: Path, output_directory: Path, *, strict
         write_text(staging / package_file, build_package(definition))
         write_text(staging / "apex_process.sql", build_layout_process(definition))
         write_text(staging / "validation.json", canonical_json(result.diagnostics.to_dict()))
-        staged = tuple(staging / name for name in ("layout.json", "validation.json", package_file, "apex_process.sql"))
-        artifacts = _commit_artifacts(staged, output, destinations)
+        names = ["layout.json", "validation.json", package_file, "apex_process.sql"]
+        if viewer:
+            write_text(staging / BUTTON_FILE, viewer_button_file(definition))
+            names.append(BUTTON_FILE)
+        artifacts = _commit_artifacts(tuple(staging / name for name in names), output, destinations)
+        if not viewer:
+            _drop_stale_button(upload_dir / BUTTON_FILE)
         return replace(result, artifacts=artifacts)
     except OSError as exc:
         result.diagnostics.error("IO-002", f"No se pudieron escribir los artefactos. {explain_oserror(exc)}", location=str(output))
@@ -1218,6 +1234,18 @@ def compile_layout_project(project_path: Path, output_directory: Path, *, strict
     finally:
         if staging is not None:
             shutil.rmtree(staging, ignore_errors=True)
+
+
+def _drop_stale_button(path: Path) -> None:
+    """Sin el modo viewer, el apex_button.js de una compilación anterior ya no sirve: se borra si es nuestro."""
+
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as handle:
+            ours = f"generado por {COMPILER_NAME}".casefold() in handle.readline().casefold()
+        if ours:
+            path.unlink()
+    except OSError:
+        pass
 
 
 def build_layout_guide(result: Any) -> str:
@@ -1253,8 +1281,8 @@ def build_layout_guide(result: Any) -> str:
         lines += [
             "",
             "4. Botón Ver (Action: Defined by Dynamic Action) con una Dynamic Action Click >",
-            "   Execute JavaScript Code: pegue el JavaScript del inicio de",
-            f"   {process_path or 'apex_process.sql'} (lo que está entre /* y */, sin esas marcas).",
+            "   Execute JavaScript Code: pegue el contenido de",
+            f"   {expected_artifact(result, BUTTON_FILE) or BUTTON_FILE}.",
             f"5. Proceso en Processing > Ajax Callback, con el nombre {name} (Execute Code, PL/SQL):",
             f"   pegue {process_path or 'apex_process.sql'} completo.",
             "   Una sola vez por parsing schema: sql/rpt_visor.sql (tabla, RPT_VISOR,",

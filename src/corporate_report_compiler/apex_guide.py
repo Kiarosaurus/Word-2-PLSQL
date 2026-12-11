@@ -51,7 +51,8 @@ def expected_artifact(result: CompilationResult, name: str) -> Path | None:
     if folders is None:
         return None
     generated, project_dir = folders
-    return (project_dir if name == "apex_process.sql" or name.startswith("rpt_") else generated) / name
+    upload = name in {"apex_process.sql", "apex_button.js"} or name.startswith("rpt_")
+    return (project_dir if upload else generated) / name
 
 
 def process_code(result: CompilationResult) -> str | None:
@@ -123,7 +124,7 @@ def _viewer_steps(name: str, process: Path | None) -> list[str]:
         "    Behavior > Action: Defined by Dynamic Action.",
         "  Dynamic Action: clic derecho en el botón > Create Dynamic Action (Event: Click).",
         "    En su acción (True): Action: Execute JavaScript Code; Settings > Code: pegue el JavaScript",
-        f"    del inicio de {source}: lo que está entre /* y */, sin esas marcas.",
+        f"    de {Path(source).with_name('apex_button.js')} (botón «Copiar el JavaScript»).",
         "  Proceso: pestaña Processing > Ajax Callback > clic derecho > Create Process.",
         f"    Name: {name} (exactamente: el JavaScript lo llama por ese nombre).",
         "    Identification > Type: Execute Code; Source > Language: PL/SQL; PL/SQL Code: pegue el",
@@ -503,7 +504,7 @@ def build_apex_steps(result: CompilationResult) -> dict:
              "Behavior > Action: Defined by Dynamic Action.",
              "Clic derecho en el botón > Create Dynamic Action (Event: Click).",
              "En la acción True: Action: Execute JavaScript Code; Settings > Code: pegue el JavaScript "
-             "(botón «Copiar el JavaScript»)."],
+             "(botón «Copiar el JavaScript», o el contenido de apex_button.js en la carpeta del proyecto)."],
             _fingerprint(viewer_button_js(definition)),
             copy=[("Copiar el JavaScript", viewer_button_js(definition)), ("Copiar «VER»", "VER")]))
     else:

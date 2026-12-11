@@ -140,7 +140,7 @@ Cada selector recuerda su última carpeta: **Nuevo desde Word…**, **Reporte or
 
 *Figura 6. Arriba ves el estado, las pestañas y los botones de Word y de compilación.*
 
-En la carpeta del proyecto está el Word y, cuando compilas, el package del reporte y `apex_process.sql`. Dentro de `generado/` están el `.report.json`, los `q_*.sql` que puedes editar y los archivos que arma el compilador.
+En la carpeta del proyecto está el Word y, cuando compilas, el package del reporte y `apex_process.sql` (y `apex_button.js`, el JavaScript del botón, si el PDF se ve en una pestaña). Dentro de `generado/` están el `.report.json`, los `q_*.sql` que puedes editar y los archivos que arma el compilador.
 
 <!-- word:pagina -->
 ## 04 · Escribe o ajusta las consultas SQL
@@ -367,7 +367,7 @@ Abre la página en **Page Designer** y crea los **Page Items** que te lista el a
 
 ### 10.A · Ver el PDF en una pestaña nueva
 
-Crea el botón **VER** con **Defined by Dynamic Action**. En su acción **Click**, usa **Execute JavaScript Code** y copia el JavaScript de la guía. En **Processing → Ajax Callback**, crea un proceso **Execute Code** en PL/SQL con el nombre y el código que te da el asistente.
+Crea el botón **VER** con **Defined by Dynamic Action**. En su acción **Click**, usa **Execute JavaScript Code** y copia el JavaScript de la guía (también está en `apex_button.js`, en la carpeta del proyecto). En **Processing → Ajax Callback**, crea un proceso **Execute Code** en PL/SQL con el nombre y el código que te da el asistente.
 
 ### 10.B · Descargar el PDF como archivo
 

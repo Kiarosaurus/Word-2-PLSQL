@@ -27,6 +27,22 @@ WEB_DIR = Path(__file__).resolve().parent / "web"
 TITLE = "Compilador de reportes APEX"
 LOG_PATH = Path(tempfile.gettempdir()) / "compilador-reportes-ventana.log"
 PANEL_WIDTH = 600
+# Niveles de zoom de Ctrl+ y Ctrl−, como los de Edge.
+ZOOM_LEVELS = (0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0)
+
+
+def next_zoom(current: float, step: int | None, factor: float | None = None) -> float:
+    """El zoom que sigue: ``factor`` fijo, ``step`` 0 vuelve al 100 %, ±1 pasa al nivel siguiente o anterior."""
+
+    if factor is not None:
+        return min(max(float(factor), ZOOM_LEVELS[0]), ZOOM_LEVELS[-1])
+    if step is None:
+        return current
+    if step == 0:
+        return 1.0
+    if step > 0:
+        return next((level for level in ZOOM_LEVELS if level > current + 0.001), ZOOM_LEVELS[-1])
+    return next((level for level in reversed(ZOOM_LEVELS) if level < current - 0.001), ZOOM_LEVELS[0])
 log = logging.getLogger("corporate_report_compiler.app")
 
 
@@ -154,6 +170,37 @@ class Api:
     def _rebase(self) -> None:
         if self._watcher is not None:
             self._watcher.rebase()
+
+    # ------------------------ ZOOM ------------------------
+    def zoom(self, step: int | None = None, which: str = "main", factor: float | None = None) -> dict[str, Any]:
+        """Ctrl+, Ctrl− y Ctrl+0 de la ventana (o de la vista previa en grande).
+
+        La ventana web no atiende esos atajos fuera del modo de depuración (pywebview apaga las teclas
+        del navegador), así que la página los captura y aquí se cambia el ZoomFactor del control WebView2.
+        Ctrl+rueda del mouse ya lo cambia el control; sin ``step`` ni ``factor`` solo se lee el actual.
+        """
+
+        window = self._preview_window if which == "preview" else self._window
+        form = getattr(window, "native", None)
+        view = getattr(form, "webview", None)
+        if view is None:
+            return {"zoom": None}
+        done: dict[str, float] = {}
+
+        def apply() -> None:
+            new = next_zoom(float(view.ZoomFactor), step, factor)
+            if abs(new - float(view.ZoomFactor)) > 0.001:
+                view.ZoomFactor = new
+            done["zoom"] = new
+
+        try:
+            from System import Func, Type          # pythonnet: solo existe con la ventana de Windows
+
+            form.Invoke(Func[Type](apply)) if form.InvokeRequired else apply()
+        except Exception:  # pragma: no cover - depende de la ventana real
+            log.debug("No se pudo cambiar el zoom", exc_info=True)
+            return {"zoom": None}
+        return {"zoom": round(done.get("zoom", 1.0) * 100)}
 
     # ------------------------ CIERRE DE LA VENTANA ------------------------
     def _closing(self) -> bool:

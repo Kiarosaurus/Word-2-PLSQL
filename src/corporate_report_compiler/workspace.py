@@ -6,6 +6,7 @@ Cada plantilla Word tiene una carpeta con su mismo nombre::
       <nombre>/
         <nombre>.docx          plantilla (copia del DOCX cargado)
         apex_process.sql       proceso que se pega en APEX
+        apex_button.js         JavaScript del botón VER (solo si el PDF se ve en una pestaña)
         rpt_<nombre>.sql       package del reporte (se instala en el parsing schema)
         generado/
           <nombre>.report.json proyecto: parámetros, consultas, constantes
@@ -470,6 +471,7 @@ def _layout_managed(paths: WorkspacePaths, queries: set[str]) -> tuple[Path, ...
     return (
         paths.docx,
         paths.project_dir / PROCESS_NAME,
+        paths.project_dir / "apex_button.js",
         paths.project_dir / f"rpt_{identifier.lower()}.sql",
         paths.project,
         paths.generated_dir / "layout.json",

@@ -3591,6 +3591,12 @@ function bind() {
       if (primary) { event.preventDefault(); primary.click(); }
       return;
     }
+    const zoomStep = zoomKey(event);
+    if (zoomStep !== null) {
+      event.preventDefault();
+      run(() => changeZoom(zoomStep));
+      return;
+    }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s" && state.project && state.tab === "sql") {
       event.preventDefault();
       run(() => saveSql());
@@ -3598,7 +3604,39 @@ function bind() {
   });
 }
 
+// ------------------------------------------------------------------ zoom (Ctrl+, Ctrl−, Ctrl+0)
+// Ctrl+ / Ctrl− / Ctrl+0 (también los del teclado numérico) -> +1 / −1 / 0; otra tecla -> null.
+function zoomKey(event) {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey) return null;
+  if (event.key === "+" || event.key === "=" || event.code === "NumpadAdd") return 1;
+  if (event.key === "-" || event.code === "NumpadSubtract") return -1;
+  if (event.key === "0" || event.code === "Numpad0") return 0;
+  return null;
+}
+
+async function changeZoom(step) {
+  const { zoom } = await call("zoom", step);
+  if (zoom === null) return;
+  localStorage.setItem("ui.zoom", String(zoom));
+  toast(`Zoom: ${zoom} %${zoom === 100 ? "" : " · Ctrl+0 vuelve al 100 %"}`);
+}
+
+// El zoom se recuerda entre sesiones; Ctrl+rueda del mouse lo cambia el propio control, así que se
+// vuelve a leer cuando la ventana cambia de tamaño (eso pasa también al hacer zoom).
+function restoreZoom() {
+  const saved = Number(localStorage.getItem("ui.zoom"));
+  if (saved && saved !== 100) run(() => call("zoom", null, "main", saved / 100));
+  let timer = null;
+  window.addEventListener("resize", () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => window.pywebview.api.zoom().then(({ zoom }) => {
+      if (zoom) localStorage.setItem("ui.zoom", String(zoom));
+    }).catch(() => {}), 400);
+  });
+}
+
 window.addEventListener("pywebviewready", () => {
   bind();
+  restoreZoom();
   run(showLibrary);
 });
